@@ -47,6 +47,9 @@ mod tests {
         let (id, _) = app.sessions_request().unwrap();
         let (rows, rest) = page(&(), None, Some(rows)).await.unwrap();
         app.sessions_loaded(id, Ok(rows), rest.is_some());
-        assert_eq!(app.menu.unwrap().picker.position(), Some((1, SESSION_PAGE)));
+        assert_eq!(
+            app.session.menu.unwrap().picker.position(),
+            Some((1, SESSION_PAGE))
+        );
     }
 }

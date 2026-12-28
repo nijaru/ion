@@ -29,17 +29,17 @@ pub(super) fn menu(app: &mut TuiApp, host: &impl TuiHost, logout: bool) {
             "Login is unavailable",
         )
     };
-    app.scheduler.immediate();
+    app.session.scheduler.immediate();
     if rows.is_empty() {
-        app.status = Some(empty.into());
+        app.ui.status = Some(empty.into());
     } else {
-        app.status = None;
+        app.ui.status = None;
         app.open_menu(kind, Choice::rows(rows, choice), None);
         if !logout
-            && let Some(s) = &app.session.settings
+            && let Some(s) = &app.session.snapshot.settings
             && !s.model_available
             && !is_unconfigured(&s.model)
-            && let Some(menu) = &mut app.menu
+            && let Some(menu) = &mut app.session.menu
         {
             menu.filter(Some(Choice::Login(s.model.provider.0.clone())));
         }
@@ -51,13 +51,13 @@ pub(super) async fn can_prompt(
     app: &mut TuiApp,
     action: &str,
 ) -> Result<bool, TuiError> {
-    app.scheduler.immediate();
+    app.session.scheduler.immediate();
     let status = session.status_detail().await?;
     if status.compacting
-        || app.manual_compact != crate::app::turns::ManualCompact::Idle
+        || app.session.manual_compact != crate::app::turns::ManualCompact::Idle
         || status.running_turn().is_some()
     {
-        app.status = Some(format!(
+        app.ui.status = Some(format!(
             "Wait for the current turn to finish before {action}"
         ));
         return Ok(false);
@@ -83,11 +83,11 @@ pub(super) async fn login<W: Write>(
         res = signal.recv(false) => return Err(TuiError::Signal(res?)),
     };
     resume(app, tty, out)?;
-    app.status = Some(match result {
+    app.ui.status = Some(match result {
         Ok(msg) => {
             let show_models =
                 browse
-                    && app.session.settings.as_ref().is_some_and(|s| {
+                    && app.session.snapshot.settings.as_ref().is_some_and(|s| {
                         !is_unconfigured(&s.model) && s.model.provider.0 != provider
                     });
             let msg = reload(session, host, app, provider, msg, CredentialChange::Login).await?;
@@ -116,6 +116,7 @@ async fn reload(
     if settings.model.provider.0 == provider
         || app
             .session
+            .snapshot
             .settings
             .as_ref()
             .is_none_or(|s| s.model != settings.model)
@@ -124,7 +125,7 @@ async fn reload(
         super::actions::rebind_model(app, settings, meta);
     } else {
         // Preserve the live tier and metrics when only another provider changed.
-        app.session.settings = Some(settings);
+        app.session.snapshot.settings = Some(settings);
     }
     Ok(msg)
 }
@@ -135,7 +136,7 @@ pub(super) async fn logout(
     app: &mut TuiApp,
     provider: &str,
 ) -> Result<(), TuiError> {
-    app.scheduler.immediate();
+    app.session.scheduler.immediate();
     let s = session.settings().await?;
     if (s.model.provider.0 == provider
         || s.compaction_model.is_some_and(|m| m.provider.0 == provider))
@@ -143,7 +144,7 @@ pub(super) async fn logout(
     {
         return Ok(());
     }
-    app.status = Some(match host.logout(provider).await {
+    app.ui.status = Some(match host.logout(provider).await {
         Ok(msg) => reload(session, host, app, provider, msg, CredentialChange::Logout).await?,
         Err(msg) => msg,
     });

@@ -48,9 +48,9 @@ impl TuiApp {
         if !self.history_ready() {
             return;
         }
-        self.status = None;
+        self.ui.status = None;
         let mut rows = Vec::new();
-        for item in self.transcript.items() {
+        for item in self.session.transcript.items() {
             let Some(result) = bash_result(item) else {
                 continue;
             };
@@ -66,7 +66,7 @@ impl TuiApp {
                 continue;
             };
             let command = if *operator {
-                self.transcript.operator_input(item.id)
+                self.session.transcript.operator_input(item.id)
             } else {
                 target.as_deref()
             };

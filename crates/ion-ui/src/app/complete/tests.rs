@@ -22,13 +22,13 @@ fn paint(app: &mut TuiApp, out: &mut ShadowDiff<impl io::Write>) {
 #[test]
 fn slash_filters_paints_completes_and_executes() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.remember("old prompt".into()).unwrap();
+    app.ui.composer.remember("old prompt".into()).unwrap();
 
     feed(&mut app, b"/");
-    assert_eq!(app.complete.len(), 6);
+    assert_eq!(app.session.complete.len(), 6);
     feed(&mut app, b"m\x1b[A\x1b[B");
-    assert_eq!(app.composer.text(), "/m");
-    assert_eq!(app.complete.len(), 1);
+    assert_eq!(app.ui.composer.text(), "/m");
+    assert_eq!(app.session.complete.len(), 1);
 
     let mut out = ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
@@ -40,16 +40,16 @@ fn slash_filters_paints_completes_and_executes() {
     assert!(row[13].style.dim);
 
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "/model ");
+    assert_eq!(app.ui.composer.text(), "/model ");
     assert_eq!(app.next_action(), None);
     feed(&mut app, b"\r");
     assert_eq!(app.next_action(), None);
-    assert!(app.menu.is_some());
+    assert!(app.session.menu.is_some());
     feed(&mut app, b"\x1b");
 
     feed(&mut app, b"/th\x1b[9u");
-    assert_eq!(app.composer.text(), "/thinking ");
-    assert_eq!(app.complete.len(), 0);
+    assert_eq!(app.ui.composer.text(), "/thinking ");
+    assert_eq!(app.session.complete.len(), 0);
     feed(&mut app, b"high\r");
     assert_eq!(
         app.next_action(),
@@ -57,21 +57,21 @@ fn slash_filters_paints_completes_and_executes() {
     );
 
     feed(&mut app, b"/set\t");
-    assert_eq!(app.composer.text(), "/settings ");
-    assert_eq!(app.composer.caret(), "/settings ".len());
+    assert_eq!(app.ui.composer.text(), "/settings ");
+    assert_eq!(app.ui.composer.caret(), "/settings ".len());
     feed(&mut app, b"\r");
-    assert!(app.menu.is_some());
+    assert!(app.session.menu.is_some());
     feed(&mut app, b"\x1b");
 
     feed(&mut app, b"/co\r");
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.composer.text(), "/compact ");
+    assert_eq!(app.ui.composer.text(), "/compact ");
     paint(&mut app, &mut out);
     feed(&mut app, b"\r");
     assert_eq!(app.next_action(), Some(Action::Compact(None)));
-    app.manual_compact = crate::app::turns::ManualCompact::Idle;
+    app.session.manual_compact = crate::app::turns::ManualCompact::Idle;
     feed(&mut app, b"//model");
-    assert_eq!(app.complete.len(), 0);
+    assert_eq!(app.session.complete.len(), 0);
     feed(&mut app, b"\r");
     assert_eq!(
         app.next_action(),
@@ -93,10 +93,10 @@ fn hidden_popup_keys_fall_through_even_before_resize_paints() {
         app.step(TermEvent::Resize(80, 4), None).unwrap();
 
         feed(&mut app, b"\t\x1b[A");
-        assert_eq!(app.composer.text(), "/m");
-        assert_eq!(app.composer.caret(), 0);
+        assert_eq!(app.ui.composer.text(), "/m");
+        assert_eq!(app.ui.composer.caret(), 0);
         feed(&mut app, b"\x1b[B");
-        assert_eq!(app.composer.caret(), 2);
+        assert_eq!(app.ui.composer.caret(), 2);
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
         assert_eq!(frame.cursor(), Some((3, 1)));
@@ -107,7 +107,8 @@ fn hidden_popup_keys_fall_through_even_before_resize_paints() {
         feed(&mut app, b"\r");
         assert_eq!(app.next_action(), None);
         assert!(
-            app.status
+            app.ui
+                .status
                 .as_deref()
                 .unwrap()
                 .starts_with("Unknown command")
@@ -119,10 +120,10 @@ fn hidden_popup_keys_fall_through_even_before_resize_paints() {
 fn partial_popup_scrolls_selection_without_filling_inline_dock() {
     let mut app = TuiApp::new(80, 7);
     let mut out = ShadowDiff::new(Vec::new());
-    app.status = Some("no spare status row".into());
+    app.ui.status = Some("no spare status row".into());
     feed(&mut app, b"/");
     app.render(Instant::now(), &mut out).unwrap();
-    assert_eq!(app.size.1 - app.dock_layout().live.start, 6);
+    assert_eq!(app.ui.size.1 - app.dock_layout().live.start, 6);
     let frame = out.shadow().unwrap();
     assert!(row(frame, 2).starts_with(" /"));
     assert!(row(frame, 3).starts_with('─'));
@@ -138,10 +139,10 @@ fn partial_popup_scrolls_selection_without_filling_inline_dock() {
     app.render(Instant::now(), &mut out).unwrap();
     assert!(row(out.shadow().unwrap(), 4).starts_with(" › /thinking"));
     feed(&mut app, b"\x1b[B\r");
-    assert!(app.menu.is_none());
-    assert_eq!(app.composer.text().trim(), "/settings");
+    assert!(app.session.menu.is_none());
+    assert_eq!(app.ui.composer.text().trim(), "/settings");
     feed(&mut app, b"\r");
-    assert!(app.menu.is_some());
+    assert!(app.session.menu.is_some());
 }
 
 fn row(frame: &Frame, y: usize) -> String {
@@ -158,17 +159,17 @@ fn slash_dismissal_preserves_the_draft_and_active_turn() {
     let turn = TurnId(1);
     app.admitted(turn);
     feed(&mut app, b"/m\x1b");
-    assert_eq!(app.composer.text(), "/m");
-    assert_eq!(app.complete.len(), 0);
+    assert_eq!(app.ui.composer.text(), "/m");
+    assert_eq!(app.session.complete.len(), 0);
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.active, Some(turn));
+    assert_eq!(app.session.active, Some(turn));
     feed(&mut app, b"o");
-    assert_eq!(app.complete.len(), 1);
+    assert_eq!(app.session.complete.len(), 1);
 }
 
 fn file_app() -> TuiApp {
     let mut app = TuiApp::new(80, 24);
-    app.session.settings = Some(SessionSettings {
+    app.session.snapshot.settings = Some(SessionSettings {
         model: ion_ai::ModelRef {
             model: ion_ai::ModelId("model".into()),
             provider: ion_ai::ProviderId("test".into()),
@@ -226,7 +227,7 @@ fn pump_confirms_only_the_file_shown_after_returning_from_find() {
             )
         );
         app.pump(&mut tab, Instant::now(), &mut out).unwrap();
-        assert_eq!(app.composer.text(), format!("{log} Run.rs "));
+        assert_eq!(app.ui.composer.text(), format!("{log} Run.rs "));
     }
 }
 
@@ -234,14 +235,14 @@ fn pump_confirms_only_the_file_shown_after_returning_from_find() {
 fn viewer_never_edits_or_confirms_a_covered_picker() {
     let mut app = file_app();
     feed(&mut app, b"/model\r");
-    assert!(app.menu.is_some());
+    assert!(app.session.menu.is_some());
     app.set_mode(Mode::Viewer);
     app.step(TermEvent::Paste("hidden".into()), None).unwrap();
-    assert!(app.menu.as_ref().unwrap().query.is_empty());
+    assert!(app.session.menu.as_ref().unwrap().query.is_empty());
     assert!(!app.confirming(&[TermEvent::Key(Key::Enter)].into()));
     app.step(TermEvent::Key(Key::Escape), None).unwrap();
     assert_ne!(app.mode(), Mode::Viewer);
-    assert!(app.menu.is_some());
+    assert!(app.session.menu.is_some());
 }
 
 #[test]
@@ -288,17 +289,50 @@ fn draft_and_file_choices_share_space_with_a_running_tool_across_resize() {
             assert!(screen.contains("[Paste · 12 lines]"), "{screen}");
         }
         feed(&mut app, b"\x1b");
-        assert_eq!(app.complete.len(), 0);
+        assert_eq!(app.session.complete.len(), 0);
         assert_eq!(app.next_action(), None);
         assert_eq!(
             app.queue().next().unwrap().preview(80).1,
             "check the result"
         );
         assert_eq!(
-            app.composer.text(),
+            app.ui.composer.text(),
             format!("{log} inspect this file before changing it @src")
         );
     }
+}
+
+#[test]
+fn compact_completion_pages_use_the_resized_dock_before_paint() {
+    let mut app = file_app();
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.live(
+        turn,
+        ion_session::Seq(0),
+        ion_session::LiveTail {
+            active_tools: vec![ion_session::ActiveTool::new("bash: cargo test")],
+            ..Default::default()
+        },
+    );
+    app.ui.composer.insert("\n\n\n\n\n@src");
+    app.step(TermEvent::Resize(110, 14), None).unwrap();
+    let (id, ..) = app.file_scan().unwrap();
+    app.files_loaded(id, (0..12).map(|i| format!("src/{i:02}.rs")).collect());
+    app.step(TermEvent::Key(Key::PageDown), None).unwrap();
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert_eq!(layout.input_len(), 2);
+    let page = layout.popup_len() - 1; // Position indicator.
+    assert_eq!(app.session.complete.selected, page);
+    assert!((0..14).any(|y| row(&frame, y).contains(&format!("{}/12", page + 1))));
+
+    // An intervening probe must not replace the pending frame's focus token.
+    let mut out = ShadowDiff::new(Vec::new());
+    out.paint(frame).unwrap();
+    app.dock_layout();
+    app.acknowledge_selection(&out);
+    assert!(app.session.complete.file_visible());
 }
 
 #[test]
@@ -307,18 +341,18 @@ fn completion_owns_page_keys_and_wraps_single_steps() {
         let mut app = file_app();
         app.set_mode(mode);
         feed(&mut app, b"/");
-        let n = app.complete.choices.len();
+        let n = app.session.complete.choices.len();
         let page = app.dock_layout().popup_len() - 1; // Position indicator.
         assert!(page > 0 && page < n);
         feed(&mut app, b"\x1b[6~");
-        assert_eq!(app.complete.selected, page);
+        assert_eq!(app.session.complete.selected, page);
         feed(&mut app, b"\x1b[5~\x1b[A");
-        assert_eq!(app.complete.selected, n - 1);
+        assert_eq!(app.session.complete.selected, n - 1);
         feed(&mut app, b"\x1b[6~");
-        assert_eq!(app.complete.selected, n - 1);
+        assert_eq!(app.session.complete.selected, n - 1);
         feed(&mut app, b"\x1b[B");
-        assert_eq!(app.complete.selected, 0);
-        assert_eq!(app.composer.text(), "/");
+        assert_eq!(app.session.complete.selected, 0);
+        assert_eq!(app.ui.composer.text(), "/");
         assert!(app.next_action().is_none());
     }
 }
@@ -339,8 +373,8 @@ fn loading_and_empty_file_rows_own_enter_until_dismissed() {
         for key in [Key::Enter, Key::AltEnter] {
             app.step(TermEvent::Key(key), None).unwrap();
             assert_eq!(app.next_action(), None, "{message}");
-            assert_eq!(app.composer.text(), "@z");
-            assert_eq!(app.complete.empty_text(), Some(message));
+            assert_eq!(app.ui.composer.text(), "@z");
+            assert_eq!(app.session.complete.empty_text(), Some(message));
         }
         app.files_loaded(id, vec!["other.rs".into()]);
     }
@@ -364,7 +398,7 @@ fn file_completion_still_owns_enter_when_the_popup_cannot_fit() {
     assert_eq!(app.dock_layout().popup_len(), 0);
     feed(&mut app, b"\r");
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.composer.text(), "see @file");
+    assert_eq!(app.ui.composer.text(), "see @file");
     feed(&mut app, b"\x1b[27u\r");
     assert!(matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "see @file"));
 }
@@ -387,7 +421,7 @@ fn scoped_file_completion_ignores_stale_scans_and_quotes_the_full_path() {
     assert_ne!(id, old);
     assert_eq!(app.file_scan().unwrap().2, "../outside/a");
     app.files_loaded(old, vec!["../outside/aaa".into()]);
-    assert!(app.complete.is_loading());
+    assert!(app.session.complete.is_loading());
     app.files_loaded(
         id,
         vec![
@@ -396,10 +430,13 @@ fn scoped_file_completion_ignores_stale_scans_and_quotes_the_full_path() {
             "outside/alpha.ts".into(),
         ],
     );
-    assert_eq!(app.complete.len(), 1);
+    assert_eq!(app.session.complete.len(), 1);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "\"../outside/nested/alpha file.ts\" ");
+    assert_eq!(
+        app.ui.composer.text(),
+        "\"../outside/nested/alpha file.ts\" "
+    );
 }
 
 #[test]
@@ -408,7 +445,7 @@ fn shell_drafts_keep_at_arguments_literal() {
         let mut app = file_app();
         feed(&mut app, draft.as_bytes());
         assert!(app.file_scan().is_none());
-        assert_eq!(app.complete.len(), 0);
+        assert_eq!(app.session.complete.len(), 0);
         assert_eq!(app.shell_draft().unwrap().0, "echo @types");
     }
 }
@@ -452,10 +489,10 @@ fn file_completion_preserves_workspace_paths() {
                 "~/notes".into(),
             ],
         );
-        assert_eq!(app.complete.len(), 1);
+        assert_eq!(app.session.complete.len(), 1);
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
-        assert_eq!(app.composer.text(), accepted);
+        assert_eq!(app.ui.composer.text(), accepted);
     }
 }
 
@@ -467,11 +504,11 @@ fn file_completion_replaces_the_full_mid_draft_token() {
     for _ in 0..8 {
         feed(&mut app, b"\x1b[D");
     }
-    assert_eq!(app.composer.caret(), 7);
-    assert_eq!(app.complete.len(), 1);
+    assert_eq!(app.ui.composer.caret(), 7);
+    assert_eq!(app.session.complete.len(), 1);
     let (id, cwd, _) = app.file_scan().unwrap();
     assert_eq!(cwd, Path::new("workspace"));
-    assert!(app.complete.is_loading());
+    assert!(app.session.complete.is_loading());
     app.files_loaded(
         id,
         [
@@ -484,16 +521,16 @@ fn file_completion_replaces_the_full_mid_draft_token() {
         .map(str::to_owned)
         .into(),
     );
-    assert_eq!(app.complete.len(), 4);
+    assert_eq!(app.session.complete.len(), 4);
     feed(&mut app, b"\x1b[B");
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "see run/tool.rs tail");
-    assert_eq!(app.composer.caret(), "see run/tool.rs ".len());
+    assert_eq!(app.ui.composer.text(), "see run/tool.rs tail");
+    assert_eq!(app.ui.composer.caret(), "see run/tool.rs ".len());
 
     feed(&mut app, b"\x1f");
-    assert_eq!(app.composer.text(), "see @RUxyz tail");
-    assert_eq!(app.composer.caret(), 7);
+    assert_eq!(app.ui.composer.text(), "see @RUxyz tail");
+    assert_eq!(app.ui.composer.caret(), 7);
 }
 
 #[test]
@@ -505,20 +542,20 @@ fn new_file_token_refreshes_the_snapshot_without_moving_selection() {
     feed(&mut app, b" \x1b[D");
     let (id, ..) = app.file_scan().unwrap();
     assert_ne!(id, old);
-    assert!(!app.complete.is_loading());
-    assert_eq!(app.complete.len(), 2);
+    assert!(!app.session.complete.is_loading());
+    assert_eq!(app.session.complete.len(), 2);
     feed(&mut app, b"\x1b[B");
-    assert_eq!(app.complete.selected_file(), Some("file-b.txt"));
+    assert_eq!(app.session.complete.selected_file(), Some("file-b.txt"));
     app.files_loaded(
         id,
         vec!["file-a.txt".into(), "file-b.txt".into(), "file.txt".into()],
     );
-    assert_eq!(app.complete.len(), 3);
-    assert_eq!(app.complete.selected_file(), Some("file-b.txt"));
+    assert_eq!(app.session.complete.len(), 3);
+    assert_eq!(app.session.complete.selected_file(), Some("file-b.txt"));
     feed(&mut app, b".txt");
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "file.txt ");
+    assert_eq!(app.ui.composer.text(), "file.txt ");
 }
 
 struct Output<'a>(&'a Cell<bool>);
@@ -548,7 +585,7 @@ fn unseen_slash_prefixes_complete_but_only_exact_commands_run() {
         paint(&mut app, &mut out);
         feed(&mut app, format!("{prefix}\r").as_bytes());
         assert_eq!(app.next_action(), None);
-        assert_eq!(app.composer.text().trim(), full);
+        assert_eq!(app.ui.composer.text().trim(), full);
     }
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, b"/quit\r");
@@ -559,8 +596,8 @@ fn unseen_slash_prefixes_complete_but_only_exact_commands_run() {
 fn settings_require_the_current_row_to_reach_the_writer() {
     for key in [Key::Enter, Key::Left, Key::Right, Key::Char(' ')] {
         let mut app = TuiApp::new(80, 24);
-        app.tool_display.grouped = key != Key::Right;
-        let before = app.tool_display.grouped;
+        app.ui.tool_display.grouped = key != Key::Right;
+        let before = app.ui.tool_display.grouped;
         let blocked = Cell::new(false);
         let mut out = ShadowDiff::new(Output(&blocked));
         feed(&mut app, b"/settings\r");
@@ -572,12 +609,12 @@ fn settings_require_the_current_row_to_reach_the_writer() {
         paint(&mut app, &mut out);
         assert!(out.has_pending_output());
         app.step(TermEvent::Key(key), None).unwrap();
-        assert_eq!(app.tool_display.grouped, before);
+        assert_eq!(app.ui.tool_display.grouped, before);
         assert_eq!(app.next_action(), None);
         blocked.set(false);
         paint(&mut app, &mut out);
         app.step(TermEvent::Key(key), None).unwrap();
-        assert_eq!(app.tool_display.grouped, !before);
+        assert_eq!(app.ui.tool_display.grouped, !before);
         assert!(matches!(app.next_action(), Some(Action::SaveUiPrefs(_))));
     }
 }
@@ -590,7 +627,7 @@ fn blocked_stream_allows_typing_picker_cancellation_and_stop() {
             app.set_mode(mode);
             let turn = TurnId(1);
             app.activate(turn);
-            app.composer.remember("old prompt".into()).unwrap();
+            app.ui.composer.remember("old prompt".into()).unwrap();
             let blocked = Cell::new(false);
             let mut out = ShadowDiff::new(Output(&blocked));
             let now = Instant::now();
@@ -614,24 +651,24 @@ fn blocked_stream_allows_typing_picker_cancellation_and_stop() {
             };
             let mut events = Decoder::default().feed(b"draft").into();
             tick(&mut app, &mut events, 1);
-            assert_eq!(app.composer.text(), "draft");
+            assert_eq!(app.ui.composer.text(), "draft");
             events.extend(Decoder::default().feed(b"\x12\r"));
             tick(&mut app, &mut events, 2);
-            assert!(app.menu.is_some());
+            assert!(app.session.menu.is_some());
             events.push_back(TermEvent::Key(cancel));
             tick(&mut app, &mut events, 3);
             assert!(events.is_empty(), "{mode:?} {cancel:?}: {events:?}");
-            assert!(app.menu.is_none());
-            assert_eq!(app.composer.text(), "draft");
+            assert!(app.session.menu.is_none());
+            assert_eq!(app.ui.composer.text(), "draft");
             assert_eq!(app.next_action(), None);
             events.push_back(TermEvent::Key(Key::Escape));
             tick(&mut app, &mut events, 4);
             assert_eq!(app.next_action(), Some(Action::Interrupt));
-            assert_eq!(app.active, Some(turn));
+            assert_eq!(app.session.active, Some(turn));
             blocked.set(false);
             tick(&mut app, &mut events, 5);
             assert_eq!(app.next_action(), None);
-            assert_eq!(app.composer.text(), "draft");
+            assert_eq!(app.ui.composer.text(), "draft");
         }
     }
 }
@@ -641,14 +678,15 @@ fn visible_recall_is_not_held_by_a_blocked_stream_repaint() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
     app.activate(turn);
-    app.composer.remember("old prompt".into()).unwrap();
+    app.ui.composer.remember("old prompt".into()).unwrap();
     let blocked = Cell::new(false);
     let mut out = ShadowDiff::new(Output(&blocked));
     let now = Instant::now();
     let mut events = Decoder::default().feed(b"\x12").into();
     app.pump(&mut events, now, &mut out).unwrap();
     assert!(
-        app.menu
+        app.session
+            .menu
             .as_ref()
             .unwrap()
             .picker
@@ -669,7 +707,7 @@ fn visible_recall_is_not_held_by_a_blocked_stream_repaint() {
     app.pump(&mut events, now, &mut out).unwrap();
     assert!(out.has_pending_output());
     app.pump(&mut events, now, &mut out).unwrap();
-    assert_eq!(app.composer.text(), "old prompt");
+    assert_eq!(app.ui.composer.text(), "old prompt");
     assert!(events.is_empty());
     assert_eq!(app.next_action(), None);
 }
@@ -680,14 +718,14 @@ fn bundled_recall_waits_through_blocked_screen_switch_and_paint() {
     let blocked = Cell::new(false);
     let mut out = ShadowDiff::new(Output(&blocked));
     let now = Instant::now();
-    app.composer.remember("remembered".into()).unwrap();
-    app.composer.insert("parked");
+    app.ui.composer.remember("remembered".into()).unwrap();
+    app.ui.composer.insert("parked");
     app.pump(&mut Default::default(), now, &mut out).unwrap();
     let mut events = Decoder::default().feed(b"\x12\r").into();
     blocked.set(true);
     for _ in 0..3 {
         app.pump(&mut events, now, &mut out).unwrap();
-        assert_eq!(app.composer.text(), "parked");
+        assert_eq!(app.ui.composer.text(), "parked");
         assert_eq!(events.len(), 1);
     }
     blocked.set(false);
@@ -695,7 +733,7 @@ fn bundled_recall_waits_through_blocked_screen_switch_and_paint() {
         app.pump(&mut events, now, &mut out).unwrap();
     }
     assert!(events.is_empty());
-    assert_eq!(app.composer.text(), "remembered");
+    assert_eq!(app.ui.composer.text(), "remembered");
     assert_eq!(app.next_action(), None);
 }
 
@@ -715,19 +753,19 @@ fn blocked_file_navigation_waits_for_paint_but_not_for_a_replacement() {
         let now = Instant::now();
         blocked.set(true);
         app.pump(&mut events, now, &mut out).unwrap();
-        assert_eq!(app.complete.selected_file(), Some("file-b"));
+        assert_eq!(app.session.complete.selected_file(), Some("file-b"));
         if replace {
             app.files_loaded(id, vec!["file-other".into()]);
         }
         app.pump(&mut events, now, &mut out).unwrap();
         assert_eq!(events.is_empty(), replace);
-        assert_eq!(app.composer.text(), "@file ");
+        assert_eq!(app.ui.composer.text(), "@file ");
         blocked.set(false);
         for _ in 0..3 {
             app.pump(&mut events, now, &mut out).unwrap();
         }
         assert_eq!(
-            app.composer.text(),
+            app.ui.composer.text(),
             if replace { "@file " } else { "file-b " }
         );
         assert!(events.is_empty());
@@ -747,7 +785,7 @@ fn repeated_confirmation_only_inserts_the_selected_path() {
         feed(&mut app, &enter.repeat(2));
         feed(&mut app, enter);
         assert_eq!(app.next_action(), None);
-        assert_eq!(app.composer.text(), "inspect fixture.rs ");
+        assert_eq!(app.ui.composer.text(), "inspect fixture.rs ");
         feed(&mut app, b"please\r");
         assert!(
             matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "inspect fixture.rs please")
@@ -778,7 +816,7 @@ fn queued_file_enter_cannot_submit_the_draft_when_results_disappear() {
         app.pump(&mut events, now, &mut out).unwrap();
         assert_eq!(app.next_action(), None);
         assert!(events.is_empty());
-        assert_eq!(app.composer.text(), "@file ");
+        assert_eq!(app.ui.composer.text(), "@file ");
     }
 }
 
@@ -797,16 +835,16 @@ fn refresh_does_not_confirm_an_unseen_replacement() {
 
     app.files_loaded(id, vec!["file-new.txt".into()]);
     feed(&mut app, b"\r\t");
-    assert_eq!(app.composer.text(), "@file ");
+    assert_eq!(app.ui.composer.text(), "@file ");
     assert_eq!(app.next_action(), None);
     blocked.set(true);
     paint(&mut app, &mut out);
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "@file ");
+    assert_eq!(app.ui.composer.text(), "@file ");
     blocked.set(false);
     paint(&mut app, &mut out);
     feed(&mut app, b"\r");
-    assert_eq!(app.composer.text(), "file-new.txt ");
+    assert_eq!(app.ui.composer.text(), "file-new.txt ");
 }
 
 #[test]
@@ -818,7 +856,7 @@ fn file_completion_in_wrappers() {
         app.files_loaded(id, vec!["foo.rs".into()]);
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
-        assert_eq!(app.composer.text(), format!("{prefix}foo.rs "));
+        assert_eq!(app.ui.composer.text(), format!("{prefix}foo.rs "));
     }
     let mut app = file_app();
     feed(&mut app, b"email@foo");
@@ -844,7 +882,7 @@ fn adjacent_file_references_complete_independently() {
             } else {
                 format!("@one{sep}two.rs ")
             };
-            assert_eq!(app.composer.text(), expected);
+            assert_eq!(app.ui.composer.text(), expected);
         }
     }
 }
@@ -862,7 +900,7 @@ fn file_completion_preserves_trailing_punctuation() {
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
         let text = format!("(see src/file.rs{suffix}");
-        assert_eq!(app.composer.text(), text);
+        assert_eq!(app.ui.composer.text(), text);
         feed(&mut app, b"\r");
         assert_eq!(
             app.next_action(),
@@ -890,12 +928,12 @@ fn quoted_file_completion_round_trips_spaces_and_quotes() {
         paint(&mut app, &mut out);
         feed(&mut app, b"\tmore");
         let text = format!("see {token} more");
-        assert_eq!(app.composer.text(), text);
+        assert_eq!(app.ui.composer.text(), text);
 
         feed(&mut app, b"\x1f");
-        assert_eq!(app.composer.text(), format!("see {token} "));
+        assert_eq!(app.ui.composer.text(), format!("see {token} "));
         feed(&mut app, b"\x1f");
-        assert_eq!(app.composer.text(), "see @\"my");
+        assert_eq!(app.ui.composer.text(), "see @\"my");
     }
 }
 
@@ -907,7 +945,7 @@ fn closing_quote_is_part_of_the_token_but_not_the_query() {
     app.files_loaded(id, vec!["my file.txt".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "\"my file.txt\" ");
+    assert_eq!(app.ui.composer.text(), "\"my file.txt\" ");
 }
 
 #[test]
@@ -925,16 +963,16 @@ fn delayed_files_do_not_reopen_dismissed_or_stale_tokens() {
         assert!(app.file_scan().is_none());
 
         app.files_loaded(old, vec!["Run.rs".into()]);
-        assert_eq!(app.complete.len(), 0);
+        assert_eq!(app.session.complete.len(), 0);
         app.step(TermEvent::Resize(80, 25), None).unwrap();
-        assert_eq!(app.complete.len(), 0);
+        assert_eq!(app.session.complete.len(), 0);
         feed(&mut app, b" @ru");
         let (id, ..) = app.file_scan().unwrap();
         assert_ne!(id, old);
         app.files_loaded(old, vec!["Run.rs".into()]);
-        assert_eq!(app.complete.len(), 1);
+        assert_eq!(app.session.complete.len(), 1);
         app.files_loaded(id, vec!["Rust.rs".into()]);
-        assert_eq!(app.complete.selected_file(), Some("Rust.rs"));
+        assert_eq!(app.session.complete.selected_file(), Some("Rust.rs"));
     }
 }
 
@@ -946,18 +984,18 @@ fn cwd_change_rejects_old_results_and_invalidates_the_cache() {
     app.files_loaded(id, vec!["Run.rs".into()]);
     feed(&mut app, b" @r");
     let (old, ..) = app.file_scan().unwrap();
-    assert_eq!(app.complete.len(), 1);
+    assert_eq!(app.session.complete.len(), 1);
 
-    app.session.settings.as_mut().unwrap().cwd = "other".into();
+    app.session.snapshot.settings.as_mut().unwrap().cwd = "other".into();
     app.files_loaded(old, vec!["Rejected.rs".into()]);
     app.update_complete();
-    assert!(app.complete.is_loading());
-    assert_eq!(app.complete.len(), 1);
+    assert!(app.session.complete.is_loading());
+    assert_eq!(app.session.complete.len(), 1);
     let (id, cwd, _) = app.file_scan().unwrap();
     assert_eq!(cwd, Path::new("other"));
     app.files_loaded(old, vec!["Rejected.rs".into()]);
     app.files_loaded(id, vec!["Right.rs".into()]);
-    assert_eq!(app.complete.selected_file(), Some("Right.rs"));
+    assert_eq!(app.session.complete.selected_file(), Some("Right.rs"));
 }
 
 #[test]
@@ -984,7 +1022,7 @@ fn only_a_visible_scan_owns_the_first_escape() {
         assert_eq!(app.next_action(), Some(Action::Interrupt));
         assert!(app.file_scan().is_none());
         app.files_loaded(id, vec!["Run.rs".into()]);
-        assert_eq!(app.complete.len(), 0);
+        assert_eq!(app.session.complete.len(), 0);
     }
 }
 
@@ -1000,9 +1038,9 @@ fn file_completion_never_consumes_the_leading_space_of_a_fold() {
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
     let path = "src/lib.rs";
-    assert_eq!(app.composer.text(), format!("{path}{paste}"));
-    assert_eq!(app.composer.caret(), path.len());
-    assert!(app.composer.is_folded(path.len()..path.len() + 1));
+    assert_eq!(app.ui.composer.text(), format!("{path}{paste}"));
+    assert_eq!(app.ui.composer.caret(), path.len());
+    assert!(app.ui.composer.is_folded(path.len()..path.len() + 1));
 }
 
 #[test]
@@ -1016,7 +1054,7 @@ fn folded_quotes_cannot_capture_a_visible_file_reference() {
     app.files_loaded(id, vec!["src/lib.rs".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), format!("{paste} src/lib.rs "));
+    assert_eq!(app.ui.composer.text(), format!("{paste} src/lib.rs "));
 }
 
 #[test]
@@ -1043,17 +1081,17 @@ fn directory_completion_keeps_the_at_token_open_for_slash_descent() {
     app.files_loaded(id, vec!["src/".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "@src/");
+    assert_eq!(app.ui.composer.text(), "@src/");
     let (id, cwd, _) = app.file_scan().unwrap();
     assert_eq!(cwd, Path::new("workspace"));
     assert_eq!(app.file_scan().unwrap().2, "src/");
-    assert!(app.complete.is_loading());
+    assert!(app.session.complete.is_loading());
 
     app.files_loaded(id, vec!["src/main.rs".into()]);
-    assert_eq!(app.complete.len(), 1);
+    assert_eq!(app.session.complete.len(), 1);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "src/main.rs ");
+    assert_eq!(app.ui.composer.text(), "src/main.rs ");
     assert!(app.file_scan().is_none());
 }
 
@@ -1073,7 +1111,7 @@ fn directory_completion_handles_spaces_quotes_and_workspace_prefixes() {
         app.files_loaded(id, vec![directory.into()]);
         paint(&mut app, &mut ShadowDiff::new(Vec::new()));
         feed(&mut app, b"\t");
-        assert_eq!(app.composer.text(), accepted, "{draft}");
+        assert_eq!(app.ui.composer.text(), accepted, "{draft}");
         assert!(app.file_scan().is_some(), "{draft}");
     }
 
@@ -1083,13 +1121,13 @@ fn directory_completion_handles_spaces_quotes_and_workspace_prefixes() {
     app.files_loaded(id, vec!["my dir/".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "see @\"my dir/");
+    assert_eq!(app.ui.composer.text(), "see @\"my dir/");
     let (id, ..) = app.file_scan().unwrap();
     assert_eq!(app.file_scan().unwrap().2, "my dir/");
     app.files_loaded(id, vec!["my dir/file name.txt".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "see \"my dir/file name.txt\" ");
+    assert_eq!(app.ui.composer.text(), "see \"my dir/file name.txt\" ");
 }
 
 #[test]
@@ -1107,11 +1145,11 @@ fn quoted_directory_descent_preserves_the_rest_of_the_draft() {
             feed(&mut app, b"\t");
         }
         assert_eq!(
-            app.composer.text(),
+            app.ui.composer.text(),
             format!("see \"my dir/sub/file.txt\"{tail}")
         );
         feed(&mut app, b"\x1f\x1f\x1f");
-        assert_eq!(app.composer.text(), format!("see @my{tail}"));
+        assert_eq!(app.ui.composer.text(), format!("see @my{tail}"));
     }
 }
 
@@ -1123,7 +1161,7 @@ fn directory_completion_preserves_wrappers_and_trailing_punctuation() {
     app.files_loaded(id, vec!["src/".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "(see @src/)");
+    assert_eq!(app.ui.composer.text(), "(see @src/)");
     assert_eq!(app.file_scan().unwrap().2, "src/");
     assert!(app.file_scan().is_some());
 }
@@ -1136,7 +1174,7 @@ fn tab_prefers_a_shallow_filename_to_a_shorter_nested_prefix() {
     app.files_loaded(id, vec!["a/b/c/d/e/handle.rs".into(), "handoff.md".into()]);
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
-    assert_eq!(app.composer.text(), "handoff.md ");
+    assert_eq!(app.ui.composer.text(), "handoff.md ");
     assert!(score("a/b/han.rs", "han") < score("handle.rs", "han"));
     assert!(score("a/b/handoff.md", "hdf") < score("h/d/f.rs", "hdf"));
 }

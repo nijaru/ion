@@ -45,10 +45,11 @@ impl Target {
 impl TuiApp {
     pub(in crate::app) fn fork_menu(&mut self) {
         if self.busy() {
-            self.status = Some("Stop the current turn before forking".into());
+            self.ui.status = Some("Stop the current turn before forking".into());
             return;
         }
         let rows: Vec<PickerRow<Choice>> = self
+            .session
             .transcript
             .items()
             .iter()
@@ -78,7 +79,7 @@ impl TuiApp {
             })
             .collect();
         if rows.is_empty() {
-            self.status = Some("No user messages to fork from".into());
+            self.ui.status = Some("No user messages to fork from".into());
             return;
         }
         self.open_menu(MenuScreen::Fork, rows, None);
@@ -86,15 +87,16 @@ impl TuiApp {
 
     pub(super) fn start_tree(&mut self) {
         if self.busy() {
-            self.status = Some("Stop the current turn before navigating the tree".into());
+            self.ui.status = Some("Stop the current turn before navigating the tree".into());
             return;
         }
-        self.status = None;
+        self.ui.status = None;
         self.open_menu(MenuScreen::Tree { loading: true }, Vec::new(), None);
     }
 
     pub(in crate::app) fn tree_request(&self) -> Option<u64> {
-        self.menu
+        self.session
+            .menu
             .as_ref()
             .filter(|m| matches!(m.screen, MenuScreen::Tree { loading: true }))
             .map(|m| m.token)
@@ -108,7 +110,9 @@ impl TuiApp {
         if self.tree_request() != Some(token) {
             return;
         }
-        let Some(menu) = &mut self.menu else { return };
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
         match result {
             Ok(rows) => {
                 menu.all_rows = Choice::rows(rows, |t| Choice::Navigate(Target::Tree(t).into()));
@@ -116,11 +120,11 @@ impl TuiApp {
                 menu.filter(None);
             }
             Err(err) => {
-                self.menu = None;
-                self.warning = Some(format!("Could not load the session tree: {err}"));
+                self.session.menu = None;
+                self.session.warning = Some(format!("Could not load the session tree: {err}"));
                 self.update_complete();
             }
         }
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
     }
 }

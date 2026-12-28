@@ -124,10 +124,10 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         .unwrap();
     let s = rt.open_memory().await.unwrap();
     let mut app = TuiApp::new(100, 24);
-    app.session = Snapshot::read(&s, &Host).await.unwrap();
-    app.usage.ttft = Some(std::time::Duration::from_millis(100));
-    app.usage.tps = Some(15.0);
-    app.usage.totals = Usage {
+    app.session.snapshot = Snapshot::read(&s, &Host).await.unwrap();
+    app.session.usage.ttft = Some(std::time::Duration::from_millis(100));
+    app.session.usage.tps = Some(15.0);
+    app.session.usage.totals = Usage {
         input: 42,
         ..Default::default()
     };
@@ -143,17 +143,18 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         },
     )
     .await;
-    assert_eq!(app.status.as_deref(), Some("Model: priced"));
-    assert!(app.usage.ttft.is_none() && app.usage.tps.is_none());
+    assert_eq!(app.ui.status.as_deref(), Some("Model: priced"));
+    assert!(app.session.usage.ttft.is_none() && app.session.usage.tps.is_none());
     assert_eq!(s.settings().await.unwrap().context_window, Some(262_144));
     assert_eq!(
         s.settings().await.unwrap().effort,
         Some(ion_ai::Effort::High)
     );
-    app.status_options.show_tokens = true;
+    app.ui.status_options.show_tokens = true;
     let line = |app: &TuiApp| {
         app.session
-            .lines(100, 24, &app.usage, app.status_options, 0)[0]
+            .snapshot
+            .lines(100, 24, &app.session.usage, app.ui.status_options, 0)[0]
             .text()
     };
     let row = line(&app);
@@ -226,8 +227,8 @@ async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_sel
     .unwrap();
     let s = rt.open_memory().await.unwrap();
     let mut app = TuiApp::new(100, 24);
-    app.session = Snapshot::read(&s, &Host).await.unwrap();
-    app.model_scope = Some(vec!["local/inside".into()]);
+    app.session.snapshot = Snapshot::read(&s, &Host).await.unwrap();
+    app.session.model_scope = Some(vec!["local/inside".into()]);
     host_action(
         &s,
         &Host,
@@ -235,9 +236,9 @@ async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_sel
         Action::FindModel("local/outside".into()),
     )
     .await;
-    assert_eq!(app.status.as_deref(), Some("Model: local/outside"));
+    assert_eq!(app.ui.status.as_deref(), Some("Model: local/outside"));
     assert_eq!(s.settings().await.unwrap().model.model.0, "outside");
-    assert_eq!(app.actions.front(), None);
+    assert_eq!(app.session.actions.front(), None);
     host_action(
         &s,
         &Host,
@@ -246,7 +247,7 @@ async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_sel
     )
     .await;
     assert_eq!(s.settings().await.unwrap().model.model.0, "outside");
-    assert!(app.menu.is_some());
+    assert!(app.session.menu.is_some());
     s.close().await.unwrap();
 }
 
@@ -281,7 +282,7 @@ async fn lag_replays_commits_and_restores_stalled_live_text() {
     let s = rt.open_memory().await.unwrap();
     let mut obs = s.observe();
     let mut app = TuiApp::new(80, 24);
-    app.composer.insert("draft");
+    app.ui.composer.insert("draft");
     for i in 0..66 {
         s.prompt(format!("prompt {i}")).await.unwrap();
     }
@@ -329,7 +330,7 @@ async fn lag_replays_commits_and_restores_stalled_live_text() {
     assert!(live_rev < rev);
     let mut snapshot = replay::Snapshot::new(&mut app, status);
     loop {
-        let page = replay::read(&s, snapshot, app.transcript.rev())
+        let page = replay::read(&s, snapshot, app.session.transcript.rev())
             .await
             .unwrap();
         let Some(next) = replay::apply(&mut app, page, &()) else {
@@ -360,16 +361,16 @@ async fn lag_replays_commits_and_restores_stalled_live_text() {
         })
         .unwrap();
     }
-    assert_eq!(app.transcript.rev(), rev);
-    assert_eq!(app.observed.rev, rev);
-    assert_eq!(app.transcript.live().text, "stalled stream");
-    assert_eq!(app.transcript.queued_steers().len(), 1);
+    assert_eq!(app.session.transcript.rev(), rev);
+    assert_eq!(app.session.observed.rev, rev);
+    assert_eq!(app.session.transcript.live().text, "stalled stream");
+    assert_eq!(app.session.transcript.queued_steers().len(), 1);
     assert_eq!(app.queued(), 0);
     assert!(frame.contains("Accepted: steer while stalled"));
     assert!(!frame.contains("Alt+↑"));
-    assert_eq!(app.transcript.items().len(), 133);
-    assert_eq!(app.composer.text(), "draft");
-    assert_eq!(app.active, Some(turn));
+    assert_eq!(app.session.transcript.items().len(), 133);
+    assert_eq!(app.ui.composer.text(), "draft");
+    assert_eq!(app.session.active, Some(turn));
     s.interrupt().await.unwrap();
     s.close().await.unwrap();
 }
@@ -417,21 +418,21 @@ async fn slash_resume_recovers_a_passive_reopened_turn() {
     let session = rt.open_existing(&path).await.unwrap();
     let mut app = TuiApp::new(80, 24);
     app.sync_status(&session.status_detail().await.unwrap());
-    assert!(app.passive);
-    assert_eq!(app.active, Some(turn));
+    assert!(app.session.passive);
+    assert_eq!(app.session.active, Some(turn));
     let mut out = ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
     let screen: String = frame.cells().iter().map(|cell| cell.ch).collect();
     assert!(screen.contains("Interrupted turn paused; type /recover to recover"));
-    app.composer.insert("/recover");
+    app.ui.composer.insert("/recover");
     app.key(crate::Key::Enter);
     let act = app.next_action().unwrap();
     assert_eq!(act, Action::Resume);
     let (act, res) = execute(&session, &(), act, Default::default()).await;
     let run = completed(&mut app, act, res).unwrap().unwrap();
     assert_eq!(run.turn(), turn);
-    assert!(!app.passive);
+    assert!(!app.session.passive);
     assert_eq!(
         run.wait().await.unwrap().outcome,
         ion_session::TurnOutcome::Completed
@@ -445,22 +446,22 @@ fn passive_interrupt_keeps_the_turn_visible() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);
     app.activate(turn);
-    app.stop = Stop::Requested;
+    app.session.stop = Stop::Requested;
     completed(
         &mut app,
         Action::Interrupt,
         Err(RuntimeError::PassiveTurn(turn)),
     )
     .unwrap();
-    assert_eq!(app.active, Some(turn));
+    assert_eq!(app.session.active, Some(turn));
     assert!(!app.stopping());
-    assert!(app.passive);
+    assert!(app.session.passive);
 }
 
 #[test]
 fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.insert("draft");
+    app.ui.composer.insert("draft");
     let turn = TurnId(1);
     let text = "x".repeat(600 * 1024);
     completed(
@@ -472,19 +473,20 @@ fn a_large_rejected_prompt_is_recallable_without_displacing_the_draft() {
         Err(RuntimeError::PassiveTurn(turn)),
     )
     .unwrap();
-    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.ui.composer.text(), "draft");
     assert!(
-        app.status
+        app.ui
+            .status
             .as_deref()
             .unwrap()
             .starts_with("Prompt saved in history (↑ to recall)")
     );
     app.key(crate::Key::Up);
     app.key(crate::Key::Up);
-    assert_eq!(app.composer.text(), text);
+    assert_eq!(app.ui.composer.text(), text);
     app.key(crate::Key::Ctrl('e'));
     app.key(crate::Key::Down);
-    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.ui.composer.text(), "draft");
 }
 
 #[tokio::test]
@@ -510,18 +512,18 @@ async fn escape_before_first_poll_withdraws_prompts_and_shell_commands() {
         .unwrap();
         let before = session.status().await.unwrap();
         let mut app = TuiApp::new(80, 24);
-        app.composer.insert(text);
+        app.ui.composer.insert(text);
         app.key(crate::Key::Enter);
         let cancel = CancellationToken::new();
         let command = execute(&session, &Host, app.next_action().unwrap(), cancel.clone());
         app.key(crate::Key::Escape);
-        assert_eq!(app.actions.front(), Some(&Action::Interrupt));
+        assert_eq!(app.session.actions.front(), Some(&Action::Interrupt));
         cancel.cancel();
         let (action, result) = command.await;
         assert_eq!(session.status().await.unwrap(), before);
         assert!(matches!(result, Err(RuntimeError::AdmissionCancelled)));
         completed(&mut app, action, result).unwrap();
-        assert_eq!(app.composer.text(), text);
+        assert_eq!(app.ui.composer.text(), text);
         assert_eq!(app.shell_draft().is_some(), text.starts_with('!'));
         session.close().await.unwrap();
     }
@@ -553,13 +555,13 @@ async fn escape_before_first_poll_withdraws_the_dispatched_follow_up() {
         Default::default(),
     );
     app.key(crate::Key::Escape);
-    assert_eq!(app.actions.front(), Some(&Action::Interrupt));
+    assert_eq!(app.session.actions.front(), Some(&Action::Interrupt));
     session.cancel_follow_ups();
     let (action, result) = command.await;
     assert_eq!(session.status().await.unwrap(), before);
     assert!(matches!(result, Err(RuntimeError::AdmissionCancelled)));
     completed(&mut app, action, result).unwrap();
-    assert_eq!(app.composer.text(), "later");
+    assert_eq!(app.ui.composer.text(), "later");
     session.close().await.unwrap();
 }
 
@@ -584,10 +586,10 @@ async fn compaction_conflict_keeps_dependent_input_with_the_retried_start() {
     let start = app.next_action().unwrap();
     app.queue_prompt("use staging".into(), false);
     app.queue_prompt("publish".into(), true);
-    app.composer.insert("draft");
+    app.ui.composer.insert("draft");
     app.sync_status(&status);
     completed(&mut app, start, Err(RuntimeError::Compacting)).unwrap();
-    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.ui.composer.text(), "draft");
     assert_eq!(app.next_action(), None);
     status.compacting = false;
     app.sync_status(&status);
@@ -614,13 +616,13 @@ async fn compaction_conflict_keeps_dependent_input_with_the_retried_start() {
 fn uncertain_admission_does_not_offer_input_for_resubmission() {
     for text in ["possibly committed", "!touch file", "!!touch file"] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.insert(text);
+        app.ui.composer.insert(text);
         app.key(crate::Key::Enter);
         let action = app.next_action().unwrap();
         let uncertain = ion_session::JournalError::CommitUncertain("lost receipt".into());
         assert!(completed(&mut app, action, Err(uncertain.into())).is_err());
         app.key(crate::Key::Up);
-        assert!(app.composer.text().is_empty());
+        assert!(app.ui.composer.text().is_empty());
         assert_eq!(app.next_action(), None);
     }
 }
@@ -646,29 +648,29 @@ fn busy_stdin_preserves_the_line_but_a_lost_receipt_does_not() {
     };
     let busy = ion_session::JournalError::Busy("busy".into());
     completed(&mut app, action(), Err(busy.into())).unwrap();
-    assert_eq!(app.menu.as_ref().unwrap().query, "x");
+    assert_eq!(app.session.menu.as_ref().unwrap().query, "x");
     let lost = ion_session::JournalError::CommitUncertain("lost".into());
     assert!(completed(&mut app, action(), Err(lost.into())).is_err());
-    assert!(app.menu.is_none() && app.composer.text().is_empty());
+    assert!(app.session.menu.is_none() && app.ui.composer.text().is_empty());
 }
 
 #[test]
 fn busy_shell_restores_the_command_without_releasing_dependent_work() {
     for draft in ["", "new draft"] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.insert("!!generate report");
+        app.ui.composer.insert("!!generate report");
         app.key(crate::Key::Enter);
         let action = app.next_action().unwrap();
         if !draft.is_empty() {
             app.queue_prompt("publish".into(), true);
-            app.composer.insert(draft);
+            app.ui.composer.insert(draft);
         }
         let busy = ion_session::JournalError::Busy("writer busy".into());
         completed(&mut app, action, Err(busy.into())).unwrap();
-        assert!(!app.busy() && !app.operator);
+        assert!(!app.busy() && !app.session.operator);
         assert_eq!(app.next_action(), None);
         if !draft.is_empty() {
-            assert_eq!(app.composer.take(), "publish\n\nnew draft");
+            assert_eq!(app.ui.composer.take(), "publish\n\nnew draft");
             app.key(crate::Key::Up);
         }
         assert_eq!(app.shell_draft(), Some(("generate report", false)));
@@ -679,8 +681,8 @@ fn busy_shell_restores_the_command_without_releasing_dependent_work() {
 fn image_receipt_preserves_review_and_buffered_edits_only_on_refusal() {
     use crate::{TermEvent, app::attachment::Attachment};
     let mut app = TuiApp::new(80, 24);
-    app.composer.insert("describe");
-    app.attachment = Some(Attachment::Ready {
+    app.ui.composer.insert("describe");
+    app.session.attachment = Some(Attachment::Ready {
         path: "photo.png".into(),
         image: ion_ai::ImageData {
             media_type: "image/png".into(),
@@ -692,28 +694,28 @@ fn image_receipt_preserves_review_and_buffered_edits_only_on_refusal() {
         },
         review: Default::default(),
     });
-    app.actions.push_back(Action::SendImage);
-    app.task_pending = true;
+    app.session.actions.push_back(Action::SendImage);
+    app.session.task_pending = true;
     assert_eq!(app.next_action(), None);
     assert!(app.busy());
-    app.task_pending = false;
-    app.actions.push_back(Action::SendImage);
+    app.session.task_pending = false;
+    app.session.actions.push_back(Action::SendImage);
     let action = app.next_action().unwrap();
     let mut events = VecDeque::from([TermEvent::Resize(90, 24), TermEvent::Paste(" it".into())]);
     let out = ShadowDiff::new(Vec::new());
     app.pump_input(&mut events, &out).unwrap();
-    assert_eq!(app.size, (90, 24));
-    assert_eq!(app.composer.text(), "describe");
+    assert_eq!(app.ui.size, (90, 24));
+    assert_eq!(app.ui.composer.text(), "describe");
     let busy = ion_session::JournalError::Busy("writer busy".into());
     completed(&mut app, action, Err(busy.into())).unwrap();
-    assert!(app.status.as_deref().unwrap().contains("Image not sent"));
+    assert!(app.ui.status.as_deref().unwrap().contains("Image not sent"));
     assert!(
-        matches!(&app.attachment, Some(Attachment::Ready { image, .. }) if image.data_b64 == "AA==")
+        matches!(&app.session.attachment, Some(Attachment::Ready { image, .. }) if image.data_b64 == "AA==")
     );
     assert_eq!(app.next_action(), None);
     app.pump_input(&mut events, &out).unwrap();
-    assert_eq!(app.composer.text(), "describe it");
-    app.actions.push_back(Action::SendImage);
+    assert_eq!(app.ui.composer.text(), "describe it");
+    app.session.actions.push_back(Action::SendImage);
     let action = app.next_action().unwrap();
     let uncertain = ion_session::JournalError::CommitUncertain("lost receipt".into());
     assert!(completed(&mut app, action, Err(uncertain.into())).is_err());
@@ -736,7 +738,7 @@ fn busy_journal_returns_a_dispatched_follow_up_without_retrying() {
     ));
     let busy = ion_session::JournalError::Busy("writer busy".into());
     completed(&mut app, action, Err(RuntimeError::Journal(busy))).unwrap();
-    assert_eq!(app.composer.text(), "next");
+    assert_eq!(app.ui.composer.text(), "next");
     assert_eq!(app.next_action(), None);
 }
 
@@ -751,10 +753,10 @@ fn refused_start_returns_the_entire_dependency_chain_to_the_user() {
         let start = app.next_action().unwrap();
         app.queue_prompt("publish".into(), true);
         app.queue_prompt("use staging".into(), false);
-        app.composer.insert("draft");
+        app.ui.composer.insert("draft");
         completed(&mut app, start, Err(err)).unwrap();
         assert_eq!(app.queued(), 0);
-        assert_eq!(app.composer.text(), "use staging\n\npublish\n\ndraft");
+        assert_eq!(app.ui.composer.text(), "use staging\n\npublish\n\ndraft");
         app.settle(TurnId(7));
         assert_eq!(app.next_action(), None);
     }
@@ -764,12 +766,12 @@ fn refused_start_returns_the_entire_dependency_chain_to_the_user() {
 fn refused_admission_does_not_send_dependent_followups() {
     for first in ["!generate report", "generate report"] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.insert(first);
+        app.ui.composer.insert(first);
         app.key(crate::Key::Enter);
         let action = app.next_action().unwrap();
-        app.composer.insert("publish report");
+        app.ui.composer.insert("publish report");
         app.key(crate::Key::AltEnter);
-        app.composer.insert("draft");
+        app.ui.composer.insert("draft");
         let err = if matches!(action, Action::Shell(_)) {
             RuntimeError::InvalidConfig("Shell unavailable".into())
         } else {
@@ -777,9 +779,9 @@ fn refused_admission_does_not_send_dependent_followups() {
         };
         completed(&mut app, action, Err(err)).unwrap();
         assert_eq!(app.next_action(), None);
-        assert_eq!(app.composer.take(), "publish report\n\ndraft");
+        assert_eq!(app.ui.composer.take(), "publish report\n\ndraft");
         app.key(crate::Key::Up);
-        assert_eq!(app.composer.text(), first);
+        assert_eq!(app.ui.composer.text(), first);
     }
 }
 
@@ -798,26 +800,32 @@ async fn refused_input_survives_only_its_own_journal_round_trip() {
     let old = rt.open_new(dir.path().join("old.db")).await.unwrap();
     let next = rt.open_new(dir.path().join("other.db")).await.unwrap();
     let mut app = TuiApp::new(80, 24);
-    app.composer
+    app.ui
+        .composer
         .replay_input("old workspace recall".into(), true);
     app.queue_prompt("!literal prompt".into(), false);
     let action = app.next_action().unwrap();
-    app.composer.insert("new draft");
+    app.ui.composer.insert("new draft");
     completed(&mut app, action, Err(RuntimeError::AdmissionCancelled)).unwrap();
-    assert_eq!(app.composer.text(), "new draft");
+    assert_eq!(app.ui.composer.text(), "new draft");
     app.switch_draft(&old, &next);
-    assert_eq!(app.composer.text(), "");
-    assert_eq!(app.composer.history().count(), 0);
+    app.reset_session();
+    assert_eq!(app.ui.composer.text(), "");
+    assert_eq!(app.ui.composer.history().count(), 0);
+    app.resize(42, 16);
+    let width = app.composer().wrap_width();
     app.switch_draft(&next, &old);
-    assert_eq!(app.composer.text(), "new draft");
-    assert_eq!(app.composer.history().count(), 1);
-    app.composer.replay_input("older prompt".into(), true);
+    app.reset_session();
+    assert_eq!(app.composer().wrap_width(), width);
+    assert_eq!(app.ui.composer.text(), "new draft");
+    assert_eq!(app.ui.composer.history().count(), 1);
+    app.ui.composer.replay_input("older prompt".into(), true);
     app.key(crate::Key::Home);
     app.key(crate::Key::Up);
-    assert_eq!(app.composer.text(), "!literal prompt");
-    assert!(app.composer.literal());
+    assert_eq!(app.ui.composer.text(), "!literal prompt");
+    assert!(app.ui.composer.literal());
     app.key(crate::Key::Down);
-    assert_eq!(app.composer.text(), "new draft");
+    assert_eq!(app.ui.composer.text(), "new draft");
     assert_eq!(app.next_action(), None);
     old.close().await.unwrap();
     next.close().await.unwrap();
@@ -835,17 +843,17 @@ fn refused_skill_keeps_its_editable_invocation_without_overwriting_new_input() {
             let mut app = TuiApp::new(80, 24);
             app.queue_input("expanded".into(), app.delivery(false), Some(command.into()));
             let action = app.next_action().unwrap();
-            app.composer.insert(draft);
+            app.ui.composer.insert(draft);
             completed(&mut app, action, Err(err)).unwrap();
             assert_eq!(app.next_action(), None);
             if !draft.is_empty() {
-                assert_eq!(app.composer.text(), draft);
+                assert_eq!(app.ui.composer.text(), draft);
                 app.key(crate::Key::Home);
                 app.key(crate::Key::Up);
             }
-            assert_eq!(app.composer.text(), command);
-            assert!(!app.composer.literal());
-            assert!(app.pending.invocation.is_none());
+            assert_eq!(app.ui.composer.text(), command);
+            assert!(!app.ui.composer.literal());
+            assert!(app.session.pending.invocation.is_none());
         }
     }
 }
@@ -854,7 +862,7 @@ fn refused_skill_keeps_its_editable_invocation_without_overwriting_new_input() {
 fn rejected_literal_skill_is_restored_without_reinterpreting_it() {
     let mut app = TuiApp::new(80, 24);
     let text = "  /skill:review exact task";
-    app.composer.insert("  //skill:review exact task");
+    app.ui.composer.insert("  //skill:review exact task");
     app.key(crate::Key::Enter);
     let action = app.next_action().unwrap();
     completed(
@@ -863,7 +871,7 @@ fn rejected_literal_skill_is_restored_without_reinterpreting_it() {
         Err(ion_ai::WireError::Auth("No model available".into()).into()),
     )
     .unwrap();
-    assert_eq!(app.composer.text(), text);
+    assert_eq!(app.ui.composer.text(), text);
     app.key(crate::Key::Enter);
     assert_eq!(
         app.next_action(),
@@ -887,14 +895,14 @@ fn stopped_or_failed_manual_compaction_never_releases_dependent_prompts() {
         ),
     ] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.insert("/compact");
+        app.ui.composer.insert("/compact");
         app.submit_command();
         assert_eq!(app.next_action(), Some(Action::Compact(None)));
         app.queue_prompt("continue".into(), false);
-        app.composer.insert("draft");
+        app.ui.composer.insert("draft");
         if stop {
             app.key(crate::Key::Ctrl('c'));
-            assert_eq!(app.composer.text(), "continue\n\ndraft");
+            assert_eq!(app.ui.composer.text(), "continue\n\ndraft");
             assert!(
                 app.activity_row(80)
                     .unwrap()
@@ -905,13 +913,17 @@ fn stopped_or_failed_manual_compaction_never_releases_dependent_prompts() {
         let failed = outcome.is_err();
         finish_compaction(&mut app, outcome);
         assert_eq!(app.next_action(), None);
-        assert_eq!(app.composer.text(), "continue\n\ndraft");
-        let notice = if failed { &app.warning } else { &app.status };
+        assert_eq!(app.ui.composer.text(), "continue\n\ndraft");
+        let notice = if failed {
+            &app.session.warning
+        } else {
+            &app.ui.status
+        };
         assert!(notice.as_deref().unwrap().starts_with(status));
         assert!(!app.busy());
 
         // A stop request belongs only to the compaction it targeted.
-        app.manual_compact = ManualCompact::InFlight;
+        app.session.manual_compact = ManualCompact::InFlight;
         app.queue_prompt("later".into(), false);
         finish_compaction(&mut app, Ok(CompactOutcome::Compacted));
         assert_eq!(
@@ -935,8 +947,8 @@ fn late_stop_ack_preserves_newer_disclosure_feedback() {
     app.settle(turn);
     app.key(crate::Key::Ctrl('o'));
     completed(&mut app, action, Ok(None)).unwrap();
-    assert!(app.expanded);
-    assert_eq!(app.status.as_deref(), Some("Tool output expanded"));
+    assert!(app.session.expanded);
+    assert_eq!(app.ui.status.as_deref(), Some("Tool output expanded"));
 }
 
 #[test]
@@ -945,18 +957,18 @@ fn stopping_restores_all_followups_with_the_original_draft() {
     let turn = TurnId(1);
     app.activate(turn);
     for text in ["first", "second"] {
-        app.composer.insert(text);
+        app.ui.composer.insert(text);
         app.key(crate::Key::AltEnter);
     }
-    app.composer.insert("draft");
+    app.ui.composer.insert("draft");
     app.key(crate::Key::Escape);
     let act = app.next_action().unwrap();
     assert_eq!(act, Action::Interrupt);
     app.settle(turn);
     completed(&mut app, act, Ok(None)).unwrap();
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.composer.text(), "first\n\nsecond\n\ndraft");
-    assert_eq!(app.status.as_deref(), Some("2 queued prompts restored"));
+    assert_eq!(app.ui.composer.text(), "first\n\nsecond\n\ndraft");
+    assert_eq!(app.ui.status.as_deref(), Some("2 queued prompts restored"));
 }
 
 #[tokio::test]
@@ -1014,20 +1026,20 @@ async fn claim_wins_before_the_ui_polls_receipts_or_sees_the_stopped_turn() {
     // Neither the journal observer nor the ticket receiver has run.
     assert_eq!(app.queued(), 1);
     assert_eq!(app.queue().next().unwrap().preview(80).1, "later");
-    app.composer.insert("draft");
+    app.ui.composer.insert("draft");
     app.key(crate::Key::AltUp);
-    assert_eq!(app.composer.text(), "later\n\ndraft");
+    assert_eq!(app.ui.composer.text(), "later\n\ndraft");
     app.queue_prompt("not claimed".into(), false);
     app.key(crate::Key::Ctrl('c'));
-    assert_eq!(app.composer.text(), "not claimed\n\nlater\n\ndraft");
+    assert_eq!(app.ui.composer.text(), "not claimed\n\nlater\n\ndraft");
     assert_eq!(app.queued(), 0);
     assert_eq!(app.next_action(), Some(Action::Interrupt));
     app.sync_steering(&session).unwrap();
-    assert_eq!(app.composer.history().next().unwrap().text(), "claimed");
+    assert_eq!(app.ui.composer.history().next().unwrap().text(), "claimed");
     session.interrupt().await.unwrap();
     app.settle(run.turn());
     commands::joined(&mut app, run.wait().await).unwrap();
-    assert_eq!(app.composer.text(), "not claimed\n\nlater\n\ndraft");
+    assert_eq!(app.ui.composer.text(), "not claimed\n\nlater\n\ndraft");
     assert_eq!(app.next_action(), None);
     session.close().await.unwrap();
 }
@@ -1055,12 +1067,12 @@ async fn settlement_before_claim_preserves_the_correction_ahead_of_follow_ups() 
         app.sync_steering(&session).unwrap();
         assert_eq!(app.next_action(), None);
         app.settle(turn);
-        app.task_pending = true;
+        app.session.task_pending = true;
         assert_eq!(app.next_action(), None);
-        app.task_pending = false;
+        app.session.task_pending = false;
         if recall {
             app.dequeue();
-            assert_eq!(app.composer.text(), "correction\n\nlater");
+            assert_eq!(app.ui.composer.text(), "correction\n\nlater");
             assert_eq!(app.next_action(), None);
         } else {
             assert_eq!(
@@ -1103,7 +1115,7 @@ fn slow_skill_expansion_obeys_the_outcome_of_the_turn_it_was_queued_on() {
             }]),
         );
         let invocation = "/skill:review changes";
-        app.composer.insert(invocation);
+        app.ui.composer.insert(invocation);
         app.key(crate::Key::AltEnter);
         let mut jobs = skill::Jobs::default();
         jobs.sync(&mut app, true, &Host);
@@ -1141,10 +1153,10 @@ fn slow_skill_expansion_obeys_the_outcome_of_the_turn_it_was_queued_on() {
                 })
             );
         } else {
-            assert_eq!(app.composer.text(), invocation);
+            assert_eq!(app.ui.composer.text(), invocation);
         }
         assert_eq!(app.next_action(), None, "finish_first={finish_first}");
-        assert!(!app.composer.literal());
+        assert!(!app.ui.composer.literal());
     }
 }
 
@@ -1159,7 +1171,7 @@ fn failed_automatic_summary_does_not_cancel_a_successful_turns_follow_up() {
     app.notice(Notice::CompactionFailed("summary unavailable".into()))
         .unwrap();
     assert_eq!(
-        app.warning.as_deref(),
+        app.session.warning.as_deref(),
         Some("Compaction failed: summary unavailable")
     );
     assert_eq!(app.next_action(), None);
@@ -1200,11 +1212,11 @@ fn unsuccessful_join_returns_dependent_input_instead_of_sending_it() {
         app.activate(turn);
         app.queue_prompt("follow-up".into(), true);
         app.queue_prompt("correction".into(), false);
-        app.composer.insert("draft");
+        app.ui.composer.insert("draft");
         app.settle(turn);
-        app.task_pending = true;
+        app.session.task_pending = true;
         assert_eq!(app.next_action(), None);
-        app.task_pending = false;
+        app.session.task_pending = false;
         commands::joined(
             &mut app,
             Ok(ion_agent::TurnSummary {
@@ -1218,7 +1230,7 @@ fn unsuccessful_join_returns_dependent_input_instead_of_sending_it() {
             }),
         )
         .unwrap();
-        assert_eq!(app.composer.text(), "correction\n\nfollow-up\n\ndraft");
+        assert_eq!(app.ui.composer.text(), "correction\n\nfollow-up\n\ndraft");
         assert_eq!(app.next_action(), None);
     }
 }
@@ -1233,15 +1245,15 @@ fn retry_owns_new_input_before_the_stopped_task_joins() {
     let action = app.next_action().unwrap();
     assert_eq!(action, Action::Interrupt);
     completed(&mut app, action, Ok(None)).unwrap();
-    app.task_pending = true;
+    app.session.task_pending = true;
     app.key(crate::Key::Enter);
-    app.composer.insert("correction");
+    app.ui.composer.insert("correction");
     app.key(crate::Key::Enter);
-    app.composer.insert("next step");
+    app.ui.composer.insert("next step");
     app.key(crate::Key::AltEnter);
-    app.composer.insert("draft");
+    app.ui.composer.insert("draft");
     assert_eq!(app.next_action(), None);
-    app.task_pending = false;
+    app.session.task_pending = false;
     app.notice(Notice::TurnSettled {
         turn,
         continuation: None,
@@ -1269,14 +1281,14 @@ fn retry_owns_new_input_before_the_stopped_task_joins() {
             text: "retry".into(),
         })
     );
-    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.ui.composer.text(), "draft");
     let retry = TurnId(2);
     app.admitted(retry);
     assert_eq!(app.queued(), 2);
     assert_eq!(app.next_action(), None);
     app.settle(retry);
     app.dequeue();
-    assert_eq!(app.composer.text(), "correction\n\nnext step\n\ndraft");
+    assert_eq!(app.ui.composer.text(), "correction\n\nnext step\n\ndraft");
 }
 
 #[test]
@@ -1291,7 +1303,8 @@ fn cleanup_failure_keeps_the_restored_draft_editable() {
     completed(&mut app, action, Err(err.clone())).unwrap();
     commands::joined(&mut app, Err(err)).unwrap();
     assert_eq!(
-        app.warning
+        app.session
+            .warning
             .as_deref()
             .unwrap()
             .matches("hook failed")
@@ -1299,7 +1312,7 @@ fn cleanup_failure_keeps_the_restored_draft_editable() {
         1
     );
     app.key(crate::Key::Char('!'));
-    assert_eq!(app.composer.text(), "later!");
+    assert_eq!(app.ui.composer.text(), "later!");
 }
 
 #[test]
@@ -1308,9 +1321,9 @@ fn automatic_compaction_accepts_steering_but_holds_followups_until_settlement() 
     let turn = TurnId(1);
     app.activate(turn);
     app.notice(Notice::Compacting(true)).unwrap();
-    app.composer.insert("next");
+    app.ui.composer.insert("next");
     app.key(crate::Key::AltEnter);
-    app.composer.insert("now");
+    app.ui.composer.insert("now");
     app.key(crate::Key::Enter);
     assert_eq!(app.queued(), 2);
     assert_eq!(app.next_action(), None);
@@ -1347,7 +1360,7 @@ fn continuation_keeps_the_queue_and_redirects_new_steering() {
     assert_eq!(app.next_action(), None);
     app.queue_prompt("correction".into(), false);
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.active, Some(TurnId(2)));
+    assert_eq!(app.session.active, Some(TurnId(2)));
     assert_eq!(
         app.queue().next().unwrap().preview(80),
         ("Steer: ", "correction")
@@ -1380,19 +1393,19 @@ fn settlement_keeps_idle_shortcuts_disabled_until_the_run_joins() {
     .unwrap();
     // The local driver still holds the run receipt. A session switch would
     // be refused, so the composer must not advertise an idle session yet.
-    app.task_pending = true;
+    app.session.task_pending = true;
     for key in [crate::Key::Escape, crate::Key::Ctrl('c')] {
         app.key(key);
         app.key(key);
-        assert!(app.armed.is_none());
+        assert!(app.session.armed.is_none());
         assert!(app.next_action().is_none());
         app.render(now, &mut out).unwrap();
         assert!(status(&out).contains("Finishing…"));
         assert!(!status(&out).contains("Working"));
     }
-    app.task_pending = false;
+    app.session.task_pending = false;
     app.render(now, &mut out).unwrap();
     assert!(!status(&out).contains("Finishing…"));
     app.key(crate::Key::Escape);
-    assert!(app.armed.is_some());
+    assert!(app.session.armed.is_some());
 }

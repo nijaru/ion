@@ -30,13 +30,14 @@ impl super::Menu {
 
 impl TuiApp {
     pub(in crate::app) fn search_prompts(&mut self) {
-        if self.composer.edited_recall() {
-            self.status = Some(EDITED_RECALL.into());
+        if self.ui.composer.edited_recall() {
+            self.ui.status = Some(EDITED_RECALL.into());
             return;
         }
         // Snapshot identities, not ring offsets: commits and queue restoration
         // can append or evict entries while the picker is on screen.
         let rows = self
+            .ui
             .composer
             .history()
             .map(|entry| {
@@ -134,9 +135,9 @@ fn recall(recall: Arc<Recall>, start: usize) -> PickerRow<Choice> {
 fn recall_folds_once_and_keeps_the_original_preview_and_identity() {
     let mut app = TuiApp::new(40, 12);
     let text = format!("  {}\nBOOKMARK original", "İ".repeat(1000));
-    app.composer.remember(text.clone()).unwrap();
+    app.ui.composer.remember(text.clone()).unwrap();
     app.search_prompts();
-    let rows = &app.menu.as_ref().unwrap().all_rows;
+    let rows = &app.session.menu.as_ref().unwrap().all_rows;
     let Choice::Recall(initial) = &rows[0].id else {
         panic!()
     };

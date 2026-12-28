@@ -164,8 +164,8 @@ pub async fn run_terminal_with_host(
     let host = &current.host;
     let mut startup = start.pick_session;
     app.apply_ui_prefs(host.ui_prefs());
-    app.startup_notice = start.notice;
-    app.program_resume = start.program_resume;
+    app.session.startup_notice = start.notice;
+    app.ui.program_resume = start.program_resume;
     let mut events = VecDeque::new();
     if let Some(text) = start.prompt {
         if start.hold_prompt
@@ -174,14 +174,14 @@ pub async fn run_terminal_with_host(
             || !session.settings().await?.model_available
             || session.status_detail().await?.passive()
         {
-            app.composer.hold_prompt(&text);
+            app.ui.composer.hold_prompt(&text);
         } else {
             app.queue_prompt(text, false);
         }
     }
     if start.pick_session {
         // Inline rows cannot be retracted. Only the selected session owns a header.
-        app.inline_start = super::inline::Start::Picker;
+        app.ui.inline_start = super::inline::Start::Picker;
         app.start_sessions();
     } else if start.pick_login {
         app.providers(host, None);
@@ -200,7 +200,7 @@ pub async fn run_terminal_with_host(
             &mut events,
         )
         .await;
-        if let Some(store) = app.recall.take() {
+        if let Some(store) = app.session.recall.take() {
             store.finish().await;
         }
         let Some((target, action)) = result? else {
@@ -215,9 +215,10 @@ pub async fn run_terminal_with_host(
             .close(ion_agent::CloseMode::Drain)
             .await?;
         startup = false;
+        app.reset_session();
         match action {
             Action::Tree(target) => {
-                app.status = Some(
+                app.ui.status = Some(
                     if !target.text.is_empty() {
                         app.restore_prompt(&target.text);
                         "Navigated session tree — edit the restored prompt and submit"
@@ -231,23 +232,11 @@ pub async fn run_terminal_with_host(
             }
             Action::Fork(target) => {
                 app.restore_prompt(&target.text);
-                app.status = Some("Forked session — edit the restored prompt and submit".into());
+                app.ui.status = Some("Forked session — edit the restored prompt and submit".into());
             }
-            Action::CloneSession => app.status = Some("Cloned session".into()),
+            Action::CloneSession => app.ui.status = Some("Cloned session".into()),
             _ => {}
         }
-        let mut next = TuiApp::new(app.terminal_size.0, app.terminal_size.1);
-        next.set_mode(app.mode);
-        next.inline_start = app.inline_start.next_session();
-        next.program_resume = app.program_resume.take();
-        next.repeat_guard = app.repeat_guard;
-        next.apply_ui_prefs(app.ui_prefs());
-        // The terminal may have resized while this draft was parked.
-        app.composer.set_wrap_width(next.composer.wrap_width());
-        next.composer = std::mem::take(&mut app.composer);
-        next.drafts = std::mem::take(&mut app.drafts);
-        next.status = app.status.take();
-        app = next;
     }
 }
 

@@ -1,18 +1,138 @@
-use super::{Body, BottomDock, MenuScreen, Range};
-use crate::app::commands::Menu;
+use super::{
+    Body, BottomDock, DockLayout, Frame, LiveWindow, MenuScreen, Range, Row, TuiApp, shortcuts,
+};
+use crate::{
+    app::{commands::Menu, footer::PHONE},
+    display::{clip, content_width},
+    view::style::BOLD,
+};
 
-// Input can arrive after a resize but before the next paint. Resolve the
-// current page from the same constraints in both paths, without projecting
-// transcript rows or formatting status messages.
-pub(super) struct Space {
-    pub width: u16,
-    pub height: u16,
-    pub end: u16,
-    pub reserve: u16,
+impl DockLayout {
+    // Count from the bottom: chrome and the caret must fit before live rows.
+    pub(super) fn reflow_cap(&self, frame: &Frame, width: u16) -> usize {
+        let h = frame.size().1;
+        let mut cost = frame.reflow_rows(self.live.end..h, width);
+        self.live
+            .clone()
+            .rev()
+            .take_while(|&y| {
+                cost += frame.reflow_rows(y..y + 1, width);
+                cost <= usize::from(h)
+            })
+            .count()
+    }
+}
+
+impl TuiApp {
+    pub(super) fn plan_dock(&self, rows: usize, compact: bool) -> DockLayout {
+        let h = self.ui.size.1;
+        let (dock, footer_rows, image) = self.measure_dock(rows, compact);
+        let footer = h - footer_rows.len() as u16..h;
+        let mut y = dock.remaining;
+        let keep = dock.keep;
+        let framed = dock.top.is_some();
+        let status = match &dock.body {
+            Body::Composer { status_cap, .. } => self.status_rows(*status_cap, framed),
+            Body::Picker { .. } => Vec::new(),
+        };
+        // Queue previews belong to the transcript, not the input frame.
+        // Never displace a preview or the inline publication row for a gap.
+        if framed
+            && (self.queued() > 0 || self.session.transcript.queued_steers().len() > 0)
+            && !status.is_empty()
+            && status.len() < usize::from(y.saturating_sub(keep))
+        {
+            y -= 1;
+        }
+        y -= status.len() as u16;
+        let status_top = y;
+
+        // Keep one breathing row between transcript / live output and the framed dock.
+        if framed && y > keep {
+            y -= 1;
+        }
+        DockLayout {
+            live: 0..y,
+            preview: LiveWindow::default(),
+            image,
+            footer,
+            footer_rows,
+            dock: Some(dock),
+            status,
+            status_top,
+        }
+    }
+
+    fn measure_dock(&self, rows: usize, compact: bool) -> (BottomDock, Vec<Row>, Option<u16>) {
+        let (w, h) = self.ui.size;
+        let w = content_width(w);
+        let notices = u16::from(self.session.warning.is_some())
+            + u16::from(self.session.stalled_paste)
+            + u16::from(self.session.transcript.queued_steers().len() > 0)
+            + if w <= PHONE {
+                u16::from(self.session.workspace_notice.is_some())
+                    + u16::from(self.ui.status.is_some() || self.busy())
+                    + 2 * u16::from(self.session.armed.is_some())
+            } else {
+                0
+            };
+        let reserve = u16::from(self.inline());
+        let image = h > 1 && self.session.menu.is_none() && self.session.attachment.is_some();
+        let decision = self
+            .session
+            .decision
+            .as_ref()
+            .filter(|_| self.session.menu.is_none() && h > 2 + u16::from(image));
+        // Allocate decisions and attachment review before budgeting the footer.
+        // Never truncate a two-row footer after it has split model and badges.
+        let available = h.saturating_sub(u16::from(image) + u16::from(decision.is_some()));
+        let room = available.saturating_sub(reserve + notices + 1);
+        let mut footer_rows = match &self.session.menu {
+            _ if h <= 1 => Vec::new(),
+            Some(menu) => shortcuts::rows(menu, w, h, self.session.snapshot.meta),
+            None if room == 0 => Vec::new(),
+            None => self.session.snapshot.lines(
+                w,
+                available,
+                &self.session.usage,
+                self.ui.status_options,
+                self.queued(),
+            ),
+        };
+        if let Some(prompt) = decision {
+            footer_rows.insert(0, Row::plain(clip(&prompt.preview(), w), BOLD));
+        }
+        let image = image.then(|| h - footer_rows.len() as u16 - 1);
+        let space = Space {
+            width: w,
+            height: h,
+            end: image.unwrap_or(h - footer_rows.len() as u16),
+            reserve,
+        };
+        let dock = match &self.session.menu {
+            Some(menu) => space.picker(menu, self.ui.status.is_some()),
+            None => space.draft(
+                rows,
+                self.session.complete.len(),
+                self.session.live_rows.tool_height() != 0,
+                notices,
+                compact,
+            ),
+        };
+        (dock, footer_rows, image)
+    }
+}
+
+// Room left for the dock after the footer, decision and attachment.
+struct Space {
+    width: u16,
+    height: u16,
+    end: u16,
+    reserve: u16,
 }
 
 impl Space {
-    pub fn picker(self, menu: &Menu, has_status: bool) -> BottomDock {
+    fn picker(self, menu: &Menu, has_status: bool) -> BottomDock {
         let Self {
             width: w,
             height: h,
@@ -101,7 +221,7 @@ impl Space {
         }
     }
 
-    pub fn draft(
+    fn draft(
         self,
         rows: usize,
         suggestions: usize,
@@ -117,7 +237,7 @@ impl Space {
         } = self;
         // Protect the caret, warnings and selected completion before rules,
         // extra draft context, more suggestions or queue previews.
-        let phone = w <= crate::app::footer::PHONE;
+        let phone = w <= PHONE;
         let selected = u16::from(phone && suggestions != 0 && w > 2);
         let required = reserve + notices + selected + 1;
         let framed = !compact && h >= 4 && y >= 3 && (!phone || y >= required + 2);

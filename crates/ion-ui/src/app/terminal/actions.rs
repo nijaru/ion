@@ -29,8 +29,8 @@ pub(super) async fn save_prefs(
             crate::Mode::Inline
         });
     }
-    app.auto_compact = enabled;
-    if let Some(s) = &mut app.session.settings {
+    app.ui.auto_compact = enabled;
+    if let Some(s) = &mut app.session.snapshot.settings {
         s.auto_compact = enabled;
     }
     Ok(())
@@ -47,6 +47,7 @@ fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, St
     let n = rows.len();
     let active = app
         .session
+        .snapshot
         .settings
         .as_ref()
         .map(|s| format!("{}/{}", s.model.provider.0, s.model.model.0));
@@ -67,12 +68,12 @@ impl TuiApp {
     /// A failed picker action belongs to that picker. Do not replace a
     /// conversation warning underneath it (or hide the failure until close).
     pub(super) fn action_failed(&mut self, message: String) {
-        if let Some(menu) = &mut self.menu {
+        if let Some(menu) = &mut self.session.menu {
             menu.warning = Some(message);
         } else {
-            self.warning = Some(message);
+            self.session.warning = Some(message);
         }
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
     }
 }
 
@@ -82,8 +83,8 @@ pub(super) async fn host_action(
     app: &mut TuiApp,
     action: Action,
 ) {
-    app.scheduler.immediate();
-    app.status = None;
+    app.session.scheduler.immediate();
+    app.ui.status = None;
     if let Err(err) = change(session, host, app, action).await {
         app.action_failed(err);
     }
@@ -129,7 +130,7 @@ async fn change(
             host.save_models(&before, &models)
                 .map_err(|err| format!("Could not save model selection: {err}"))?;
             app.scope_saved(host, models);
-            app.status = Some(if host.cli_models().is_empty() {
+            app.ui.status = Some(if host.cli_models().is_empty() {
                 "Selection saved to config.json".into()
             } else {
                 "Selection saved to config.json · --models still overrides at startup".into()
@@ -152,7 +153,7 @@ async fn change(
         }
         Action::SessionInfo => session_info(session, host, app).await?,
         Action::SessionName(name) => {
-            app.status = Some(match name.as_str() {
+            app.ui.status = Some(match name.as_str() {
                 "" => session
                     .name()
                     .await
@@ -160,12 +161,12 @@ async fn change(
                     .map_or_else(|| "Session is unnamed".into(), |n| format!("Session: {n}")),
                 "--clear" => {
                     session.set_name(None).await.map_err(notice)?;
-                    app.session.name = None;
+                    app.session.snapshot.name = None;
                     "Session name cleared".into()
                 }
                 _ => {
                     session.set_name(Some(name.clone())).await.map_err(notice)?;
-                    app.session.name = Some(name);
+                    app.session.snapshot.name = Some(name);
                     "Session name saved".into()
                 }
             });
@@ -176,9 +177,9 @@ async fn change(
             let settings = session.settings().await.map_err(notice)?;
             prefs.auto_compact = settings.auto_compact;
             app.apply_ui_prefs(prefs);
-            app.model_scope = None;
+            app.session.model_scope = None;
             apply_model(app, settings, reload.meta);
-            app.session.refresh = true;
+            app.session.snapshot.refresh = true;
             app.invalidate_resources();
             let history = app.sync_input_history(host).await;
             app.refresh_workspace_notice(host, session).await;
@@ -186,18 +187,18 @@ async fn change(
                 .retired
                 .map_err(|err| format!("Reloaded; could not retire old MCP resources: {err}"))?;
             history.map_err(|err| format!("Reloaded; {err}"))?;
-            app.warning = None;
-            app.status = Some("Reloaded configuration and resources".into());
+            app.session.warning = None;
+            app.ui.status = Some("Reloaded configuration and resources".into());
         }
         Action::SetTool(tool, enabled) => {
             host.set_tool(session, tool, enabled).await?;
             let state = if enabled { "enabled" } else { "disabled" };
-            app.status = Some(format!("{} {state}", tool.label()));
+            app.ui.status = Some(format!("{} {state}", tool.label()));
         }
         Action::Think(effort) => {
             session.set_effort(effort).await.map_err(notice)?;
-            app.session.settings = Some(session.settings().await.map_err(notice)?);
-            app.status = Some(format!(
+            app.session.snapshot.settings = Some(session.settings().await.map_err(notice)?);
+            app.ui.status = Some(format!(
                 "Thinking level: {}",
                 crate::app::commands::effort(effort)
             ));
@@ -208,12 +209,12 @@ async fn change(
                 .save_model_effort(session, &settings.model, effort)
                 .await;
             // A subagent refresh can fail after the preference was persisted.
-            app.session.meta.default_effort = match &saved {
+            app.session.snapshot.meta.default_effort = match &saved {
                 Ok(()) => effort,
                 Err(_) => host.model_meta(&settings.model).default_effort,
             };
-            if let Some(menu) = &mut app.menu {
-                menu.refresh_effort(app.session.meta);
+            if let Some(menu) = &mut app.session.menu {
+                menu.refresh_effort(app.session.snapshot.meta);
             }
             saved?;
         }
@@ -261,7 +262,8 @@ async fn session_info(
     }
     rows.extend(
         app.session
-            .stats(&app.usage)
+            .snapshot
+            .stats(&app.session.usage)
             .split(" · ")
             .map(str::to_owned),
     );
@@ -281,9 +283,11 @@ async fn session_info(
 }
 
 fn apply_model(app: &mut TuiApp, settings: ion_agent::SessionSettings, meta: crate::ModelMeta) {
-    app.usage.set_price(settings.model.clone(), meta.pricing);
-    app.session.settings = Some(settings);
-    app.session.meta = meta;
+    app.session
+        .usage
+        .set_price(settings.model.clone(), meta.pricing);
+    app.session.snapshot.settings = Some(settings);
+    app.session.snapshot.meta = meta;
 }
 
 pub(super) fn rebind_model(
@@ -292,7 +296,7 @@ pub(super) fn rebind_model(
     meta: crate::ModelMeta,
 ) {
     apply_model(app, settings, meta);
-    app.usage.reset_request();
+    app.session.usage.reset_request();
 }
 
 pub(super) async fn select_model(
@@ -314,7 +318,7 @@ pub(super) async fn select_model(
         _ => "Model",
     };
     let speed = if fast { " · fast" } else { "" };
-    app.status = Some(format!("{label}: {id}{speed}"));
+    app.ui.status = Some(format!("{label}: {id}{speed}"));
     Ok(())
 }
 

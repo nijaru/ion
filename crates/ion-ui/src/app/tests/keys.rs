@@ -18,24 +18,25 @@ fn slash_commands_move_to_the_front_of_recall_without_duplicates() {
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, b"/settings\r\x03/help\r\x03/sett\t\r\x03");
     assert_eq!(
-        app.composer
+        app.ui
+            .composer
             .history()
             .map(|entry| entry.text())
             .collect::<Vec<_>>(),
         ["/settings", "/help"]
     );
     feed(&mut app, b"draft\x1b[A\x1b[A");
-    assert_eq!(app.composer.text(), "/settings");
+    assert_eq!(app.ui.composer.text(), "/settings");
     feed(&mut app, b"\x1b[A");
-    assert_eq!(app.composer.text(), "/help");
+    assert_eq!(app.ui.composer.text(), "/help");
     feed(&mut app, b"\x1b[B\x1b[B");
-    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.ui.composer.text(), "draft");
 }
 
 #[test]
 fn reordering_recall_keeps_the_preview_and_literal_intent() {
     let mut app = TuiApp::new(80, 24);
-    let c = &mut app.composer;
+    let c = &mut app.ui.composer;
     c.remember("/settings".into()).unwrap();
     c.remember_prompt("/settings".into()).unwrap();
     c.remember("newer".into()).unwrap();
@@ -54,11 +55,11 @@ fn reordering_recall_keeps_the_preview_and_literal_intent() {
 fn history_search_distinguishes_commands_from_identical_literal_prompts() {
     for command in ["/skill:report now", "/new", "!echo hello"] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.remember(command.into()).unwrap();
-        app.composer.remember_prompt(command.into()).unwrap();
+        app.ui.composer.remember(command.into()).unwrap();
+        app.ui.composer.remember_prompt(command.into()).unwrap();
         feed(&mut app, b"\x12");
         feed(&mut app, command.as_bytes());
-        let rows = app.menu.as_ref().unwrap().picker.rows();
+        let rows = app.session.menu.as_ref().unwrap().picker.rows();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].label, format!("Literal · {command}"));
         assert_ne!(rows[0].label, rows[1].label);
@@ -70,18 +71,19 @@ fn history_search_previews_without_dispatch_and_restores_the_parked_draft() {
     let mut app = TuiApp::new(80, 24);
     let mut out = crate::ShadowDiff::new(Vec::new());
     let prompt = format!("!{}\nneedle 界", "long line ".repeat(50));
-    app.composer.remember_prompt(prompt.clone()).unwrap();
-    app.composer.remember("!echo newer".into()).unwrap();
-    app.composer.insert("draft🐈");
-    app.composer.key(Key::Left);
+    app.ui.composer.remember_prompt(prompt.clone()).unwrap();
+    app.ui.composer.remember("!echo newer".into()).unwrap();
+    app.ui.composer.insert("draft🐈");
+    app.ui.composer.key(Key::Left);
     feed(&mut app, b"\x12NEEDLE\r");
     assert!(
-        app.menu.is_some(),
+        app.session.menu.is_some(),
         "an unpainted selection cannot be confirmed"
     );
-    assert_eq!(app.composer.text(), "draft🐈");
+    assert_eq!(app.ui.composer.text(), "draft🐈");
     assert!(
-        app.menu
+        app.session
+            .menu
             .as_ref()
             .unwrap()
             .picker
@@ -91,11 +93,11 @@ fn history_search_previews_without_dispatch_and_restores_the_parked_draft() {
             .contains("needle 界")
     );
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    app.composer.remember("new arrival".into()).unwrap();
+    app.ui.composer.remember("new arrival".into()).unwrap();
     feed(&mut app, b"\r");
-    assert!(app.menu.is_none());
-    assert_eq!(app.composer.text(), prompt);
-    assert!(app.composer.literal());
+    assert!(app.session.menu.is_none());
+    assert_eq!(app.ui.composer.text(), prompt);
+    assert!(app.ui.composer.literal());
     assert_eq!(app.next_action(), None);
     // A held key isn't another press. A fresh Enter can send immediately.
     app.step(TermEvent::Repeat(Key::Enter), None).unwrap();
@@ -108,41 +110,47 @@ fn history_search_previews_without_dispatch_and_restores_the_parked_draft() {
             text: prompt
         })
     );
-    assert_eq!((app.composer.text(), app.composer.caret()), ("draft🐈", 5));
+    assert_eq!(
+        (app.ui.composer.text(), app.ui.composer.caret()),
+        ("draft🐈", 5)
+    );
     feed(&mut app, b"\x1f");
-    assert!(app.composer.text().is_empty());
+    assert!(app.ui.composer.text().is_empty());
 }
 
 #[test]
 fn edited_recall_blocks_search_before_opening_the_picker() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.remember("previous".into()).unwrap();
+    app.ui.composer.remember("previous".into()).unwrap();
     feed(&mut app, b"draft\x1b[A\x1b[A!\x12");
-    assert!(app.menu.is_none());
-    assert_eq!(app.composer.text(), "!previous");
-    assert!(app.status.as_deref().unwrap().contains("edited recall"));
+    assert!(app.session.menu.is_none());
+    assert_eq!(app.ui.composer.text(), "!previous");
+    assert!(app.ui.status.as_deref().unwrap().contains("edited recall"));
     feed(&mut app, b"\x1f\x12");
-    assert!(app.menu.is_some());
+    assert!(app.session.menu.is_some());
     feed(&mut app, b"\x03\x1b[27u");
-    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.ui.composer.text(), "draft");
 }
 
 #[test]
 fn search_cancel_and_preview_escape_do_not_steal_completion_or_submit() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.remember("older".into()).unwrap();
-    app.composer.remember("@src".into()).unwrap();
-    app.composer.insert("draft");
+    app.ui.composer.remember("older".into()).unwrap();
+    app.ui.composer.remember("@src".into()).unwrap();
+    app.ui.composer.insert("draft");
     feed(&mut app, b"\x12\x12");
-    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((2, 2)));
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().picker.position(),
+        Some((2, 2))
+    );
     app.step(TermEvent::Key(Key::Escape), None).unwrap();
-    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.ui.composer.text(), "draft");
     feed(&mut app, b"\x1b[A\x1b[A");
-    assert_eq!(app.composer.text(), "@src");
+    assert_eq!(app.ui.composer.text(), "@src");
     app.step(TermEvent::Key(Key::End), None).unwrap();
     assert!(app.file_scan().is_none());
     app.step(TermEvent::Key(Key::Escape), None).unwrap();
-    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.ui.composer.text(), "draft");
     assert!(app.next_action().is_none());
 }
 
@@ -171,9 +179,9 @@ fn startup_preferences_are_independent_of_live_layout_and_auto_compaction() {
 #[test]
 fn settings_filter_accepts_spaces_without_changing_the_selected_tool() {
     let mut app = TuiApp::new(80, 24);
-    app.editable_tools.push(crate::ToolSetting::WebSearch);
+    app.ui.editable_tools.push(crate::ToolSetting::WebSearch);
     feed(&mut app, b"/settings\rweb search\t");
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.session.menu.as_ref().unwrap();
     assert_eq!(menu.query, "web search");
     assert_eq!(menu.picker.selected().unwrap().label, "Web search");
     assert_eq!(app.next_action(), None);
@@ -181,51 +189,51 @@ fn settings_filter_accepts_spaces_without_changing_the_selected_tool() {
         .unwrap();
     feed(&mut app, b"\r");
     assert!(matches!(app.next_action(), Some(Action::SetTool(_, _))));
-    assert_eq!(app.menu.as_ref().unwrap().query, "web search");
+    assert_eq!(app.session.menu.as_ref().unwrap().query, "web search");
 }
 
 #[test]
 fn inline_pages_follow_visual_rows_without_recalling_an_older_prompt() {
     let mut app = TuiApp::new(80, 12);
-    app.composer.remember("old".into()).unwrap();
+    app.ui.composer.remember("old".into()).unwrap();
     let draft = format!("{}界界", "x\n".repeat(14));
-    app.composer.insert(&draft);
+    app.ui.composer.insert(&draft);
     feed(&mut app, b"\x1b[5~");
-    assert_eq!(app.composer.caret(), 19);
+    assert_eq!(app.ui.composer.caret(), 19);
     feed(&mut app, b"\x1b[5;5~\x1b[5~\x1b[5~");
-    assert_eq!(app.composer.caret(), 1);
-    assert_eq!(app.composer.text(), draft);
+    assert_eq!(app.ui.composer.caret(), 1);
+    assert_eq!(app.ui.composer.text(), draft);
     feed(&mut app, b"\x1b[6~\x1b[6~\x1b[6;5~");
-    assert_eq!(app.composer.caret(), draft.len());
+    assert_eq!(app.ui.composer.caret(), draft.len());
 }
 
 #[test]
 fn character_jumps_cross_lines_without_editing_or_splitting_graphemes() {
     let mut app = TuiApp::new(80, 24);
     let draft = "a界a\ne\u{301}界";
-    app.composer.insert(draft);
+    app.ui.composer.insert(draft);
     feed(&mut app, "\x1b\x1d界".as_bytes());
-    assert_eq!(app.composer.caret(), draft.len() - '界'.len_utf8());
+    assert_eq!(app.ui.composer.caret(), draft.len() - '界'.len_utf8());
     feed(&mut app, "\x1b[93;7u界".as_bytes());
-    assert_eq!(app.composer.caret(), 1);
+    assert_eq!(app.ui.composer.caret(), 1);
     feed(&mut app, b"\x1da");
-    assert_eq!(app.composer.caret(), "a界".len());
+    assert_eq!(app.ui.composer.caret(), "a界".len());
     feed(&mut app, "\x1d\u{301}".as_bytes());
-    assert_eq!(app.composer.caret(), "a界".len());
+    assert_eq!(app.ui.composer.caret(), "a界".len());
     feed(&mut app, b"\x1b[93;5ue");
-    assert_eq!(app.composer.caret(), "a界a\n".len());
-    assert_eq!(app.composer.text(), draft);
+    assert_eq!(app.ui.composer.caret(), "a界a\n".len());
+    assert_eq!(app.ui.composer.text(), draft);
     feed(&mut app, b"\x1f");
-    assert_eq!(app.composer.text(), "");
+    assert_eq!(app.ui.composer.text(), "");
 }
 
 #[test]
 fn character_jump_cancels_on_another_chord_paste_or_app_shortcut() {
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, b"\x1d\x1b\x1da\x1d\x1b[200~b\x1b[201~c\x1d\x18d");
-    assert_eq!(app.composer.text(), "abcd");
+    assert_eq!(app.ui.composer.text(), "abcd");
     feed(&mut app, b"\x1d\x02X");
-    assert_eq!(app.composer.text(), "abcXd");
+    assert_eq!(app.ui.composer.text(), "abcXd");
 }
 
 #[test]
@@ -233,17 +241,17 @@ fn backslash_enter_inserts_a_newline_at_the_caret_instead_of_submitting() {
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, b"!echo a\\b\x02\r");
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.composer.text(), "!echo a\nb");
+    assert_eq!(app.ui.composer.text(), "!echo a\nb");
     feed(&mut app, b"\x1f");
-    assert_eq!(app.composer.text(), "!echo a\\b");
+    assert_eq!(app.ui.composer.text(), "!echo a\\b");
     feed(&mut app, b"\rX");
-    assert_eq!(app.composer.text(), "!echo a\nXb");
+    assert_eq!(app.ui.composer.text(), "!echo a\nXb");
 }
 
 #[test]
 fn held_slash_prompt_is_literal_until_the_first_text_edit() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.hold_prompt("/help");
+    app.ui.composer.hold_prompt("/help");
     feed(&mut app, b"\x02\x06\r");
     assert_eq!(
         app.next_action(),
@@ -254,11 +262,12 @@ fn held_slash_prompt_is_literal_until_the_first_text_edit() {
     );
 
     let mut app = TuiApp::new(80, 24);
-    app.composer.hold_prompt("/help");
+    app.ui.composer.hold_prompt("/help");
     feed(&mut app, b"x\x7f\r");
     assert!(app.next_action().is_none());
     assert!(
-        app.menu
+        app.session
+            .menu
             .as_ref()
             .unwrap()
             .title()
@@ -270,8 +279,8 @@ fn held_slash_prompt_is_literal_until_the_first_text_edit() {
 fn held_slash_prompt_stays_literal_after_cut_or_history_recall() {
     for keys in [b"\x15\x19".as_slice(), b"\x1b[A\x1b[A\x1b[B", b"\x15\x1f"] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.remember("older".into()).unwrap();
-        app.composer.hold_prompt("/quit");
+        app.ui.composer.remember("older".into()).unwrap();
+        app.ui.composer.hold_prompt("/quit");
         feed(&mut app, keys);
         feed(&mut app, b"\r");
         assert_eq!(
@@ -290,12 +299,12 @@ fn discarded_paste_never_confirms_the_previous_draft() {
     for failure in [TermEvent::PasteAborted, TermEvent::PasteTooLarge] {
         for draft in ["!!echo partial", "/quit", "incomplete prompt"] {
             let mut app = TuiApp::new(80, 24);
-            app.composer.insert(draft);
+            app.ui.composer.insert(draft);
             app.step(failure.clone(), None).unwrap();
             app.step(TermEvent::Resize(100, 30), None).unwrap();
             feed(&mut app, b"\x1b[C\r\x1b[D\x1b[C\r\x1b[13;3u");
             assert_eq!(app.next_action(), None, "{draft}");
-            assert_eq!(app.composer.text(), draft);
+            assert_eq!(app.ui.composer.text(), draft);
             app.step(TermEvent::Paste(" fixed".into()), None).unwrap();
             feed(&mut app, b"\r");
             if draft != "/quit" {
@@ -308,14 +317,14 @@ fn discarded_paste_never_confirms_the_previous_draft() {
 #[test]
 fn discarded_paste_stays_with_the_draft_under_history() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.remember("previous".into()).unwrap();
-    app.composer.insert("!!echo partial");
+    app.ui.composer.remember("previous".into()).unwrap();
+    app.ui.composer.insert("!!echo partial");
     app.step(TermEvent::PasteAborted, None).unwrap();
     feed(&mut app, b"\x1b[A\x1b[A");
-    assert_eq!(app.composer.text(), "previous");
+    assert_eq!(app.ui.composer.text(), "previous");
     feed(&mut app, b"\x1b[27u\r");
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.composer.text(), "!!echo partial");
+    assert_eq!(app.ui.composer.text(), "!!echo partial");
     feed(&mut app, b"-edited\r");
     assert_eq!(
         app.next_action(),
@@ -327,7 +336,7 @@ fn discarded_paste_stays_with_the_draft_under_history() {
 fn repeated_enter_in_history_only_recalls_the_entry() {
     for text in ["previous prompt", "!!echo previous", "/quit"] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.remember(text.into()).unwrap();
+        app.ui.composer.remember(text.into()).unwrap();
         feed(&mut app, b"unsent\x12");
         let mut out = crate::ShadowDiff::new(Vec::new());
         app.render(Instant::now(), &mut out).unwrap();
@@ -337,7 +346,7 @@ fn repeated_enter_in_history_only_recalls_the_entry() {
         app.step(TermEvent::Resize(90, 28), None).unwrap();
         app.input(&mut Decoder::default().feed(b"\r").into())
             .unwrap();
-        assert_eq!(app.composer.text(), text);
+        assert_eq!(app.ui.composer.text(), text);
         assert_eq!(app.next_action(), None);
     }
 }
@@ -345,24 +354,24 @@ fn repeated_enter_in_history_only_recalls_the_entry() {
 #[test]
 fn repeated_enter_on_a_recall_never_submits_the_parked_draft() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.remember("previous".into()).unwrap();
+    app.ui.composer.remember("previous".into()).unwrap();
     feed(&mut app, b"unsent\x1b[A\x1b[A");
     let mut events = Decoder::default().feed(b"\r\r").into();
     app.input(&mut events).unwrap();
-    assert_eq!(app.composer.text(), "unsent");
+    assert_eq!(app.ui.composer.text(), "unsent");
     assert!(matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "previous"));
-    assert_eq!(app.pending.len(), 0);
+    assert_eq!(app.session.pending.len(), 0);
 }
 
 #[test]
 fn empty_recall_cannot_exit_over_a_hidden_draft() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.remember("previous".into()).unwrap();
+    app.ui.composer.remember("previous".into()).unwrap();
     feed(&mut app, b"unsent\x1b[A\x1b[A");
-    assert_eq!(app.composer.text(), "previous");
+    assert_eq!(app.ui.composer.text(), "previous");
     feed(&mut app, b"\x03\x04");
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.composer.text(), "unsent");
+    assert_eq!(app.ui.composer.text(), "unsent");
 }
 
 #[test]
@@ -378,7 +387,7 @@ fn buffered_escape_cancels_enter_at_the_input_batch_boundary() {
             .into();
         app.input(&mut events).unwrap();
         assert_eq!(app.next_action(), None);
-        assert_eq!(app.composer.text(), draft);
+        assert_eq!(app.ui.composer.text(), draft);
         assert!(!app.busy());
     }
 }
@@ -386,11 +395,11 @@ fn buffered_escape_cancels_enter_at_the_input_batch_boundary() {
 #[test]
 fn same_batch_stop_cancels_queued_compaction_without_exiting() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.insert("/compact");
+    app.ui.composer.insert("/compact");
     let mut events = [TermEvent::Key(Key::Enter), TermEvent::Key(Key::Escape)].into();
     app.input(&mut events).unwrap();
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.status.as_deref(), Some("Compaction cancelled"));
+    assert_eq!(app.ui.status.as_deref(), Some("Compaction cancelled"));
     assert!(!app.busy());
 }
 
@@ -402,13 +411,13 @@ fn ctrl_c_stops_active_work_without_clearing_or_arming_quit() {
         app.set_compacting(compacting);
         feed(&mut app, b"steer\rnext\x1b[13;3udraft\x03");
         assert_eq!(app.queued(), 0);
-        assert_eq!(app.composer.text(), "steer\n\nnext\n\ndraft");
+        assert_eq!(app.ui.composer.text(), "steer\n\nnext\n\ndraft");
         assert_eq!(app.next_action(), Some(Action::Interrupt));
         feed(&mut app, b"\x03\x03\r");
         assert_eq!(app.queued(), 0);
-        assert!(app.armed.is_none());
+        assert!(app.session.armed.is_none());
         assert!(app.next_action().is_none());
-        assert_eq!(app.composer.text(), "steer\n\nnext\n\ndraft");
+        assert_eq!(app.ui.composer.text(), "steer\n\nnext\n\ndraft");
     }
 }
 
@@ -445,19 +454,19 @@ fn intervening_input_disarms_even_when_the_editor_ignores_it() {
         ] {
             let mut app = TuiApp::new(80, 24);
             app.step(TermEvent::Key(key), None).unwrap();
-            assert!(app.armed.is_some());
+            assert!(app.session.armed.is_some());
             app.step(other, None).unwrap();
-            assert!(app.armed.is_none());
-            if key == Key::Escape && app.warning.is_some() {
+            assert!(app.session.armed.is_none());
+            if key == Key::Escape && app.session.warning.is_some() {
                 // A discarded paste needs a dismissal, not a branch.
                 app.step(TermEvent::Key(key), None).unwrap();
-                assert!(app.armed.is_none() && app.warning.is_none());
+                assert!(app.session.armed.is_none() && app.session.warning.is_none());
             }
             app.step(TermEvent::Key(key), None).unwrap();
-            assert!(app.armed.is_some());
+            assert!(app.session.armed.is_some());
             assert_eq!(app.next_action(), None);
             app.set_mode(crate::Mode::Viewer);
-            assert!(app.armed.is_none());
+            assert!(app.session.armed.is_none());
         }
     }
     let mut app = TuiApp::new(22, 18);
@@ -477,12 +486,12 @@ fn orchestration_controls_are_not_terminal_commands() {
         "/agents stop run",
     ] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.insert(draft);
+        app.ui.composer.insert(draft);
         app.key(Key::Enter);
         assert_eq!(app.next_action(), None);
-        assert!(app.menu.is_none());
-        assert_eq!(app.composer.text(), draft);
-        assert!(app.status.unwrap().starts_with("Unknown command"));
+        assert!(app.session.menu.is_none());
+        assert_eq!(app.ui.composer.text(), draft);
+        assert!(app.ui.status.unwrap().starts_with("Unknown command"));
     }
 }
 
@@ -497,12 +506,13 @@ fn unexpected_arguments_never_execute_a_command_or_discard_the_draft() {
         "/commands send 00000000-0000-0000-0000-000000000000 line",
     ] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.insert(draft);
+        app.ui.composer.insert(draft);
         app.key(Key::Enter);
         assert_eq!(app.next_action(), None, "{draft}");
-        assert_eq!(app.composer.text(), draft);
+        assert_eq!(app.ui.composer.text(), draft);
         assert!(
-            app.status
+            app.ui
+                .status
                 .as_deref()
                 .unwrap()
                 .contains("takes no arguments")
@@ -518,20 +528,21 @@ fn mandatory_thinking_never_offers_off() {
     use ion_ai::Effort;
 
     let mut app = TuiApp::new(80, 24);
-    app.session.meta.efforts = Some([Effort::Low, Effort::High].into_iter().collect());
+    app.session.snapshot.meta.efforts = Some([Effort::Low, Effort::High].into_iter().collect());
     feed(&mut app, b"/thinking off\r");
     assert_eq!(app.next_action(), None);
     assert!(
-        app.status
+        app.ui
+            .status
             .as_deref()
             .unwrap()
             .ends_with("Available: default, low, high")
     );
     app.key(Key::ShiftTab);
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
-    assert!(app.menu.is_none());
+    assert!(app.session.menu.is_none());
     feed(&mut app, b"/thinking\r");
-    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 3);
+    assert_eq!(app.session.menu.as_ref().unwrap().picker.len(), 3);
 }
 
 #[test]
@@ -539,7 +550,7 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
     use ion_ai::Effort;
 
     let mut app = TuiApp::new(80, 24);
-    app.session.meta.efforts = Some(
+    app.session.snapshot.meta.efforts = Some(
         [
             Effort::Off,
             Effort::Low,
@@ -557,23 +568,30 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
     for input in ["minimal", "extra"] {
         feed(&mut app, format!("/thinking {input}\r").as_bytes());
         assert!(app.next_action().is_none());
-        let status = app.status.as_deref().unwrap();
+        let status = app.ui.status.as_deref().unwrap();
         assert!(status.contains("unsupported"), "{status}");
         assert!(
             status.ends_with("default, off, low, medium, high, xhigh"),
             "{status}"
         );
     }
-    app.composer.insert("keep draft");
+    app.ui.composer.insert("keep draft");
     app.key(Key::ShiftTab);
-    assert!(app.menu.is_none());
+    assert!(app.session.menu.is_none());
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Off))));
-    assert_eq!(app.composer.text(), "keep draft");
+    assert_eq!(app.ui.composer.text(), "keep draft");
     app.key(Key::Ctrl('u'));
     feed(&mut app, b"/thinking\r");
-    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 6);
+    assert_eq!(app.session.menu.as_ref().unwrap().picker.len(), 6);
     for label in ["default", "off", "low", "medium", "high", "xhigh"] {
-        let row = app.menu.as_ref().unwrap().picker.selected().unwrap();
+        let row = app
+            .session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .unwrap();
         assert_eq!(row.label, label);
         app.key(Key::Down);
     }
@@ -582,7 +600,7 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
 #[test]
 fn explicit_thinking_picker_uses_enter_and_advertises_the_save_action() {
     let mut app = TuiApp::new(52, 20);
-    app.session.meta.efforts = Some([ion_ai::Effort::High].into_iter().collect());
+    app.session.snapshot.meta.efforts = Some([ion_ai::Effort::High].into_iter().collect());
     feed(&mut app, b"/thinking\r\x1b[B");
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
@@ -600,7 +618,7 @@ fn explicit_thinking_picker_uses_enter_and_advertises_the_save_action() {
         "{screen}"
     );
     feed(&mut app, b"\x1b[Z");
-    assert!(app.menu.is_some());
+    assert!(app.session.menu.is_some());
     assert_eq!(app.next_action(), None);
     feed(&mut app, b"\r");
     assert_eq!(
@@ -613,7 +631,7 @@ fn explicit_thinking_picker_uses_enter_and_advertises_the_save_action() {
 fn help_shows_draft_aliases_and_contextual_actions() {
     let mut app = TuiApp::new(100, 24);
     feed(&mut app, b"/help\r");
-    let rows = app.menu.as_ref().unwrap().picker.rows();
+    let rows = app.session.menu.as_ref().unwrap().picker.rows();
     for hint in [
         "Ctrl+Shift+P / Alt+P · Previous model",
         "Ctrl+L again for providers",
@@ -636,8 +654,8 @@ fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
     let mut app = TuiApp::new(20, 12);
     feed(&mut app, b"draft\x1biwrong\x15photo.png\r");
     assert_eq!(app.next_action(), Some(Action::AttachImage));
-    assert!(matches!(&app.attachment, Some(Attachment::Path(p)) if p == "photo.png"));
-    app.attachment = Some(Attachment::Ready {
+    assert!(matches!(&app.session.attachment, Some(Attachment::Path(p)) if p == "photo.png"));
+    app.session.attachment = Some(Attachment::Ready {
         path: "photo.png".into(),
         image: ion_ai::ImageData {
             media_type: "image/png".into(),
@@ -653,7 +671,7 @@ fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
     app.render(std::time::Instant::now(), &mut out).unwrap();
     feed(&mut app, b"\r\x1bs\x0c\x0e");
     assert_eq!(app.next_action(), None);
-    assert!(app.menu.is_none());
+    assert!(app.session.menu.is_none());
     for w in (22..=42).rev() {
         app.step(TermEvent::Resize(w, 12), None).unwrap();
         feed(&mut app, b"\x1bs");
@@ -667,22 +685,22 @@ fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
         assert_eq!(screen.contains("widen"), !reviewed, "{w}: {screen}");
         feed(&mut app, b"\x1bs");
         assert_eq!(
-            app.actions.pop_front(),
+            app.session.actions.pop_front(),
             reviewed.then_some(Action::SendImage),
             "width {w}"
         );
     }
     feed(&mut app, b"\x1bi");
-    assert!(app.attachment.is_none());
-    assert_eq!(app.composer.text(), "draft");
+    assert!(app.session.attachment.is_none());
+    assert_eq!(app.ui.composer.text(), "draft");
 }
 
 #[test]
 fn model_keys_keep_draft_and_distinguish_directions() {
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, b"original\x0c");
-    assert_eq!(app.composer.text(), "original");
-    assert_eq!(app.menu.as_ref().unwrap().query, "");
+    assert_eq!(app.ui.composer.text(), "original");
+    assert_eq!(app.session.menu.as_ref().unwrap().query, "");
     app.key(Key::Escape);
     for (bytes, backward) in [
         (b"\x10".as_slice(), false),
@@ -693,25 +711,25 @@ fn model_keys_keep_draft_and_distinguish_directions() {
     ] {
         feed(&mut app, bytes);
         assert_eq!(app.next_action(), Some(Action::CycleModel { backward }));
-        assert_eq!(app.composer.text(), "original");
+        assert_eq!(app.ui.composer.text(), "original");
     }
-    app.composer.clear();
+    app.ui.composer.clear();
     feed(&mut app, b"/model qwen\r");
     assert_eq!(app.next_action(), Some(Action::FindModel("qwen".into())));
-    assert!(app.composer.text().is_empty());
+    assert!(app.ui.composer.text().is_empty());
 }
 
 #[test]
 fn ctrl_t_belongs_to_the_open_picker_and_returns_to_the_global_toggle() {
     let mut app = TuiApp::new(80, 24);
-    assert!(!app.thinking);
+    assert!(!app.ui.thinking);
     feed(&mut app, b"\x0c");
-    assert!(app.menu.is_some());
+    assert!(app.session.menu.is_some());
     feed(&mut app, b"\x14");
-    assert!(app.menu.is_some(), "the picker keeps ownership");
-    assert!(!app.thinking, "Ctrl+T must not leak through the picker");
-    assert!(app.actions.is_empty());
-    assert_eq!(app.composer.text(), "");
+    assert!(app.session.menu.is_some(), "the picker keeps ownership");
+    assert!(!app.ui.thinking, "Ctrl+T must not leak through the picker");
+    assert!(app.session.actions.is_empty());
+    assert_eq!(app.ui.composer.text(), "");
     // A lone ESC reaches dispatch through the terminal loop's escape deadline.
     let mut decoder = Decoder::default();
     for event in decoder
@@ -721,9 +739,9 @@ fn ctrl_t_belongs_to_the_open_picker_and_returns_to_the_global_toggle() {
     {
         app.step(event, None).unwrap();
     }
-    assert!(app.menu.is_none());
+    assert!(app.session.menu.is_none());
     feed(&mut app, b"\x14");
-    assert!(app.thinking);
+    assert!(app.ui.thinking);
     assert!(matches!(app.next_action(), Some(Action::SaveUiPrefs(_))));
 }
 
@@ -731,13 +749,13 @@ fn ctrl_t_belongs_to_the_open_picker_and_returns_to_the_global_toggle() {
 fn ctrl_b_f_d_move_and_delete_graphemes_without_exiting_busy() {
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, "a👩‍💻z\x02\x02\x06\x02\x04".as_bytes());
-    assert_eq!(app.composer.text(), "az");
-    assert_eq!(app.composer.caret(), 1);
+    assert_eq!(app.ui.composer.text(), "az");
+    assert_eq!(app.ui.composer.caret(), 1);
     assert_eq!(app.next_action(), None);
     feed(&mut app, b"\x06\x04");
-    assert_eq!(app.composer.text(), "az");
+    assert_eq!(app.ui.composer.text(), "az");
     assert_eq!(app.next_action(), None);
-    app.composer.clear();
+    app.ui.composer.clear();
     let turn = TurnId(1);
     app.activate(turn);
     feed(&mut app, b"\x04");
@@ -772,11 +790,11 @@ fn alt_up_restores_local_queues_without_touching_in_flight_work() {
         app.activate(turn);
         app.queue_prompt("steer".into(), false);
         app.queue_prompt("follow-up".into(), true);
-        app.composer.insert("draft");
+        app.ui.composer.insert("draft");
         feed(&mut app, bytes);
-        assert_eq!(app.composer.text(), "steer\n\nfollow-up\n\ndraft");
-        assert_eq!(app.active, Some(turn));
-        assert!(app.pending.len() == 0);
+        assert_eq!(app.ui.composer.text(), "steer\n\nfollow-up\n\ndraft");
+        assert_eq!(app.session.active, Some(turn));
+        assert!(app.session.pending.len() == 0);
         assert_eq!(app.next_action(), None);
     }
     let mut app = TuiApp::new(80, 24);
@@ -785,7 +803,7 @@ fn alt_up_restores_local_queues_without_touching_in_flight_work() {
     app.queue_prompt("pending steer".into(), false);
     app.queue_prompt("follow-up".into(), true);
     app.step(TermEvent::Key(Key::AltUp), None).unwrap();
-    assert_eq!(app.composer.text(), "pending steer\n\nfollow-up");
-    assert!(app.pending.len() == 0);
+    assert_eq!(app.ui.composer.text(), "pending steer\n\nfollow-up");
+    assert!(app.session.pending.len() == 0);
     assert!(app.next_action().is_none());
 }

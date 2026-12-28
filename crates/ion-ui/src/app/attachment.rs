@@ -20,7 +20,8 @@ pub(super) enum Attachment {
 }
 
 impl Attachment {
-    pub(super) fn paint(&mut self, frame: &mut Frame, y: u16) {
+    pub(super) fn paint(&self, frame: &mut Frame, y: u16) -> bool {
+        let mut visible = false;
         let w = content_width(frame.size().0);
         let room = |fixed: &str| w.saturating_sub(crate::display::width(fixed, w) as u16);
         let text = match self {
@@ -38,12 +39,7 @@ impl Attachment {
                 let left = room(&tail).saturating_sub(prefix.len() as u16);
                 format!("{prefix}{}{tail}", clip_left(path, left))
             }
-            Self::Ready {
-                path,
-                image,
-                review,
-                ..
-            } => {
+            Self::Ready { path, image, .. } => {
                 // Leave enough of the reviewed name visible even on a phone.
                 let mut tail = format!(" · {} send · {} remove", label(SEND_IMAGE), label(IMAGE));
                 if room(&tail) < 9 {
@@ -63,15 +59,25 @@ impl Attachment {
                 };
                 let identity = clip_middle(path, space);
                 if space >= 9 && identity.chars().any(|c| !c.is_whitespace() && c != '…') {
-                    review.stage(frame, ());
+                    visible = true;
                     format!("{prefix}{identity}{suffix}")
                 } else {
-                    review.invalidate();
                     format!("{} remove · widen", label(IMAGE))
                 }
             }
         };
         frame.put_str(margin(frame.size().0), y, &clip(&text, w), BOLD);
+        visible
+    }
+
+    pub(super) fn commit(&mut self, frame: &mut Frame, visible: bool) {
+        if let Self::Ready { review, .. } = self {
+            if visible {
+                review.stage(frame, ());
+            } else {
+                review.invalidate();
+            }
+        }
     }
 }
 
@@ -81,26 +87,26 @@ impl TuiApp {
             return;
         }
         if self.busy() {
-            self.status = Some("Wait for the task to finish before attaching an image".into());
-        } else if self.composer.browsing() {
-            self.status = Some("Return to the draft before attaching an image".into());
+            self.ui.status = Some("Wait for the task to finish before attaching an image".into());
+        } else if self.ui.composer.browsing() {
+            self.ui.status = Some("Return to the draft before attaching an image".into());
         } else if self.can_submit_prompt(false) {
             self.dismiss_complete();
-            self.status = None;
-            self.attachment = Some(Attachment::Path(String::new()));
+            self.ui.status = None;
+            self.session.attachment = Some(Attachment::Path(String::new()));
         }
     }
 
     pub(super) fn image_path(&mut self, text: &str) {
-        let Some(Attachment::Path(path)) = &mut self.attachment else {
+        let Some(Attachment::Path(path)) = &mut self.session.attachment else {
             return;
         };
         if path.len() + text.len() > 4096 || text.chars().any(char::is_control) {
             path.clear();
-            self.status = Some("Invalid image path · use one line up to 4096 bytes".into());
+            self.ui.status = Some("Invalid image path · use one line up to 4096 bytes".into());
         } else {
             path.push_str(text);
-            self.status = None;
+            self.ui.status = None;
         }
     }
 
@@ -108,10 +114,10 @@ impl TuiApp {
     // but only an explicit image send can consume this draft. In particular,
     // Enter after a failed load must never submit the underlying text alone.
     pub(super) fn image_key(&mut self, key: Key) {
-        self.status = None;
+        self.ui.status = None;
         if matches!(key, BACK | CANCEL | IMAGE) {
-            self.status = Some(
-                match self.attachment.take() {
+            self.ui.status = Some(
+                match self.session.attachment.take() {
                     Some(Attachment::Ready { .. }) => "Image removed · draft unchanged",
                     _ => "Attachment cancelled",
                 }
@@ -119,16 +125,16 @@ impl TuiApp {
             );
             return;
         }
-        match &mut self.attachment {
+        match &mut self.session.attachment {
             Some(Attachment::Path(path)) => match key {
                 Key::Char(c) => self.image_path(c.encode_utf8(&mut [0; 4])),
                 Key::Backspace => {
                     path.pop();
                 }
                 CLEAR => path.clear(),
-                ACCEPT if !path.is_empty() => self.actions.push_back(Action::AttachImage),
+                ACCEPT if !path.is_empty() => self.session.actions.push_back(Action::AttachImage),
                 _ => {
-                    self.status = Some(format!(
+                    self.ui.status = Some(format!(
                         "Enter a local image path · {} clear · {} cancel",
                         label(CLEAR),
                         label(BACK)
@@ -137,21 +143,21 @@ impl TuiApp {
             },
             Some(Attachment::Ready { review, .. }) => match key {
                 SEND_IMAGE => {
-                    let text = self.composer.text().trim_start();
+                    let text = self.ui.composer.text().trim_start();
                     if review.visible().is_none() {
-                        self.status =
+                        self.ui.status =
                             Some("Wait for the image label or enlarge the terminal".into());
                     } else if text.is_empty() || text.starts_with(['/', '!']) {
-                        self.status = Some(format!(
+                        self.ui.status = Some(format!(
                             "Add a plain text prompt · {} removes the image",
                             label(IMAGE)
                         ));
                     } else if self.can_submit_prompt(false) {
-                        self.actions.push_back(Action::SendImage);
+                        self.session.actions.push_back(Action::SendImage);
                     }
                 }
                 Key::Up | Key::Down => self.remove_image_hint(),
-                _ if self.composer.key(key) => {}
+                _ if self.ui.composer.key(key) => {}
                 _ => self.remove_image_hint(),
             },
             None => unreachable!(),
@@ -159,7 +165,7 @@ impl TuiApp {
     }
 
     fn remove_image_hint(&mut self) {
-        self.status = Some(format!(
+        self.ui.status = Some(format!(
             "Image attached · {} to send · {} to remove before other actions",
             label(SEND_IMAGE),
             label(IMAGE)
@@ -170,30 +176,30 @@ impl TuiApp {
         &mut self,
         session: &'a SessionClient,
     ) -> impl Future<Output = (Action, Result<Option<Run>, RuntimeError>)> + use<'a> {
-        let Some(Attachment::Ready { model, image, .. }) = &self.attachment else {
+        let Some(Attachment::Ready { model, image, .. }) = &self.session.attachment else {
             unreachable!("only a reviewed image can be sent");
         };
-        self.status = Some("Sending image…".into());
+        self.ui.status = Some("Sending image…".into());
         let receipt = session.submit_image(
             model.clone(),
-            self.composer.text().to_owned(),
+            self.ui.composer.text().to_owned(),
             image.clone(),
         );
         async move { (Action::SendImage, receipt.await.map(Some)) }
     }
 
     pub(super) fn image_refused(&mut self, err: RuntimeError) {
-        self.status = Some(format!(
+        self.ui.status = Some(format!(
             "Image not sent: {err} · {} to remove",
             label(IMAGE)
         ));
     }
 
     pub(super) async fn attach_image(&mut self) {
-        let Some(Attachment::Path(path)) = &self.attachment else {
+        let Some(Attachment::Path(path)) = &self.session.attachment else {
             return;
         };
-        let Some(settings) = &self.session.settings else {
+        let Some(settings) = &self.session.snapshot.settings else {
             return;
         };
         let file = settings.cwd.join(path);
@@ -201,7 +207,7 @@ impl TuiApp {
             tokio::task::spawn_blocking(move || crate::PromptImages::default().read(&file)).await;
         match result {
             Ok(Ok(image)) => {
-                self.attachment = Some(Attachment::Ready {
+                self.session.attachment = Some(Attachment::Ready {
                     path: path.clone(),
                     image,
                     model: settings.model.clone(),
@@ -209,10 +215,10 @@ impl TuiApp {
                 });
             }
             Ok(Err(err)) => {
-                self.status = Some(format!("Cannot attach: {err} · {} clear", label(CLEAR)))
+                self.ui.status = Some(format!("Cannot attach: {err} · {} clear", label(CLEAR)))
             }
-            Err(err) => self.status = Some(format!("Cannot attach: {err}")),
+            Err(err) => self.ui.status = Some(format!("Cannot attach: {err}")),
         }
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
     }
 }

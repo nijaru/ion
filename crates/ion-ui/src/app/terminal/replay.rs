@@ -22,7 +22,7 @@ impl Snapshot {
     pub(super) fn new(app: &mut TuiApp, status: SessionStatus) -> Self {
         // Replay may finish after a new admission; the snapshot is authoritative only now.
         app.sync_status(&status);
-        app.replay_through = status.rev;
+        app.session.replay_through = status.rev;
         Self {
             source: Source::Start,
             status,
@@ -94,19 +94,19 @@ pub(super) fn apply(app: &mut TuiApp, page: Page, host: &impl TuiHost) -> Option
     for rec in &page.records {
         app.committed(rec, true, host);
     }
-    if app.transcript.rev() < page.snapshot.status.rev {
+    if app.session.transcript.rev() < page.snapshot.status.rev {
         return Some(page.snapshot);
     }
     let status = page.snapshot.status;
-    app.observed.turn = status.active_turn();
-    app.observed.rev = status.rev;
+    app.session.observed.turn = status.active_turn();
+    app.session.observed.rev = status.rev;
     if let Some(turn) = status.active_turn() {
         app.live(turn, status.rev, status.live);
-        app.live_dirty = true;
+        app.session.live_dirty = true;
     } else {
         app.clear_live();
     }
-    app.scheduler.immediate();
+    app.session.scheduler.immediate();
     None
 }
 
@@ -176,7 +176,7 @@ mod tests {
             let session = runtime.open_or_create(&path).await.unwrap();
             let mut observer = session.observe();
             let mut app = TuiApp::new(80, 24);
-            app.composer.insert("unsubmitted draft");
+            app.ui.composer.insert("unsubmitted draft");
             for i in 0..100 {
                 if i == 50 {
                     let alt = ModelRef {
@@ -201,13 +201,13 @@ mod tests {
             session.close().await.unwrap();
             let session = runtime.open_existing(&path).await.unwrap();
             let mut next = Snapshot::new(&mut app, session.status_detail().await.unwrap());
-            app.recall_through = Some(through);
+            app.session.recall_through = Some(through);
             app.remember_input("during load".into(), true);
             let mut pages = 0;
             loop {
                 let (tx, rx) = mpsc::channel();
                 let busy = tokio::task::spawn_blocking(move || rx.recv().unwrap());
-                let read = read(&session, next, app.transcript.rev());
+                let read = read(&session, next, app.session.transcript.rev());
                 tokio::pin!(read);
                 poll_fn(|cx| {
                     assert!(read.as_mut().poll(cx).is_pending());
@@ -224,10 +224,11 @@ mod tests {
                     break;
                 };
                 if pages == 1 {
-                    let newest = app.composer.history().next().unwrap();
+                    let newest = app.ui.composer.history().next().unwrap();
                     assert_eq!(newest.text(), "during load");
                     assert!(
-                        app.composer
+                        app.ui
+                            .composer
                             .history()
                             .nth(1)
                             .unwrap()
@@ -238,22 +239,22 @@ mod tests {
                     app.remember_input("after clear".into(), true);
                 }
                 app.copy_answer();
-                assert!(app.copy.is_none());
+                assert!(app.session.copy.is_none());
                 assert_eq!(
-                    app.status.as_deref(),
+                    app.ui.status.as_deref(),
                     Some("Session history is loading · Try again")
                 );
                 next = snapshot;
             }
             assert!(pages > 1);
-            let mut recall = app.composer.history();
+            let mut recall = app.ui.composer.history();
             assert_eq!(recall.next().unwrap().text(), "after clear");
             assert!(recall.next().is_none());
-            assert_eq!(app.transcript.rev(), through);
-            assert_eq!(app.observed.rev, through);
-            assert_eq!(app.composer.text(), "unsubmitted draft");
-            assert_eq!(app.usage.totals.input, 100_000);
-            assert!((app.usage.cost_usd - 0.150).abs() < 1e-10);
+            assert_eq!(app.session.transcript.rev(), through);
+            assert_eq!(app.session.observed.rev, through);
+            assert_eq!(app.ui.composer.text(), "unsubmitted draft");
+            assert_eq!(app.session.usage.totals.input, 100_000);
+            assert!((app.session.usage.cost_usd - 0.150).abs() < 1e-10);
             session.close().await.unwrap();
         });
     }

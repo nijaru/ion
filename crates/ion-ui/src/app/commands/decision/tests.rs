@@ -56,7 +56,7 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
     loop {
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
-        let menu = app.menu.as_ref().unwrap();
+        let menu = app.session.menu.as_ref().unwrap();
         let view = &menu.screen.request().unwrap().view;
         assert!(menu.picker.selected().is_none() && view.page > 0);
         let screen: String = frame.cells().iter().map(|c| c.ch).collect();
@@ -71,9 +71,18 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
         }
         let top = view.top;
         app.key(Key::Down);
-        assert!(app.menu.as_ref().unwrap().picker.selected().is_none());
         assert!(
-            app.menu
+            app.session
+                .menu
+                .as_ref()
+                .unwrap()
+                .picker
+                .selected()
+                .is_none()
+        );
+        assert!(
+            app.session
+                .menu
                 .as_ref()
                 .unwrap()
                 .screen
@@ -86,11 +95,26 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
     }
     app.key(Key::Down);
     assert_eq!(
-        app.menu.as_ref().unwrap().picker.selected().unwrap().id,
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .unwrap()
+            .id,
         Choice::Allow
     );
     app.step(crate::TermEvent::MouseWheel(-1), None).unwrap();
-    assert!(app.menu.as_ref().unwrap().picker.selected().is_none());
+    assert!(
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .is_none()
+    );
     assert!(shown.contains(r#"Workspace: "/workspace/with spaces/\u{202e}end""#));
     assert!(shown.contains(&format!("Command: {command:?}")));
     assert!(shown.contains(r#"Arg "stdin": "\u{202e}\\u{202e}""#));
@@ -103,13 +127,13 @@ fn arrival_does_not_redirect_menu_input_or_queued_draft_keys() {
 
     let mut app = TuiApp::new(80, 24);
     app.key(RESPOND);
-    assert!(app.menu.is_none());
+    assert!(app.session.menu.is_none());
     app.search_prompts();
     app.key(Key::Char('h'));
     app.set_prompt(Some(question()));
     app.key(RESPOND);
     app.key(Key::Char('i'));
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.session.menu.as_ref().unwrap();
     assert!(matches!(menu.screen, MenuScreen::Prompts));
     assert_eq!(menu.query, "hi");
     app.key(CANCEL);
@@ -121,16 +145,16 @@ fn arrival_does_not_redirect_menu_input_or_queued_draft_keys() {
         .collect();
     app.set_prompt(Some(question()));
     app.input(&mut burst).unwrap();
-    assert_eq!(app.composer.text(), "typing");
-    assert!(app.menu.is_none());
+    assert_eq!(app.ui.composer.text(), "typing");
+    assert!(app.session.menu.is_none());
     app.key(RESPOND);
-    assert!(app.menu.as_ref().unwrap().query.is_empty());
+    assert!(app.session.menu.as_ref().unwrap().query.is_empty());
 }
 
 #[test]
 fn cancelled_reply_keeps_focus_until_escape() {
     let mut app = TuiApp::new(60, 16);
-    app.composer.insert("ordinary draft");
+    app.ui.composer.insert("ordinary draft");
     app.set_prompt(Some(question()));
     app.key(RESPOND);
     app.key(Key::Char('a'));
@@ -141,14 +165,14 @@ fn cancelled_reply_keeps_focus_until_escape() {
     app.step(crate::TermEvent::Paste("buffered".into()), None)
         .unwrap();
     app.key(Key::Enter);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.session.menu.as_ref().unwrap();
     assert_eq!(menu.query, "a");
     assert!(menu.warning.as_deref().unwrap().contains("Request closed"));
     app.key(Key::Escape);
-    assert!(app.menu.is_none());
-    assert_eq!(app.composer.text(), "ordinary draft");
+    assert!(app.session.menu.is_none());
+    assert_eq!(app.ui.composer.text(), "ordinary draft");
     app.key(RESPOND);
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.session.menu.as_ref().unwrap();
     assert!(matches!(&menu.screen, MenuScreen::Question(r) if r.id == id));
     assert!(menu.query.is_empty());
 }

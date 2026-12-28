@@ -46,7 +46,7 @@ fn review_uses_the_successful_occurrence_and_full_path_not_the_display_target() 
             replay: None,
         })
         .collect();
-    app.transcript.apply(&Record {
+    app.session.transcript.apply(&Record {
         seq: Seq(1),
         entry: Entry::AssistantCommitted {
             turn,
@@ -62,7 +62,7 @@ fn review_uses_the_successful_occurrence_and_full_path_not_the_display_target() 
         },
     });
     for (i, (tool, _, status)) in calls.into_iter().enumerate() {
-        app.transcript.apply(&Record {
+        app.session.transcript.apply(&Record {
             seq: Seq(i as u64 + 2),
             entry: Entry::ToolResult {
                 evidence: if tool == "write" && status == ToolStatus::Ok {
@@ -86,23 +86,23 @@ fn review_uses_the_successful_occurrence_and_full_path_not_the_display_target() 
             },
         });
     }
-    app.composer.insert("my draft");
+    app.ui.composer.insert("my draft");
     key(&mut app, Key::AltChar('c'));
-    let rows = &app.menu.as_ref().unwrap().all_rows;
+    let rows = &app.session.menu.as_ref().unwrap().all_rows;
     assert_eq!(rows.len(), 1);
     assert!(!rows[0].label.contains("hidden-middle"));
     key(&mut app, Key::Ctrl('r'));
-    assert_eq!(app.composer.text(), "my draft", "unpainted choice");
+    assert_eq!(app.ui.composer.text(), "my draft", "unpainted choice");
     app.render(
         std::time::Instant::now(),
         &mut crate::ShadowDiff::new(Vec::new()),
     )
     .unwrap();
     key(&mut app, Key::Ctrl('r'));
-    assert!(app.composer.text().contains(&path));
+    assert!(app.ui.composer.text().contains(&path));
     assert_eq!(app.next_action(), None);
     key(&mut app, Key::Escape);
-    assert_eq!(app.composer.text(), "my draft");
+    assert_eq!(app.ui.composer.text(), "my draft");
 }
 
 #[test]
@@ -116,8 +116,12 @@ fn live_anchor_tracks_source_through_repeated_resize_and_stream_growth() {
         app.live(TurnId(1), Seq(0), tail(&text));
         app.update_live(Paint::Stream);
         app.scroll(-15);
-        let first =
-            |app: &mut TuiApp| app.viewport.snapshot(&[], app.live_rows.slices(), 1)[0].text();
+        let first = |app: &mut TuiApp| {
+            app.session
+                .viewport
+                .snapshot(&[], app.session.live_rows.slices(), 1)[0]
+                .text()
+        };
         let original = first(&mut app);
         let word = original.split_whitespace().next().unwrap();
         for width in [77, 21, 53, 32] {
@@ -130,7 +134,7 @@ fn live_anchor_tracks_source_through_repeated_resize_and_stream_growth() {
         }
         assert_eq!(first(&mut app), original);
         key(&mut app, Key::CtrlEnd);
-        assert!(app.viewport.follow_tail());
+        assert!(app.session.viewport.follow_tail());
     }
 }
 
@@ -190,23 +194,30 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
             }
             if prompt {
                 assert!(
-                    matches!(app.viewport.anchor(), Some(Anchor::Item { id, .. }) if id.seq == Seq(1))
+                    matches!(app.session.viewport.anchor(), Some(Anchor::Item { id, .. }) if id.seq == Seq(1))
                 );
             } else {
-                assert_eq!(app.viewport.anchor(), Some(Anchor::LiveTail { row: 0 }));
+                assert_eq!(
+                    app.session.viewport.anchor(),
+                    Some(Anchor::LiveTail { row: 0 })
+                );
             }
         }
         key(&mut app, Key::CtrlEnd);
         key(&mut app, Key::PageUp);
         assert!(matches!(
-            app.viewport.anchor(),
+            app.session.viewport.anchor(),
             Some(Anchor::LiveTail { .. })
         ));
         let first = |app: &mut TuiApp| {
-            app.viewport
-                .set_geometry(24, true, app.thinking, ToolDisplay::default());
-            app.viewport
-                .snapshot(app.transcript.items(), app.live_rows.slices(), 1)
+            app.session
+                .viewport
+                .set_geometry(24, true, app.ui.thinking, ToolDisplay::default());
+            app.session.viewport.snapshot(
+                app.session.transcript.items(),
+                app.session.live_rows.slices(),
+                1,
+            )
         };
         let at = first(&mut app);
         if mode == Mode::Fullscreen {
@@ -241,20 +252,22 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
         if mode == Mode::Fullscreen {
             key(&mut app, Key::Escape);
         }
-        assert!(matches!(app.viewport.anchor(), Some(Anchor::Item { id, .. }) if id.seq == Seq(2)));
+        assert!(
+            matches!(app.session.viewport.anchor(), Some(Anchor::Item { id, .. }) if id.seq == Seq(2))
+        );
         assert_eq!(first(&mut app), at);
         if mode == Mode::Fullscreen {
-            app.composer.insert("draft");
+            app.ui.composer.insert("draft");
             key(&mut app, Key::Home);
             key(&mut app, Key::End);
             key(&mut app, Key::Char('!'));
-            assert_eq!(app.composer.text(), "draft!");
-            assert!(!app.viewport.follow_tail());
+            assert_eq!(app.ui.composer.text(), "draft!");
+            assert!(!app.session.viewport.follow_tail());
         }
         for event in Decoder::default().feed(end) {
             app.step(event, None).unwrap();
         }
-        assert!(app.viewport.follow_tail());
+        assert!(app.session.viewport.follow_tail());
     }
 }
 
@@ -307,20 +320,20 @@ fn an_aborted_stream_keeps_a_committed_anchor() {
     }))
     .unwrap();
     assert!(
-        matches!(app.viewport.anchor(), Some(crate::view::Anchor::Item { id, .. }) if id.seq == Seq(3))
+        matches!(app.session.viewport.anchor(), Some(crate::view::Anchor::Item { id, .. }) if id.seq == Seq(3))
     );
-    assert!(app.transcript.live().text.is_empty());
+    assert!(app.session.transcript.live().text.is_empty());
 }
 
 #[test]
 fn reentering_history_disarms_exit_and_removes_the_clear_notice() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.remember("previous".into()).unwrap();
+    app.ui.composer.remember("previous".into()).unwrap();
     for _ in 0..2 {
         key(&mut app, Key::Ctrl('c'));
         key(&mut app, Key::Up);
-        assert_eq!(app.composer.text(), "previous");
-        assert_eq!(app.status, None);
+        assert_eq!(app.ui.composer.text(), "previous");
+        assert_eq!(app.ui.status, None);
         assert_eq!(app.next_action(), None);
     }
 }
@@ -328,25 +341,25 @@ fn reentering_history_disarms_exit_and_removes_the_clear_notice() {
 #[test]
 fn clearing_an_oversized_draft_does_not_offer_undo() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.insert("prefix");
-    app.composer.insert(&"x".repeat(2 * 1024 * 1024));
+    app.ui.composer.insert("prefix");
+    app.ui.composer.insert(&"x".repeat(2 * 1024 * 1024));
     key(&mut app, Key::Ctrl('c'));
     assert_eq!(
-        app.status.as_deref(),
+        app.ui.status.as_deref(),
         Some("Draft cleared · too large to undo")
     );
     key(&mut app, Key::Ctrl('-'));
-    assert!(app.composer.text().is_empty());
+    assert!(app.ui.composer.text().is_empty());
 }
 
 #[test]
 fn idle_ctrl_c_clears_draft_before_exit() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.insert("draft");
+    app.ui.composer.insert("draft");
     burst(&mut app, b"\x1b[99;5:1u\x1b[99;5:2u\x1b[99;5:2u");
-    assert!(app.composer.text().is_empty());
+    assert!(app.ui.composer.text().is_empty());
     assert_eq!(
-        app.status.as_deref(),
+        app.ui.status.as_deref(),
         Some("Draft cleared · Ctrl+- to undo")
     );
     assert_eq!(app.next_action(), None);
@@ -374,12 +387,12 @@ fn submit(intent: Intent, text: &str) -> Action {
 fn start_burst_queues_follow_up_until_settlement() {
     let mut app = TuiApp::new(80, 24);
     burst(&mut app, b"first\rsecond\x1b[13;3u");
-    assert!(app.pending.starting() && !app.pending.in_flight());
+    assert!(app.session.pending.starting() && !app.session.pending.in_flight());
     assert_eq!(app.next_action(), Some(submit(Intent::Start, "first")));
     assert_eq!(app.next_action(), None);
     let turn = TurnId(3);
     app.admitted(turn);
-    assert!(!app.pending.starting());
+    assert!(!app.session.pending.starting());
     assert_eq!(app.next_action(), None);
     app.settle(turn);
     assert_eq!(app.next_action(), Some(submit(Intent::FollowUp, "second")));
@@ -417,9 +430,9 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
             for settled in [true, false] {
                 let mut app = TuiApp::new(80, 24);
                 app.queue_prompt("start".into(), false);
-                app.task_pending = true;
+                app.session.task_pending = true;
                 assert_eq!(app.next_action(), None);
-                app.task_pending = false;
+                app.session.task_pending = false;
                 assert_eq!(app.next_action(), Some(submit(Intent::Start, "start")));
                 for (i, text) in inputs.iter().enumerate() {
                     if i == admitted_at {
@@ -430,7 +443,7 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
                 if admitted_at == inputs.len() {
                     app.admitted(turn);
                 }
-                app.task_pending = true;
+                app.session.task_pending = true;
                 assert_eq!(app.next_action(), None);
                 if settled {
                     app.settle(turn);
@@ -443,10 +456,10 @@ fn mixed_input_is_dispatched_or_recalled_once_across_turn_boundaries() {
                     remaining
                 );
                 assert_eq!(app.next_action(), None, "task has not joined");
-                app.task_pending = false;
+                app.session.task_pending = false;
                 app.dequeue();
                 app.settle(turn);
-                assert_eq!(app.composer.text(), remaining.join("\n\n"));
+                assert_eq!(app.ui.composer.text(), remaining.join("\n\n"));
                 assert_eq!(app.next_action(), None);
             }
         }
@@ -460,11 +473,11 @@ fn polling_actions_cannot_claim_steering() {
     app.activate(turn);
     burst(&mut app, b"first\rsecond\rthird\r");
     assert_eq!(app.queued(), 3);
-    assert!(app.transcript.items().is_empty());
+    assert!(app.session.transcript.items().is_empty());
     assert_eq!(app.next_action(), None);
     assert_eq!(app.queued(), 3);
     key(&mut app, Key::AltUp);
-    assert_eq!(app.composer.text(), "first\n\nsecond\n\nthird");
+    assert_eq!(app.ui.composer.text(), "first\n\nsecond\n\nthird");
     assert_eq!(app.queued(), 0);
     assert_eq!(app.next_action(), None);
 }
@@ -496,20 +509,20 @@ fn restoring_a_queued_skill_keeps_the_invocation_only_when_it_stands_alone() {
                 if extra {
                     app.queue_prompt("other".into(), true);
                 }
-                app.composer.insert(draft);
+                app.ui.composer.insert(draft);
                 if preview {
-                    app.composer.remember("older".into()).unwrap();
+                    app.ui.composer.remember("older".into()).unwrap();
                     key(&mut app, Key::Home);
                     key(&mut app, Key::Up);
-                    assert_eq!(app.composer.text(), "older");
+                    assert_eq!(app.ui.composer.text(), "older");
                 }
                 restore(&mut app);
                 assert_eq!(
-                    app.composer.text(),
+                    app.ui.composer.text(),
                     expected,
                     "{path} draft={draft:?} extra={extra} preview={preview}"
                 );
-                assert!(!app.composer.literal());
+                assert!(!app.ui.composer.literal());
                 assert_eq!(app.queued(), 0);
             }
         }
@@ -520,15 +533,15 @@ fn restoring_a_queued_skill_keeps_the_invocation_only_when_it_stands_alone() {
 fn queue_recall_does_not_duplicate_a_history_preview_or_lose_the_draft() {
     let mut app = TuiApp::new(80, 24);
     app.activate(TurnId(7));
-    app.composer.remember("older prompt".into()).unwrap();
+    app.ui.composer.remember("older prompt".into()).unwrap();
     burst(&mut app, b"queued\rdraft");
     key(&mut app, Key::Left);
     key(&mut app, Key::Up);
     key(&mut app, Key::Up);
-    assert_eq!(app.composer.text(), "older prompt");
+    assert_eq!(app.ui.composer.text(), "older prompt");
     key(&mut app, Key::AltUp);
-    assert_eq!(app.composer.text(), "queued\n\ndraft");
-    assert_eq!(app.composer.caret(), "queued\n\ndraf".len());
+    assert_eq!(app.ui.composer.text(), "queued\n\ndraft");
+    assert_eq!(app.ui.composer.caret(), "queued\n\ndraf".len());
     assert_eq!(app.queued(), 0);
 }
 
@@ -544,9 +557,9 @@ fn start_burst_escape_cancels_unsent_admission_without_losing_text() {
         let mut app = TuiApp::new(80, 24);
         burst(&mut app, bytes);
         assert_eq!(app.next_action(), None);
-        assert!(!app.pending.starting());
+        assert!(!app.session.pending.starting());
         assert!(!app.stopping());
-        assert_eq!(app.composer.text(), draft);
+        assert_eq!(app.ui.composer.text(), draft);
     }
 }
 
@@ -555,7 +568,7 @@ fn in_flight_start_can_be_interrupted_before_its_receipt() {
     let mut app = TuiApp::new(80, 24);
     burst(&mut app, b"first\rsecond\r");
     assert_eq!(app.next_action(), Some(submit(Intent::Start, "first")));
-    assert!(app.active.is_none());
+    assert!(app.session.active.is_none());
     key(&mut app, Key::Escape);
     assert!(app.stopping());
     let turn = TurnId(11);
@@ -565,7 +578,7 @@ fn in_flight_start_can_be_interrupted_before_its_receipt() {
     assert!(app.stopping());
     assert_eq!(app.next_action(), None);
     assert_eq!(app.queued(), 0);
-    assert_eq!(app.composer.text(), "second");
+    assert_eq!(app.ui.composer.text(), "second");
 }
 
 #[test]
@@ -573,7 +586,7 @@ fn restored_queue_keeps_command_like_prompts_literal_above_a_draft() {
     for text in ["!literal", "/quit"] {
         let mut app = TuiApp::new(80, 24);
         app.queue_prompt(text.into(), false);
-        app.composer.insert("draft");
+        app.ui.composer.insert("draft");
         key(&mut app, Key::Escape);
         key(&mut app, Key::Enter);
         assert_eq!(
@@ -589,8 +602,8 @@ fn cancelling_operator_recovery_keeps_the_paused_command() {
         let mut app = TuiApp::new(80, 24);
         let turn = TurnId(1);
         app.activate(turn);
-        app.passive = true;
-        app.operator = true;
+        app.session.passive = true;
+        app.session.operator = true;
         burst(&mut app, b"/recover\rhold this\r");
         if in_flight {
             assert_eq!(app.next_action(), Some(Action::Resume));
@@ -599,12 +612,12 @@ fn cancelling_operator_recovery_keeps_the_paused_command() {
             key(&mut app, Key::Escape);
             assert_eq!(app.next_action(), None);
             assert_eq!(
-                app.status.as_deref(),
+                app.ui.status.as_deref(),
                 Some("Recovery cancelled; turn remains paused")
             );
         }
-        assert!(app.passive && app.operator);
-        assert_eq!(app.composer.take(), "hold this");
+        assert!(app.session.passive && app.session.operator);
+        assert_eq!(app.ui.composer.take(), "hold this");
         assert_eq!(app.queued(), 0);
         // A prompt entered during the next recovery must wait for settlement,
         // not steer a shell command that cannot accept model input.
@@ -620,13 +633,13 @@ fn cancelling_operator_recovery_keeps_the_paused_command() {
 #[test]
 fn failed_resume_restores_steers_without_guessing_a_turn() {
     let mut app = TuiApp::new(80, 24);
-    app.passive = true;
+    app.session.passive = true;
     burst(&mut app, b"/recover\rqueued\rdraft");
     assert_eq!(app.next_action(), Some(Action::Resume));
     assert_eq!(app.next_action(), None);
     app.admission_failed();
-    assert!(!app.pending.starting());
-    assert_eq!(app.composer.text(), "queued\n\ndraft");
+    assert!(!app.session.pending.starting());
+    assert_eq!(app.ui.composer.text(), "queued\n\ndraft");
     assert_eq!(app.next_action(), None);
 }
 
@@ -644,11 +657,11 @@ fn local_slash_quit_does_not_submit() {
 #[test]
 fn local_slash_new_resets_draft_and_status() {
     let mut app = TuiApp::new(80, 24);
-    app.status = Some("previous".into());
-    app.composer.insert("/new");
+    app.ui.status = Some("previous".into());
+    app.ui.composer.insert("/new");
     key(&mut app, Key::Enter);
-    assert_eq!(app.composer.text(), "");
-    assert_eq!(app.status, None);
+    assert_eq!(app.ui.composer.text(), "");
+    assert_eq!(app.ui.status, None);
     assert_eq!(app.next_action(), Some(crate::Action::New));
 }
 
@@ -663,7 +676,7 @@ fn escape_in_history_restores_the_previous_mode_without_interrupting() {
         key(&mut app, Key::Escape);
         assert_eq!(app.mode(), mode);
         assert_eq!(app.next_action(), None);
-        assert_eq!(app.active, Some(TurnId(1)));
+        assert_eq!(app.session.active, Some(TurnId(1)));
         key(&mut app, Key::Escape);
         assert_eq!(app.next_action(), Some(crate::Action::Interrupt));
     }
@@ -676,15 +689,15 @@ fn ctrl_c_closes_history_without_touching_draft_or_turn() {
         if let Some(turn) = active {
             app.activate(turn);
         }
-        app.composer.insert("unsent draft");
+        app.ui.composer.insert("unsent draft");
         key(&mut app, Key::Left);
-        let caret = app.composer.caret();
+        let caret = app.ui.composer.caret();
         app.set_mode(crate::Mode::Viewer);
         key(&mut app, Key::Ctrl('c'));
         assert_eq!(app.mode(), crate::Mode::Inline);
-        assert_eq!(app.composer.text(), "unsent draft");
-        assert_eq!(app.composer.caret(), caret);
-        assert_eq!(app.active, active);
+        assert_eq!(app.ui.composer.text(), "unsent draft");
+        assert_eq!(app.ui.composer.caret(), caret);
+        assert_eq!(app.session.active, active);
         assert_eq!(app.next_action(), None);
     }
 }
@@ -719,12 +732,12 @@ fn sgr_mouse_wheel_scrolls_viewer() {
         for event in dec.feed(b"\x1b[<64;5;5M") {
             app.step(event, None).unwrap();
         }
-        assert!(app.viewport.anchor().is_some());
+        assert!(app.session.viewport.anchor().is_some());
         for event in dec.feed(b"\x1b[<65;5;5M") {
             app.step(event, None).unwrap();
         }
-        assert!(app.viewport.anchor().is_none());
-        assert!(app.composer.text().is_empty());
+        assert!(app.session.viewport.anchor().is_none());
+        assert!(app.ui.composer.text().is_empty());
     }
 }
 
@@ -752,7 +765,7 @@ async fn startup_identity_is_published_once_and_footer_shows_model_and_workspace
     .await
     .unwrap();
     let mut app = TuiApp::new(80, 24);
-    app.session = super::session::Snapshot::read(&session, &()).await.unwrap();
+    app.session.snapshot = super::session::Snapshot::read(&session, &()).await.unwrap();
     let now = std::time::Instant::now();
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(now, &mut out).unwrap();
@@ -796,18 +809,19 @@ fn slash_dispatch_stays_local_even_when_work_is_active() {
         if active {
             app.activate(TurnId(1));
         }
-        app.composer.insert("/foo stuff");
+        app.ui.composer.insert("/foo stuff");
         key(&mut app, Key::AltEnter);
         assert_eq!(
-            app.status.as_deref(),
+            app.ui.status.as_deref(),
             Some("Unknown command \"/foo\". Type /help for commands.")
         );
         assert!(app.next_action().is_none());
-        assert_eq!(app.composer.take(), "/foo stuff");
-        app.composer.insert("/help");
+        assert_eq!(app.ui.composer.take(), "/foo stuff");
+        app.ui.composer.insert("/help");
         key(&mut app, Key::Enter);
         assert!(
-            app.menu
+            app.session
+                .menu
                 .as_ref()
                 .unwrap()
                 .title()
@@ -815,8 +829,8 @@ fn slash_dispatch_stays_local_even_when_work_is_active() {
         );
         assert!(app.next_action().is_none());
         key(&mut app, Key::Escape);
-        assert_eq!(app.active.is_some(), active);
-        app.composer.insert("//literal");
+        assert_eq!(app.session.active.is_some(), active);
+        app.ui.composer.insert("//literal");
         key(&mut app, Key::Enter);
         if active {
             assert_eq!(app.next_action(), None);
@@ -826,7 +840,7 @@ fn slash_dispatch_stays_local_even_when_work_is_active() {
                 matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "/literal")
             );
         }
-        app.composer.insert("/quit");
+        app.ui.composer.insert("/quit");
         key(&mut app, Key::Enter);
         assert_eq!(app.next_action(), Some(Action::Exit));
     }
@@ -892,8 +906,10 @@ fn scrolled_output_tracks_its_occurrence_across_siblings_disclosure_and_commit()
     };
     live(&mut app, vec![tool(1)]);
     // Scroll from the last line to 'third', not to the clipped tail's start.
-    app.viewport.scroll_items(&[], app.live_rows.len(), 1, -1);
-    let anchored_row = |app: &TuiApp| match app.viewport.anchor() {
+    app.session
+        .viewport
+        .scroll_items(&[], app.session.live_rows.len(), 1, -1);
+    let anchored_row = |app: &TuiApp| match app.session.viewport.anchor() {
         Some(Anchor::LiveTail { row }) => row,
         other => panic!("expected live anchor, got {other:?}"),
     };
@@ -934,7 +950,7 @@ fn scrolled_output_tracks_its_occurrence_across_siblings_disclosure_and_commit()
     app.update_live(Paint::Immediate);
     app.set_mode(Mode::Fullscreen);
     assert!(
-        matches!(app.viewport.anchor(), Some(Anchor::Item { id, source, .. })
+        matches!(app.session.viewport.anchor(), Some(Anchor::Item { id, source, .. })
         if id.seq == Seq(1) && source == 1 + "first\nsecond\n".len())
     );
     let layout = app.dock_layout();
@@ -966,17 +982,17 @@ fn history_finds_a_clipped_running_tool_and_follows_when_it_finishes() {
     }
     key(&mut app, Key::Enter);
     assert!(matches!(
-        app.viewport.anchor(),
+        app.session.viewport.anchor(),
         Some(Anchor::LiveTail { .. })
     ));
     app.live(turn, Seq(0), LiveTail::default());
     app.update_live(Paint::Stream);
     app.update_search();
-    assert!(app.search.as_ref().unwrap().hit().is_none());
-    assert!(app.viewport.follow_tail());
+    assert!(app.session.search.as_ref().unwrap().hit().is_none());
+    assert!(app.session.viewport.follow_tail());
     app.live(turn, Seq(0), tail("streaming reply"));
     app.update_live(Paint::Stream);
-    assert!(app.viewport.follow_tail());
+    assert!(app.session.viewport.follow_tail());
 }
 
 #[test]
@@ -1065,7 +1081,7 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
         },
     );
     app.update_live(Paint::Stream);
-    assert_eq!(app.live_rows.slices()[1][0].text(), "Thinking…");
+    assert_eq!(app.session.live_rows.slices()[1][0].text(), "Thinking…");
     assert!(app.activity_row(80).unwrap().text().contains("Working"));
     let mut decoder = Decoder::default();
     for _ in 0..2 {
@@ -1073,18 +1089,21 @@ fn ctrl_t_reveals_and_hides_literally_rendered_reasoning() {
             app.step(event, None).unwrap();
         }
         app.update_live(Paint::Immediate);
-        if app.thinking {
-            let row = &app.live_rows.slices()[1][0];
+        if app.ui.thinking {
+            let row = &app.session.live_rows.slices()[1][0];
             assert_eq!(row.text(), "**thought**");
             assert_eq!(row.spans[0].style, THINK);
             assert!(app.dock_layout().live.len() >= 13);
             assert_eq!(
-                app.session.lines(80, 24, &app.usage, app.status_options, 0)[0].text(),
+                app.session
+                    .snapshot
+                    .lines(80, 24, &app.session.usage, app.ui.status_options, 0)[0]
+                    .text(),
                 ""
             );
         } else {
-            assert_eq!(app.live_rows.slices()[1][0].text(), "Thinking…");
+            assert_eq!(app.session.live_rows.slices()[1][0].text(), "Thinking…");
         }
     }
-    assert!(!app.thinking);
+    assert!(!app.ui.thinking);
 }

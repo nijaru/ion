@@ -221,6 +221,7 @@ pub(crate) struct LiveWindow {
     group: Vec<Row>,
     pub(super) held: Vec<(std::sync::Arc<Rows>, usize)>,
     pub(crate) hold: Option<usize>,
+    pub(crate) requests: Vec<super::artifact::Request>,
 }
 
 #[derive(Default)]
@@ -624,8 +625,7 @@ impl LiveRows {
         LiveWindow {
             height: cap.min(group.len() + self.len()),
             group,
-            hold: None,
-            held: Vec::new(),
+            ..LiveWindow::default()
         }
     }
 

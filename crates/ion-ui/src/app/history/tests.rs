@@ -45,7 +45,7 @@ fn command_picker_anchors_the_painted_result_without_replacing_the_draft() {
     keys(&mut app, b"my draft\x1be");
     keys(&mut app, b"earlier");
     keys(&mut app, b"\r");
-    let menu = app.menu.as_ref().unwrap();
+    let menu = app.session.menu.as_ref().unwrap();
     assert_eq!(menu.query, "earlier");
     assert!(
         menu.picker
@@ -60,15 +60,15 @@ fn command_picker_anchors_the_painted_result_without_replacing_the_draft() {
     )
     .unwrap();
     keys(&mut app, b"\r");
-    assert_eq!(app.mode, Mode::Viewer);
+    assert_eq!(app.ui.mode, Mode::Viewer);
     assert!(
-        matches!(app.viewport.anchor(), Some(crate::view::Anchor::Item { id, .. }) if id.seq == Seq(1))
+        matches!(app.session.viewport.anchor(), Some(crate::view::Anchor::Item { id, .. }) if id.seq == Seq(1))
     );
-    assert!(app.log.is_none());
+    assert!(app.session.log.is_none());
     keys(&mut app, b"\x1b");
     assert_eq!(app.mode(), Mode::Fullscreen);
-    assert!(app.viewport.follow_tail());
-    assert_eq!(app.composer.text(), "my draft");
+    assert!(app.session.viewport.follow_tail());
+    assert_eq!(app.ui.composer.text(), "my draft");
     assert_eq!(app.next_action(), None);
 }
 
@@ -106,10 +106,10 @@ fn transcript_drag_highlights_and_copies_whole_glyphs_on_release() {
                 .iter()
                 .all(|c| c.style.reverse)
         );
-        assert!(app.copy.is_none());
+        assert!(app.session.copy.is_none());
         pointer(&mut app, Up, x + 1, y);
-        assert_eq!(app.copy.as_deref(), Some("界e\u{301}"));
-        assert!(app.copy_notice.unwrap().contains("requested"));
+        assert_eq!(app.session.copy.as_deref(), Some("界e\u{301}"));
+        assert!(app.session.copy_notice.unwrap().contains("requested"));
         app.render(std::time::Instant::now(), &mut out).unwrap();
         assert!(String::from_utf8_lossy(&out.into_inner()).contains("\x1b]52;"));
     }
@@ -138,7 +138,7 @@ fn transcript_drag_across_one_wide_glyph_is_not_a_click() {
                 .all(|c| c.style.reverse)
         );
         pointer(&mut app, Up, b, y);
-        assert_eq!(app.copy.take().as_deref(), Some("界"));
+        assert_eq!(app.session.copy.take().as_deref(), Some("界"));
     }
 }
 
@@ -159,7 +159,7 @@ fn transcript_drag_rejoins_soft_wraps_but_keeps_hard_breaks() {
             let i = frame.cells().iter().position(|c| c.ch == ch).unwrap();
             pointer(&mut app, kind, (i % 24) as u16, (i / 24) as u16);
         }
-        assert_eq!(app.copy.as_deref(), Some(text));
+        assert_eq!(app.session.copy.as_deref(), Some(text));
     }
 }
 
@@ -169,21 +169,21 @@ fn transcript_drag_ignores_inline_header_clicks_and_resize() {
     let mut app = TuiApp::new(80, 12);
     tool(&mut app, 1, "read", "hello".into());
     pointer(&mut app, Down, 0, 1);
-    assert!(app.drag.is_none());
+    assert!(app.session.drag.is_none());
     app.set_mode(Mode::Viewer);
     pointer(&mut app, Down, 0, 1);
-    assert!(app.drag.is_none());
+    assert!(app.session.drag.is_none());
     let _out = present(&mut app);
     pointer(&mut app, Down, 0, 0);
-    assert!(app.drag.is_none());
+    assert!(app.session.drag.is_none());
     pointer(&mut app, Down, 0, 1);
     pointer(&mut app, Up, 0, 1);
-    assert!(app.copy.is_none());
+    assert!(app.session.copy.is_none());
     pointer(&mut app, Down, 0, 1);
-    assert!(app.drag.is_some());
+    assert!(app.session.drag.is_some());
     app.step(crate::TermEvent::Resize(60, 10), None).unwrap();
     pointer(&mut app, Up, 10, 2);
-    assert!(app.copy.is_none());
+    assert!(app.session.copy.is_none());
 }
 
 #[test]
@@ -198,8 +198,8 @@ fn transcript_drag_rejects_oversized_selections() {
     let _out = present(&mut app);
     pointer(&mut app, Down, 0, 1);
     pointer(&mut app, Up, 511, 255);
-    assert!(app.copy.is_none());
-    assert!(app.copy_notice.unwrap().contains("64 KiB"));
+    assert!(app.session.copy.is_none());
+    assert!(app.session.copy_notice.unwrap().contains("64 KiB"));
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn blocked_replacement_never_supplies_unseen_transcript_or_log_cells() {
             capture(&mut app, text.len() as u64);
             app.set_mode(Mode::Viewer);
             keys(&mut app, b"o");
-            let output = app.log.as_mut().unwrap();
+            let output = app.session.log.as_mut().unwrap();
             output.loaded(&output.request().unwrap().clone(), Ok(text.clone()));
         } else {
             for rec in &records {
@@ -256,9 +256,9 @@ fn blocked_replacement_never_supplies_unseen_transcript_or_log_cells() {
             pointer(&mut app, Drag, x + 3, y);
             pointer(&mut app, Up, x + 3, y);
             let copy = if log {
-                app.log.as_mut().unwrap().take_copy()
+                app.session.log.as_mut().unwrap().take_copy()
             } else {
-                app.copy.take()
+                app.session.copy.take()
             };
             assert_eq!(copy.as_deref(), expected);
             blocked.set(false);
@@ -277,9 +277,10 @@ fn history_copy_follows_visible_prompt_and_reply() {
     }
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"y");
-    assert_eq!(app.copy.take().as_deref(), Some("**prompt**"));
+    assert_eq!(app.session.copy.take().as_deref(), Some("**prompt**"));
     assert!(
-        app.search
+        app.session
+            .search
             .as_ref()
             .unwrap()
             .header(80)
@@ -287,9 +288,9 @@ fn history_copy_follows_visible_prompt_and_reply() {
     );
     app.resize(80, 2);
     keys(&mut app, b"y");
-    assert_eq!(app.copy.take().as_deref(), Some("ok"));
+    assert_eq!(app.session.copy.take().as_deref(), Some("ok"));
     keys(&mut app, b"\x1b");
-    assert_eq!(app.mode, Mode::Inline);
+    assert_eq!(app.ui.mode, Mode::Inline);
 }
 
 #[test]
@@ -297,31 +298,45 @@ fn history_copy_declines_empty_and_oversized_items() {
     let mut app = TuiApp::new(80, 6);
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"y");
-    assert!(app.copy.is_none());
-    assert!(app.search.as_ref().unwrap().header(80).contains("No text"));
+    assert!(app.session.copy.is_none());
+    assert!(
+        app.session
+            .search
+            .as_ref()
+            .unwrap()
+            .header(80)
+            .contains("No text")
+    );
     let (_dir, _, records) = text_session(&["x".repeat(crate::screen::CLIPBOARD_LIMIT + 1)]);
     for rec in records {
         app.notice(Notice::Committed(rec)).unwrap();
     }
     keys(&mut app, b"\x1b[1;5Hy");
-    assert!(app.copy.is_none());
-    assert!(app.search.as_ref().unwrap().header(80).contains("64 KiB"));
+    assert!(app.session.copy.is_none());
+    assert!(
+        app.session
+            .search
+            .as_ref()
+            .unwrap()
+            .header(80)
+            .contains("64 KiB")
+    );
 }
 
 #[test]
 fn history_copy_uses_tool_preview_and_y_still_types_in_find() {
     let mut app = TuiApp::new(80, 6);
     tool(&mut app, 1, "bash", "one\ntwo".into());
-    app.replay_through = Seq(2);
+    app.session.replay_through = Seq(2);
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"y");
-    assert!(app.copy.is_none());
-    app.replay_through = Seq(1);
+    assert!(app.session.copy.is_none());
+    app.session.replay_through = Seq(1);
     keys(&mut app, b"y");
-    assert_eq!(app.copy.take().as_deref(), Some("one\ntwo"));
+    assert_eq!(app.session.copy.take().as_deref(), Some("one\ntwo"));
     keys(&mut app, b"\x1b[102;6uy");
-    assert_eq!(app.search.as_ref().unwrap().query, "y");
-    assert!(app.copy.is_none());
+    assert_eq!(app.session.search.as_ref().unwrap().query, "y");
+    assert!(app.session.copy.is_none());
 }
 
 fn highlighted(app: &mut TuiApp) -> String {
@@ -353,12 +368,12 @@ fn history_search_jumps_between_expanded_diff_and_tool_rows() {
         "bash",
         "NEEDLE in output\na\nb\nc\nd\ne\nf\ng\n".into(),
     );
-    assert_eq!(app.active, Some(TurnId(1)));
+    assert_eq!(app.session.active, Some(TurnId(1)));
 
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6uneedle\x14");
-    assert!(!app.thinking);
-    assert!(app.actions.is_empty());
+    assert!(!app.ui.thinking);
+    assert!(app.session.actions.is_empty());
     assert_eq!(app.mode(), Mode::Viewer);
     finish_previews(&mut app);
     let layout = app.dock_layout();
@@ -380,12 +395,12 @@ fn history_search_jumps_between_expanded_diff_and_tool_rows() {
     assert!(highlighted(&mut app).is_empty());
 
     keys(&mut app, b"\x1b[102;6ucancel\x1b");
-    assert!(app.search.is_none());
+    assert!(app.session.search.is_none());
     assert_eq!(app.mode(), Mode::Viewer);
     keys(&mut app, b"\x1b");
     assert_eq!(app.mode(), Mode::Inline);
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.active, Some(TurnId(1)));
+    assert_eq!(app.session.active, Some(TurnId(1)));
 }
 
 #[test]
@@ -433,15 +448,15 @@ fn inspecting_a_diff_does_not_move_the_fullscreen_transcript() {
     keys(&mut app, b"\x1b");
     assert_eq!(app.mode(), Mode::Viewer);
     keys(&mut app, b"\x1b");
-    assert!(app.viewport.follow_tail());
+    assert!(app.session.viewport.follow_tail());
     keys(&mut app, b"\x1b[5~");
-    let parked = app.viewport.anchor().unwrap();
+    let parked = app.session.viewport.anchor().unwrap();
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[1;5F");
-    assert!(app.viewport.follow_tail());
+    assert!(app.session.viewport.follow_tail());
     keys(&mut app, b"\x1b");
-    assert_eq!(app.viewport.anchor(), Some(parked));
-    assert_eq!(app.composer.text(), "keep this draft");
+    assert_eq!(app.session.viewport.anchor(), Some(parked));
+    assert_eq!(app.ui.composer.text(), "keep this draft");
 }
 
 #[test]
@@ -457,7 +472,7 @@ fn expansion_keeps_the_composer_and_live_preferences_in_both_layouts() {
         );
         keys(&mut app, b"draft\x0f [ok] yro");
         assert_eq!(app.mode(), mode);
-        assert_eq!(app.composer.text(), "draft [ok] yro");
+        assert_eq!(app.ui.composer.text(), "draft [ok] yro");
         assert!(app.expanded());
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
@@ -475,7 +490,7 @@ fn expansion_keeps_the_composer_and_live_preferences_in_both_layouts() {
         }
         assert!(!text.contains("History ·"));
         keys(&mut app, b"\x14");
-        assert!(app.thinking && app.expanded());
+        assert!(app.ui.thinking && app.expanded());
         assert!(matches!(
             app.next_action(),
             Some(crate::Action::SaveUiPrefs(_))
@@ -483,8 +498,8 @@ fn expansion_keeps_the_composer_and_live_preferences_in_both_layouts() {
         keys(&mut app, b"\x0f!");
         assert!(!app.expanded());
         assert_eq!(app.mode(), mode);
-        assert_eq!(app.composer.text(), "draft [ok] yro!");
-        assert!(app.thinking);
+        assert_eq!(app.ui.composer.text(), "draft [ok] yro!");
+        assert!(app.ui.thinking);
     }
 }
 
@@ -523,7 +538,7 @@ fn expanding_and_switching_layouts_keep_web_content_in_history() {
     keys(&mut app, b"\x1b");
     assert!(app.expanded());
     assert!(!screen(&mut app).contains("foreword"));
-    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(app.ui.composer.text(), "draft");
 }
 
 #[test]
@@ -531,9 +546,9 @@ fn fullscreen_find_uses_the_pi_chord_and_returns_to_the_draft() {
     let mut app = TuiApp::new(80, 24);
     app.set_mode(Mode::Fullscreen);
     keys(&mut app, b"/draft");
-    assert!(app.search.is_none());
+    assert!(app.session.search.is_none());
     keys(&mut app, b"\x1b[102;6u/ny");
-    assert_eq!(app.search.as_ref().unwrap().query, "/ny");
+    assert_eq!(app.session.search.as_ref().unwrap().query, "/ny");
     keys(&mut app, b"\x1b");
     assert_eq!(app.mode(), Mode::Fullscreen);
     assert_eq!(app.composer().text(), "/draft");
@@ -552,7 +567,7 @@ fn wrapped_phrase_jumps_to_its_starting_row() {
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6ualpha beta");
     app.update_search();
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert_eq!(search.len(), 1);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
@@ -629,7 +644,7 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6uneedle\r");
     finish_previews(&mut app);
-    assert_eq!(app.search.as_ref().unwrap().len(), 1);
+    assert_eq!(app.session.search.as_ref().unwrap().len(), 1);
     for (text, n) in [("partial nee", 0), ("partial needle", 1), ("replaced", 0)] {
         app.notice(Notice::Live {
             rev: Seq(520),
@@ -643,7 +658,7 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
         .unwrap();
         app.update_live(crate::Paint::Stream);
         let _ = highlighted(&mut app);
-        assert_eq!(app.search.as_ref().unwrap().len(), 1 + n);
+        assert_eq!(app.session.search.as_ref().unwrap().len(), 1 + n);
         if n != 0 {
             keys(&mut app, b"\r");
             assert_eq!(highlighted(&mut app), "partial needle");
@@ -653,7 +668,7 @@ fn live_search_deltas_keep_committed_matches_and_update_live_highlights() {
     }
     tool(&mut app, 521, "bash", "another needle".into());
     app.update_search();
-    assert_eq!(app.search.as_ref().unwrap().len(), 2);
+    assert_eq!(app.session.search.as_ref().unwrap().len(), 2);
     keys(&mut app, b"\r");
     assert!(highlighted(&mut app).contains("another needle"));
 }
@@ -687,7 +702,7 @@ fn a_committed_result_releases_a_vanished_tool_search_anchor() {
 
     tool(&mut app, 1, "bash", "done".into());
     app.render(now, &mut out).unwrap();
-    assert!(app.search.as_ref().unwrap().hit().is_none());
+    assert!(app.session.search.as_ref().unwrap().hit().is_none());
 
     app.live(
         turn,
@@ -701,7 +716,7 @@ fn a_committed_result_releases_a_vanished_tool_search_anchor() {
         .unwrap();
     let screen: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
     assert!(screen.contains("final answer"), "{screen}");
-    assert!(app.viewport.follow_tail());
+    assert!(app.session.viewport.follow_tail());
 }
 
 #[test]
@@ -735,7 +750,7 @@ fn stopping_a_stream_keeps_the_remaining_search_hit_in_view() {
     }))
     .unwrap();
     assert!(highlighted(&mut app).contains("needle in history"));
-    assert_eq!(app.search.as_ref().unwrap().len(), 1);
+    assert_eq!(app.session.search.as_ref().unwrap().len(), 1);
 }
 
 fn capture(app: &mut TuiApp, bytes: u64) -> ion_session::ArtifactId {
@@ -788,7 +803,7 @@ fn history_and_output_keep_focus_over_a_busy_draft() {
     keys(&mut app, b"r");
     assert!(screen(&mut app).contains("Scroll to an edit or write"));
     keys(&mut app, b"y");
-    assert_eq!(app.copy.take().as_deref(), Some("ordinary output"));
+    assert_eq!(app.session.copy.take().as_deref(), Some("ordinary output"));
     keys(&mut app, b"o");
     let output = screen(&mut app);
     assert!(output.contains("Output 1/3"));
@@ -811,12 +826,12 @@ fn history_and_output_keep_focus_over_a_busy_draft() {
     keys(&mut app, b"\x1b[102;6uyor");
     assert!(screen(&mut app).contains("yor"));
     keys(&mut app, b"\x1b");
-    assert_eq!(app.mode, Mode::Viewer);
+    assert_eq!(app.ui.mode, Mode::Viewer);
     keys(&mut app, b"\x0f");
-    assert_eq!(app.mode, Mode::Inline);
-    assert_eq!(app.composer.text(), "parked");
-    assert!(app.copy.is_none());
-    assert!(app.actions.is_empty());
+    assert_eq!(app.ui.mode, Mode::Inline);
+    assert_eq!(app.ui.composer.text(), "parked");
+    assert!(app.session.copy.is_none());
+    assert!(app.session.actions.is_empty());
     assert!(app.busy());
 }
 
@@ -827,7 +842,7 @@ async fn output_find_moves_only_the_selected_span_on_one_line() {
     capture(&mut app, text.len() as u64);
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"o\x1b[102;6unow");
-    let log = app.log.as_mut().unwrap();
+    let log = app.session.log.as_mut().unwrap();
     log.loaded(&log.request().unwrap().clone(), Ok(text.into()));
     tokio::time::sleep(std::time::Duration::from_millis(81)).await;
     let req = log.find_request().unwrap();
@@ -852,7 +867,7 @@ fn output_end_tracks_reflow_until_manual_scroll() {
     capture(&mut app, text.len() as u64);
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"o");
-    let log = app.log.as_mut().unwrap();
+    let log = app.session.log.as_mut().unwrap();
     log.loaded(&log.request().unwrap().clone(), Ok(text));
     keys(&mut app, b"\x1b[1;5F");
     assert!(screen(&mut app).contains("final verdict"));
@@ -879,10 +894,10 @@ fn output_and_history_return_one_view_at_a_time() {
         assert!(screen(&mut app).starts_with("History ·"));
         keys(&mut app, b"\x1b[102;6uquery");
         keys(&mut app, back);
-        assert_eq!(app.mode, Mode::Fullscreen);
-        assert_eq!(app.composer.text(), "draft");
-        assert!(!app.expanded);
-        assert!(app.actions.is_empty());
+        assert_eq!(app.ui.mode, Mode::Fullscreen);
+        assert_eq!(app.ui.composer.text(), "draft");
+        assert!(!app.session.expanded);
+        assert!(app.session.actions.is_empty());
     }
 }
 
@@ -911,10 +926,10 @@ fn history_search_refreshes_when_an_artifact_arrives() {
     let id = capture(&mut app, 16);
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6uneedle\r");
-    assert_eq!(app.search.as_ref().unwrap().len(), 0);
+    assert_eq!(app.session.search.as_ref().unwrap().len(), 0);
 
-    app.viewport.artifact_loaded(
-        app.transcript.items()[0].id,
+    app.session.viewport.artifact_loaded(
+        app.session.transcript.items()[0].id,
         id,
         Some(crate::view::artifact::Preview {
             text: "needle in capture".into(),
@@ -923,7 +938,7 @@ fn history_search_refreshes_when_an_artifact_arrives() {
         }),
     );
     app.update_search();
-    assert_eq!(app.search.as_ref().unwrap().len(), 1);
+    assert_eq!(app.session.search.as_ref().unwrap().len(), 1);
     keys(&mut app, b"\r");
     assert!(highlighted(&mut app).contains("needle in capture"));
 }
@@ -935,7 +950,7 @@ fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
 
     let mut app = TuiApp::new(24, 9);
     let turn = TurnId(1);
-    app.thinking = true;
+    app.ui.thinking = true;
     app.notice(Notice::Committed(Record {
         seq: Seq(1),
         entry: Entry::AssistantCommitted {
@@ -976,7 +991,7 @@ fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
         keys(&mut app, keys_with_query);
         app.update_search();
         assert_eq!(
-            app.search.as_ref().unwrap().len(),
+            app.session.search.as_ref().unwrap().len(),
             hits,
             "{keys_with_query:?}"
         );
@@ -1025,11 +1040,11 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6uneedle\r");
     app.update_search();
-    assert_eq!(app.search.as_ref().unwrap().len(), 0);
+    assert_eq!(app.session.search.as_ref().unwrap().len(), 0);
 
     // With the snapshot, a match already found in previewed rows counts once.
     let mut app = TuiApp::new(80, 8);
-    app.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    app.session.history = Reader::start(SqliteHistory::open(&path).unwrap());
     for rec in &records {
         app.notice(Notice::Committed(rec.clone())).unwrap();
     }
@@ -1038,7 +1053,7 @@ fn full_content_search_needs_a_snapshot_and_dedupes_preview_hits() {
     finish_previews(&mut app);
     wait_page(&mut app);
     app.update_search();
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert_eq!(search.len(), 1);
     assert!(search.hit().is_some());
     assert!(search.full.as_ref().unwrap().finished());
@@ -1116,9 +1131,9 @@ fn append(db: &mut ion_session::SqliteJournal, first: u64, texts: &[String]) {
 }
 
 fn finish_previews(app: &mut TuiApp) {
-    for _ in 0..=app.transcript.items().len() {
+    for _ in 0..=app.session.transcript.items().len() {
         app.update_search();
-        if !app.search.as_ref().unwrap().preview_pending {
+        if !app.session.search.as_ref().unwrap().preview_pending {
             return;
         }
     }
@@ -1126,7 +1141,8 @@ fn finish_previews(app: &mut TuiApp) {
 }
 
 fn wait_page(app: &mut TuiApp) {
-    app.search
+    app.session
+        .search
         .as_mut()
         .unwrap()
         .full
@@ -1142,7 +1158,7 @@ fn failed_history_page_keeps_preview_hits_and_retries_on_query_edit() {
     use ion_session::SqliteHistory;
     let (_temp, path, records) = text_session(&["needle".into()]);
     let mut app = TuiApp::new(80, 8);
-    app.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    app.session.history = Reader::start(SqliteHistory::open(&path).unwrap());
     for rec in records {
         app.notice(Notice::Committed(rec)).unwrap();
     }
@@ -1155,7 +1171,7 @@ fn failed_history_page_keeps_preview_hits_and_retries_on_query_edit() {
     finish_previews(&mut app);
     wait_page(&mut app);
     app.update_search();
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert!(search.hit().is_some());
     assert!(
         search.header(80).contains("incomplete"),
@@ -1169,7 +1185,7 @@ fn failed_history_page_keeps_preview_hits_and_retries_on_query_edit() {
     finish_previews(&mut app);
     wait_page(&mut app);
     app.update_search();
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert!(!search.header(80).contains("incomplete"));
     assert!(search.hit().is_some());
 }
@@ -1184,7 +1200,7 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
     let (_temp, path, records) = text_session(&texts);
     let history = SqliteHistory::open(&path).unwrap();
     let mut app = TuiApp::new(80, 8);
-    app.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    app.session.history = Reader::start(SqliteHistory::open(&path).unwrap());
     let mut out = ShadowDiff::new(Vec::new());
     let now = Instant::now();
     // Model a clipped preview at each journal position so only the
@@ -1195,7 +1211,7 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6uneedle");
     for expected in 1..=2 {
-        let before = app.transcript.rev();
+        let before = app.session.transcript.rev();
         if expected == 2 {
             let mut db = SqliteJournal::open_existing(&path).unwrap();
             append(&mut db, 7, &["another needle".into()]);
@@ -1204,7 +1220,7 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
             }
         }
         assert!(app.render(now, &mut out).unwrap().is_some());
-        let search = app.search.as_ref().unwrap();
+        let search = app.session.search.as_ref().unwrap();
         if expected == 1 {
             assert!(search.preview_pending);
             assert!(search.next <= 16);
@@ -1213,7 +1229,7 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
         }
         let mut pages = 0;
         for _ in 0..64 {
-            let search = app.search.as_ref().unwrap();
+            let search = app.session.search.as_ref().unwrap();
             // An append can take multiple preview frames. Until they finish,
             // the full scan's done flag still refers to the previous revision.
             if !search.preview_pending
@@ -1227,11 +1243,11 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
             }
             assert!(app.render(now, &mut out).unwrap().is_some());
         }
-        let search = app.search.as_ref().unwrap();
+        let search = app.session.search.as_ref().unwrap();
         assert_eq!(pages, if expected == 1 { 2 } else { 1 });
         assert_eq!(search.full_hits().len(), expected);
         assert!(search.full.as_ref().unwrap().finished());
-        assert!(app.viewport.is_at_hit());
+        assert!(app.session.viewport.is_at_hit());
         assert!(app.render(now, &mut out).unwrap().is_none());
     }
 }
@@ -1255,7 +1271,7 @@ fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6uneedle");
     app.update_search();
-    assert_eq!(app.search.as_ref().unwrap().len(), 1);
+    assert_eq!(app.session.search.as_ref().unwrap().len(), 1);
 
     // The streaming tail holds the only other match; select it.
     app.notice(Notice::Live {
@@ -1271,7 +1287,7 @@ fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
     app.update_live(crate::Paint::Stream);
     app.update_search();
     keys(&mut app, b"\r");
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert_eq!(search.len(), 2);
     assert_eq!(search.selected, 1);
     assert!(search.hit().is_some_and(|hit| hit.item().is_none()));
@@ -1294,7 +1310,7 @@ fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
     }))
     .unwrap();
     app.update_search();
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert_eq!(search.committed.len(), 2);
     assert!(search.live.is_empty());
     assert_eq!(
@@ -1305,7 +1321,7 @@ fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
     assert_eq!(search.selected, 1);
     assert_eq!(
         search.hit().and_then(Hit::item),
-        Some(app.transcript.items()[1].id)
+        Some(app.session.transcript.items()[1].id)
     );
     assert!(search.header(80).contains("2/2"));
 }
@@ -1375,7 +1391,7 @@ fn navigation_during_resize_uses_the_selected_source_not_the_partial_scan() {
     ] {
         app.resize(width, 8);
         app.update_search();
-        assert!(app.search.as_ref().unwrap().preview_pending);
+        assert!(app.session.search.as_ref().unwrap().preview_pending);
         keys(&mut app, input);
         finish_previews(&mut app);
         let line = highlighted(&mut app);
@@ -1396,7 +1412,7 @@ fn query_edit_mid_scan_reflects_only_the_new_query() {
         filler(""),
     ]);
     let mut app = TuiApp::new(80, 8);
-    app.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    app.session.history = Reader::start(SqliteHistory::open(&path).unwrap());
     // Only turn one is applied; the snapshot runs ahead, as when streaming.
     for rec in &records[..3] {
         app.notice(Notice::Committed(rec.clone())).unwrap();
@@ -1406,7 +1422,7 @@ fn query_edit_mid_scan_reflects_only_the_new_query() {
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6ualpha marker");
     finish_previews(&mut app);
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert!(
         search.full.as_ref().is_some_and(|full| !full.finished()),
         "scan in flight"
@@ -1416,11 +1432,11 @@ fn query_edit_mid_scan_reflects_only_the_new_query() {
     // Editing the query restarts the scan; only the new query's hits remain.
     keys(&mut app, b"\x15beta marker");
     finish_previews(&mut app);
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert_eq!(search.len(), 1);
     assert_eq!(
         search.hit().and_then(Hit::item),
-        Some(app.transcript.items()[0].id)
+        Some(app.session.transcript.items()[0].id)
     );
     assert!(
         search.full_hits().is_empty(),
@@ -1437,12 +1453,12 @@ fn streaming_matches_append_without_moving_the_selection() {
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6uneedle\r");
     app.update_search();
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert_eq!(search.len(), 2);
     let selected = search.hit();
     assert_eq!(
         selected.and_then(Hit::item),
-        Some(app.transcript.items()[1].id)
+        Some(app.session.transcript.items()[1].id)
     );
 
     for (text, n) in [
@@ -1461,7 +1477,7 @@ fn streaming_matches_append_without_moving_the_selection() {
         .unwrap();
         app.update_live(crate::Paint::Stream);
         app.update_search();
-        let search = app.search.as_ref().unwrap();
+        let search = app.session.search.as_ref().unwrap();
         assert_eq!(search.live.len(), n);
         assert_eq!(search.len(), 2 + n);
         assert_eq!(search.selected, 1);
@@ -1484,7 +1500,7 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
         filler(""),
     ]);
     let mut app = TuiApp::new(80, 8);
-    app.history = Reader::start(SqliteHistory::open(&path).unwrap());
+    app.session.history = Reader::start(SqliteHistory::open(&path).unwrap());
     // Turn one is applied; the needle turn sits in the snapshot, unapplied.
     // Locate it by entry rather than guessing record indices: each turn
     // commits several records (started, admitted, answered, settled).
@@ -1501,7 +1517,7 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6uneedle");
     finish_previews(&mut app);
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert!(
         search.full.as_ref().is_some_and(|full| !full.finished()),
         "scan in flight"
@@ -1514,6 +1530,7 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
     }
     finish_previews(&mut app);
     while !app
+        .session
         .search
         .as_ref()
         .unwrap()
@@ -1525,7 +1542,7 @@ fn full_scan_dedupes_a_preview_hit_whose_item_commits_mid_scan() {
         wait_page(&mut app);
         app.update_search();
     }
-    let search = app.search.as_ref().unwrap();
+    let search = app.session.search.as_ref().unwrap();
     assert_eq!(search.committed.len(), 1);
     assert!(
         search.full_hits().is_empty(),

@@ -96,16 +96,18 @@ impl Drag {
 impl TuiApp {
     pub(in crate::app) fn stage_pointer(&mut self, live: Range<u16>) {
         let surface = self.surface();
-        self.pointer_frame = (!self.inline() && surface != Surface::Picker).then(|| PointerFrame {
-            frame: Weak::new(),
-            surface,
-            live,
-            log: self
-                .log
-                .as_ref()
-                .and_then(super::log::Log::source)
-                .map(|(req, top)| (req.clone(), top)),
-        });
+        self.session.pointer_frame =
+            (!self.inline() && surface != Surface::Picker).then(|| PointerFrame {
+                frame: Weak::new(),
+                surface,
+                live,
+                log: self
+                    .session
+                    .log
+                    .as_ref()
+                    .and_then(super::log::Log::source)
+                    .map(|(req, top)| (req.clone(), top)),
+            });
     }
 
     pub(in crate::app) fn acknowledge_pointer<W: std::io::Write>(
@@ -114,26 +116,27 @@ impl TuiApp {
     ) {
         // Until the submitted paint drains, shadow() can still be the previous
         // frame. Never pair those cells with the new frame's row mapping.
-        if let Some(source) = &mut self.pointer_frame {
+        if let Some(source) = &mut self.session.pointer_frame {
             source.frame = out.snapshot().unwrap_or_default();
         }
     }
 
     pub(in crate::app) fn pointer(&mut self, kind: Pointer, x: u16, y: u16) -> bool {
         let Some((source, frame)) = self
+            .session
             .pointer_frame
             .as_ref()
             .filter(|source| source.surface == self.surface() && !self.inline())
             .and_then(|source| Some((source, source.frame.upgrade()?)))
-            .filter(|(_, frame)| frame.size() == self.size)
+            .filter(|(_, frame)| frame.size() == self.ui.size)
         else {
-            self.drag = None;
-            if let Some(log) = &mut self.log {
+            self.session.drag = None;
+            if let Some(log) = &mut self.session.log {
                 log.cancel_drag();
             }
             return false;
         };
-        if let Some(log) = &mut self.log {
+        if let Some(log) = &mut self.session.log {
             if source.log.as_ref().map(|(req, top)| (req, *top)) != log.source() {
                 log.cancel_drag();
                 return false;
@@ -141,8 +144,8 @@ impl TuiApp {
             return log.pointer(kind, x, y, frame.size());
         }
         if kind == Pointer::Down {
-            self.drag = None;
-            if !source.live.contains(&y) || x >= self.size.0 {
+            self.session.drag = None;
+            if !source.live.contains(&y) || x >= self.ui.size.0 {
                 return false;
             }
             let mut drag = Drag {
@@ -153,23 +156,23 @@ impl TuiApp {
             };
             drag.anchor = drag.cell(x, y);
             drag.focus = drag.anchor;
-            self.drag = Some(drag);
+            self.session.drag = Some(drag);
             return true;
         }
-        let Some(drag) = &mut self.drag else {
+        let Some(drag) = &mut self.session.drag else {
             return false;
         };
         drag.focus = drag.cell(x, y);
         if kind == Pointer::Up {
-            self.copy_notice = match drag.text() {
+            self.session.copy_notice = match drag.text() {
                 Ok(text) if text.is_empty() => None,
                 Ok(text) => {
-                    self.copy = Some(text);
+                    self.session.copy = Some(text);
                     Some("Clipboard copy requested · Selection")
                 }
                 Err(()) => Some("Selection exceeds 64 KiB clipboard limit"),
             };
-            self.drag = None;
+            self.session.drag = None;
         }
         true
     }

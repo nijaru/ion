@@ -26,7 +26,7 @@ impl<'a> Jobs<'a> {
             // Cached rows can satisfy a restore or close the menu on error.
             app.load_models(id, host, None);
             app.models_request()?;
-            let provider = app.menu.as_ref().and_then(|m| {
+            let provider = app.session.menu.as_ref().and_then(|m| {
                 crate::app::commands::models::resolve(&m.all_rows, &m.query)
                     .provider
                     .map(str::to_owned)
@@ -53,6 +53,7 @@ impl<'a> Jobs<'a> {
         self.sessions.sync_with(app.sessions_request(), |all| {
             let cwd = app
                 .session
+                .snapshot
                 .settings
                 .as_ref()
                 .filter(|_| !all)
@@ -90,7 +91,7 @@ impl<'a> Jobs<'a> {
                 if app.sessions_scope() == Some(id)
                     && let Ok(rows) = &page
                     && let Some(current) = rows.iter().find(|row| row.id.is_current(session))
-                    && let Some(menu) = &mut app.menu
+                    && let Some(menu) = &mut app.session.menu
                 {
                     menu.active = Some(crate::app::commands::Choice::Session(current.id.clone()));
                 }

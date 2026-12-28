@@ -32,8 +32,9 @@ pub(super) enum ManualCompact {
     Cancelling,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Stop {
+    #[default]
     Idle,
     Observed,
     Requested,
@@ -191,27 +192,31 @@ impl Pending {
 impl TuiApp {
     pub(super) fn holds_draft(&self) -> bool {
         matches!(
-            self.pending.start,
+            self.session.pending.start,
             Admission::InFlight { holds_draft: true }
-        ) || self.actions.front().is_some_and(Action::holds_draft)
+        ) || self
+            .session
+            .actions
+            .front()
+            .is_some_and(Action::holds_draft)
     }
 
     /// Offer drafts only after the target turn is known. Poll receipts
     /// independently of observer lag and of the next start/stop command.
     pub fn sync_steering(&mut self, session: &SessionClient) -> Result<(), RuntimeError> {
-        while let Some((ticket, _)) = self.pending.offered.front_mut()
+        while let Some((ticket, _)) = self.session.pending.offered.front_mut()
             && let Some(result) = ticket.try_result()
-            && let Some((_, prompt)) = self.pending.offered.pop_front()
+            && let Some((_, prompt)) = self.session.pending.offered.pop_front()
         {
             self.steering_result(prompt, result)?;
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
         }
-        if let Some(turn) = self.active
-            && !self.pending.starting()
+        if let Some(turn) = self.session.active
+            && !self.session.pending.starting()
             && !self.stopping()
-            && !self.passive
+            && !self.session.passive
         {
-            for prompt in self.pending.steers.drain(..) {
+            for prompt in self.session.pending.steers.drain(..) {
                 let ticket = session.queue_steer(
                     turn,
                     ion_ai::Message {
@@ -219,7 +224,7 @@ impl TuiApp {
                         parts: vec![ion_ai::ContentPart::Text(prompt.text.clone())],
                     },
                 );
-                self.pending.offered.push_back((ticket, prompt));
+                self.session.pending.offered.push_back((ticket, prompt));
             }
         }
         Ok(())
@@ -254,31 +259,38 @@ impl TuiApp {
     /// Poll commands and new turns. Only a new admission must wait for the
     /// task join. Offer running-turn drafts separately via [`Self::sync_steering`].
     pub fn next_action(&mut self) -> Option<Action> {
-        if matches!(self.actions.front(), Some(Action::Interrupt | Action::Exit)) {
-            return self.actions.pop_front();
+        if matches!(
+            self.session.actions.front(),
+            Some(Action::Interrupt | Action::Exit)
+        ) {
+            return self.session.actions.pop_front();
         }
-        if self.task_pending && self.pending.starting() {
+        if self.session.task_pending && self.session.pending.starting() {
             return None;
         }
-        let action = if let Some(start) = self.pending.take_start() {
+        let action = if let Some(start) = self.session.pending.take_start() {
             match start {
-                Start::Prompt(prompt) => prompt.submit(Intent::Start, &mut self.pending),
+                Start::Prompt(prompt) => prompt.submit(Intent::Start, &mut self.session.pending),
                 Start::Shell(text) => Action::Shell(text),
                 Start::Resume => Action::Resume,
             }
-        } else if let ManualCompact::Queued(instructions) = &mut self.manual_compact {
+        } else if let ManualCompact::Queued(instructions) = &mut self.session.manual_compact {
             let action = Action::Compact(instructions.take());
-            self.manual_compact = ManualCompact::InFlight;
+            self.session.manual_compact = ManualCompact::InFlight;
             action
-        } else if let Some(action) = self.actions.pop_front() {
+        } else if let Some(action) = self.session.actions.pop_front() {
             action
-        } else if !self.task_pending && self.ready_follow_up() && self.sessions_scope().is_none() {
+        } else if !self.session.task_pending
+            && self.ready_follow_up()
+            && self.sessions_scope().is_none()
+        {
             // Settlement can race session discovery or selection. Let the
             // switch save unsent input as a draft, or resume it if the picker is dismissed.
-            self.pending
+            self.session
+                .pending
                 .follow_ups
                 .pop_front()?
-                .submit(Intent::FollowUp, &mut self.pending)
+                .submit(Intent::FollowUp, &mut self.session.pending)
         } else {
             return None;
         };
@@ -286,20 +298,21 @@ impl TuiApp {
         // The reviewed pair must not replace an earlier task's join or wait
         // in the queue while the user can still edit it.
         if action == Action::SendImage && self.busy() {
-            self.status = Some("Task still settling · retry Alt+S when idle".into());
-            self.scheduler.immediate();
+            self.ui.status = Some("Task still settling · retry Alt+S when idle".into());
+            self.session.scheduler.immediate();
             return None;
         }
         if action.admits() {
             if matches!(action, Action::Interact { .. }) {
                 if self.busy() {
-                    self.status = Some("Wait for idle before collecting or sending input".into());
-                    self.scheduler.immediate();
+                    self.ui.status =
+                        Some("Wait for idle before collecting or sending input".into());
+                    self.session.scheduler.immediate();
                     return None;
                 }
-                self.operator = true;
+                self.session.operator = true;
             }
-            self.pending.start = Admission::InFlight {
+            self.session.pending.start = Admission::InFlight {
                 holds_draft: action.holds_draft(),
             };
         }
@@ -307,17 +320,19 @@ impl TuiApp {
     }
 
     pub(super) fn phase(&self) -> Phase {
-        if self.stopping() || self.manual_compact == ManualCompact::Cancelling {
+        if self.stopping() || self.session.manual_compact == ManualCompact::Cancelling {
             Phase::Stopping
-        } else if self.compacting || self.manual_compact != ManualCompact::Idle {
+        } else if self.session.compacting || self.session.manual_compact != ManualCompact::Idle {
             Phase::Compacting
-        } else if self.pending.in_flight() || (self.active.is_some() && !self.passive) {
+        } else if self.session.pending.in_flight()
+            || (self.session.active.is_some() && !self.session.passive)
+        {
             Phase::Running
-        } else if self.task_pending {
+        } else if self.session.task_pending {
             Phase::Settling
-        } else if self.passive && !self.pending.starting() {
+        } else if self.session.passive && !self.session.pending.starting() {
             Phase::Paused
-        } else if self.pending.starting() || !self.pending.follow_ups.is_empty() {
+        } else if self.session.pending.starting() || !self.session.pending.follow_ups.is_empty() {
             Phase::Queued
         } else {
             Phase::Idle
@@ -332,39 +347,39 @@ impl TuiApp {
     // the old task's dependent queue. Dispatch still waits for its join.
     fn can_queue_start(&self) -> bool {
         matches!(self.phase(), Phase::Idle | Phase::Settling)
-            && !self.pending.starting()
-            && self.pending.follow_ups.is_empty()
+            && !self.session.pending.starting()
+            && self.session.pending.follow_ups.is_empty()
     }
 
     fn ready_follow_up(&self) -> bool {
         matches!(self.phase(), Phase::Queued | Phase::Settling)
-            && !self.pending.starting()
-            && !self.pending.follow_ups.is_empty()
+            && !self.session.pending.starting()
+            && !self.session.pending.follow_ups.is_empty()
     }
 
     pub fn admitted(&mut self, turn: TurnId) {
         self.activate(turn);
-        if self.pending.in_flight() {
-            self.pending.start = Admission::Idle;
-            if self.active != Some(turn) || self.stopping() {
-                self.pending.defer_steers();
+        if self.session.pending.in_flight() {
+            self.session.pending.start = Admission::Idle;
+            if self.session.active != Some(turn) || self.stopping() {
+                self.session.pending.defer_steers();
             }
         }
     }
 
     pub(super) fn stopping(&self) -> bool {
-        self.stop != Stop::Idle
+        self.session.stop != Stop::Idle
     }
 
     pub(super) fn queue_recovery(&mut self) {
-        if !self.pending.starting() && !self.stopping() {
-            self.pending.start = Admission::Queued(Start::Resume);
+        if !self.session.pending.starting() && !self.stopping() {
+            self.session.pending.start = Admission::Queued(Start::Resume);
         }
     }
 
     pub(super) fn queue_shell(&mut self, text: String) {
-        self.operator = true;
-        self.pending.start = Admission::Queued(Start::Shell(text));
+        self.session.operator = true;
+        self.session.pending.start = Admission::Queued(Start::Shell(text));
     }
 
     pub(super) fn queue_prompt(&mut self, text: String, follow_up: bool) {
@@ -372,10 +387,10 @@ impl TuiApp {
     }
 
     fn can_steer(&self) -> bool {
-        (self.active.is_some() || self.pending.starting())
-            && !self.operator
+        (self.session.active.is_some() || self.session.pending.starting())
+            && !self.session.operator
             && !self.stopping()
-            && self.manual_compact == ManualCompact::Idle
+            && self.session.manual_compact == ManualCompact::Idle
     }
 
     pub(super) fn delivery(&self, follow_up: bool) -> Delivery {
@@ -396,59 +411,61 @@ impl TuiApp {
     ) {
         let text = Prompt { text, invocation };
         if delivery == Delivery::Start && self.can_queue_start() {
-            self.pending.start = Admission::Queued(Start::Prompt(text));
+            self.session.pending.start = Admission::Queued(Start::Prompt(text));
         } else if delivery == Delivery::Steer && self.can_steer() {
-            self.pending.steers.push_back(text);
+            self.session.pending.steers.push_back(text);
         } else {
-            self.pending.follow_ups.push_back(text);
+            self.session.pending.follow_ups.push_back(text);
         }
     }
 
     pub(super) fn request_stop(&mut self) {
         match self.phase() {
             Phase::Idle | Phase::Paused | Phase::Stopping => return,
-            Phase::Settling if !self.pending.starting() && !self.ready_follow_up() => return,
+            Phase::Settling if !self.session.pending.starting() && !self.ready_follow_up() => {
+                return;
+            }
             _ => {}
         }
-        self.pending.withdrawn = true;
-        if matches!(self.manual_compact, ManualCompact::Queued(_)) {
-            self.manual_compact = ManualCompact::Idle;
-            self.status = Some(format!(
+        self.session.pending.withdrawn = true;
+        if matches!(self.session.manual_compact, ManualCompact::Queued(_)) {
+            self.session.manual_compact = ManualCompact::Idle;
+            self.ui.status = Some(format!(
                 "Compaction cancelled{}",
                 self.restore_queue_suffix()
             ));
-        } else if self.manual_compact != ManualCompact::Idle {
-            self.manual_compact = ManualCompact::Cancelling;
+        } else if self.session.manual_compact != ManualCompact::Idle {
+            self.session.manual_compact = ManualCompact::Cancelling;
             self.restore_on_stop();
-        } else if let Some(start) = self.pending.take_start() {
+        } else if let Some(start) = self.session.pending.take_start() {
             match start {
                 Start::Resume => {
                     self.recall_queue();
-                    self.status = Some(Self::RECOVERY_CANCELLED.into());
+                    self.ui.status = Some(Self::RECOVERY_CANCELLED.into());
                 }
                 Start::Shell(text) => {
-                    self.operator = false;
+                    self.session.operator = false;
                     self.recall_queue();
                     self.restore_shell(text, "Shell command not run");
                 }
                 Start::Prompt(text) => {
-                    self.pending.steers.push_front(text);
+                    self.session.pending.steers.push_front(text);
                     self.restore_on_stop();
                 }
             }
         } else if self.ready_follow_up() {
             self.restore_on_stop();
         } else {
-            self.stop = Stop::Requested;
+            self.session.stop = Stop::Requested;
             self.restore_on_stop();
-            self.actions.push_front(Action::Interrupt);
+            self.session.actions.push_front(Action::Interrupt);
         }
     }
 
     pub(super) fn restore_on_stop(&mut self) {
         // Withdrawal is atomic with respect to actor claims. Only local drafts
         // return here; a claim still needs its own receipt, even on stop.
-        self.status = match self.recall_queue() {
+        self.ui.status = match self.recall_queue() {
             0 => None,
             1 => Some("1 queued prompt restored".into()),
             n => Some(format!("{n} queued prompts restored")),
@@ -458,10 +475,10 @@ impl TuiApp {
     pub(super) const RECOVERY_CANCELLED: &str = "Recovery cancelled; turn remains paused";
 
     pub(super) fn admission_failed(&mut self) {
-        if self.pending.in_flight() {
-            self.pending.start = Admission::Idle;
-            if !self.passive {
-                self.operator = false;
+        if self.session.pending.in_flight() {
+            self.session.pending.start = Admission::Idle;
+            if !self.session.passive {
+                self.session.operator = false;
             }
             self.recall_queue();
         }
@@ -470,54 +487,56 @@ impl TuiApp {
     pub(super) fn retry_prompt(&mut self, text: String) {
         // A refusal can arrive after Esc has already removed a newer
         // queued start. An empty queue alone doesn't authorize a retry.
-        if self.pending.withdrawn || matches!(self.pending.start, Admission::Queued(_)) {
+        if self.session.pending.withdrawn
+            || matches!(self.session.pending.start, Admission::Queued(_))
+        {
             self.admission_failed();
             self.restore(text, "Prompt not sent");
             return;
         }
-        if self.pending.in_flight() {
-            self.pending.start = Admission::Idle;
-            self.pending.defer_steers();
+        if self.session.pending.in_flight() {
+            self.session.pending.start = Admission::Idle;
+            self.session.pending.defer_steers();
         }
-        self.pending.follow_ups.push_front(Prompt {
+        self.session.pending.follow_ups.push_front(Prompt {
             text,
-            invocation: self.pending.invocation.take(),
+            invocation: self.session.pending.invocation.take(),
         });
     }
 
     pub(super) fn restore(&mut self, text: String, reason: &str) {
-        let invocation = self.pending.invocation.take();
+        let invocation = self.session.pending.invocation.take();
         self.restore_refused(Prompt { text, invocation }, reason);
     }
 
     fn restore_refused(&mut self, Prompt { text, invocation }: Prompt, reason: &str) {
         let detail = if let Some(command) = invocation {
-            match self.composer.restore_command(command) {
+            match self.ui.composer.restore_command(command) {
                 Ok(()) => "Skill command restored",
-                Err(command) => match self.composer.remember_refused(command, false) {
+                Err(command) => match self.ui.composer.remember_refused(command, false) {
                     Ok(()) => "Skill command saved in history (↑ to recall)",
                     Err(_) => {
                         // Don't turn the newer draft into skill arguments.
-                        self.composer.prepend_prompt(text);
+                        self.ui.composer.prepend_prompt(text);
                         "Prompt restored above draft"
                     }
                 },
             }
-        } else if self.composer.text().is_empty() {
-            self.composer.prepend_prompt(text);
+        } else if self.ui.composer.text().is_empty() {
+            self.ui.composer.prepend_prompt(text);
             "Prompt restored"
-        } else if let Err(text) = self.composer.remember_refused(text, true) {
-            self.composer.prepend_prompt(text);
+        } else if let Err(text) = self.ui.composer.remember_refused(text, true) {
+            self.ui.composer.prepend_prompt(text);
             "Prompt restored above draft"
         } else {
             "Prompt saved in history (↑ to recall)"
         };
-        self.status = Some(format!("{detail} · {reason}"));
+        self.ui.status = Some(format!("{detail} · {reason}"));
         self.dismiss_complete();
     }
 
     pub(super) fn dequeue(&mut self) {
-        self.status = Some(
+        self.ui.status = Some(
             match self.recall_queue() {
                 0 => "No queued prompts to restore",
                 1 => "Queued prompt restored",
@@ -536,9 +555,9 @@ impl TuiApp {
     }
 
     pub(super) fn save_switch_draft(&mut self) {
-        let shell = match self.pending.take_start() {
+        let shell = match self.session.pending.take_start() {
             Some(Start::Prompt(text)) => {
-                self.pending.steers.push_front(text);
+                self.session.pending.steers.push_front(text);
                 None
             }
             Some(Start::Shell(text)) => Some(text),
@@ -549,73 +568,75 @@ impl TuiApp {
             self.restore_shell(text, "Shell command not run");
         } else if n > 0 {
             let noun = if n == 1 { "prompt" } else { "prompts" };
-            self.status = Some(format!("Moved {n} queued {noun} to draft"));
+            self.ui.status = Some(format!("Moved {n} queued {noun} to draft"));
         }
     }
 
     fn recall_queue(&mut self) -> usize {
-        self.pending.withdrawn = true;
+        self.session.pending.withdrawn = true;
         // An unexpanded invocation is still editable in the composer.
-        let skill = usize::from(self.pending.skill.withdraw(self.composer.rev()));
-        self.pending.withdraw_steers();
-        let n = self.pending.len();
+        let skill = usize::from(self.session.pending.skill.withdraw(self.ui.composer.rev()));
+        self.session.pending.withdraw_steers();
+        let n = self.session.pending.len();
         if n == 0 {
             return skill;
         }
         self.dismiss_complete();
         // Decide whether a skill stands alone against the parked draft,
         // not a transient history preview that prepend_prompt would dismiss.
-        self.composer.cancel_preview();
+        self.ui.composer.cancel_preview();
         let mut prompts = self
+            .session
             .pending
             .steers
             .drain(..)
-            .chain(self.pending.follow_ups.drain(..));
+            .chain(self.session.pending.follow_ups.drain(..));
         if n == 1
             && let Some(prompt) = prompts.next()
         {
             // Only a standalone invocation can be re-edited as a command.
             // Otherwise unrelated text would become part of the skill's task.
             if let Some(command) = prompt.invocation
-                && self.composer.restore_command(command).is_ok()
+                && self.ui.composer.restore_command(command).is_ok()
             {
                 return 1 + skill;
             }
-            self.composer.prepend_prompt(prompt.text);
+            self.ui.composer.prepend_prompt(prompt.text);
         } else {
             let text = prompts.map(|p| p.text).collect::<Vec<_>>().join("\n\n");
-            self.composer.prepend_prompt(text);
+            self.ui.composer.prepend_prompt(text);
         }
         n + skill
     }
 
     pub(super) fn activate(&mut self, turn: TurnId) {
-        if self.settled.is_none_or(|id| id.0 < turn.0) && self.active.is_none_or(|id| id.0 < turn.0)
+        if self.session.settled.is_none_or(|id| id.0 < turn.0)
+            && self.session.active.is_none_or(|id| id.0 < turn.0)
         {
-            if let Some(old) = self.active {
+            if let Some(old) = self.session.active {
                 self.settle(old);
             }
             self.disarm();
-            self.warning = None;
-            self.active = Some(turn);
-            self.activity = super::activity::Activity::default();
-            self.scheduler.immediate();
+            self.session.warning = None;
+            self.session.active = Some(turn);
+            self.session.activity = super::activity::Activity::default();
+            self.session.scheduler.immediate();
         }
     }
 
     pub(super) fn settle(&mut self, turn: TurnId) {
-        if self.settled.is_none_or(|id| id.0 < turn.0) {
-            self.settled = Some(turn);
+        if self.session.settled.is_none_or(|id| id.0 < turn.0) {
+            self.session.settled = Some(turn);
         }
-        if self.active == Some(turn) {
-            self.pending.defer_steers();
-            self.active = None;
-            self.operator = false;
-            self.passive = false;
-            if self.stop == Stop::Observed {
-                self.stop = Stop::Idle;
+        if self.session.active == Some(turn) {
+            self.session.pending.defer_steers();
+            self.session.active = None;
+            self.session.operator = false;
+            self.session.passive = false;
+            if self.session.stop == Stop::Observed {
+                self.session.stop = Stop::Idle;
             }
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
         }
     }
 }
@@ -644,10 +665,10 @@ mod tests {
             assert_eq!(result.is_ok(), refused);
             app.dequeue();
             assert_eq!(
-                app.composer.text(),
+                app.ui.composer.text(),
                 if refused { "/skill:check" } else { "" }
             );
-            assert_eq!(app.composer.history().count(), 0);
+            assert_eq!(app.ui.composer.history().count(), 0);
             assert_eq!(app.next_action(), None);
         }
     }

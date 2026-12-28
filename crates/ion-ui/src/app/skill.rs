@@ -57,19 +57,25 @@ impl Submit {
 
 impl TuiApp {
     pub(super) fn cancel_skill(&mut self) -> bool {
-        if self.pending.skill.current(self.composer.rev()).is_none() {
+        if self
+            .session
+            .pending
+            .skill
+            .current(self.ui.composer.rev())
+            .is_none()
+        {
             return false;
         }
-        self.pending.skill.clear();
-        self.status = Some("Skill invocation cancelled".into());
+        self.session.pending.skill.clear();
+        self.ui.status = Some("Skill invocation cancelled".into());
         self.dismiss_complete();
         true
     }
 
     fn skill_args(&self) -> Option<Result<(SkillCommand, String), String>> {
-        let cmd = self.composer.text().trim_start().strip_prefix(SKILL)?;
+        let cmd = self.ui.composer.text().trim_start().strip_prefix(SKILL)?;
         let (name, args) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
-        Some(match self.complete.skill(name)? {
+        Some(match self.session.complete.skill(name)? {
             Ok(Some(skill)) => Ok((skill, args.trim().into())),
             Ok(None) if name.is_empty() => Err("Choose a skill with Tab".into()),
             Ok(None) => Err(format!("Unknown skill {name:?}")),
@@ -78,18 +84,18 @@ impl TuiApp {
     }
 
     fn skill_finished(&mut self, req: Request, res: Result<String, String>) {
-        self.pending.skill.clear();
+        self.session.pending.skill.clear();
         match res {
             Ok(text) if self.can_submit_prompt(req.delivery == Delivery::FollowUp) => {
-                let invocation = self.composer.take();
-                self.status = None;
+                let invocation = self.ui.composer.take();
+                self.ui.status = None;
                 self.queue_input(text, req.delivery, Some(invocation));
                 self.update_complete();
             }
             Ok(_) => {}
-            Err(err) => self.status = Some(err),
+            Err(err) => self.ui.status = Some(err),
         }
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
     }
 }
 
@@ -110,9 +116,9 @@ pub(super) struct Jobs<'a> {
 
 impl<'a> Jobs<'a> {
     pub(super) fn sync(&mut self, app: &mut TuiApp, input_empty: bool, host: &'a impl TuiHost) {
-        let req = app.pending.skill.current(app.composer.rev());
+        let req = app.session.pending.skill.current(app.ui.composer.rev());
         self.load
-            .sync_with(app.complete.skill_scan(req.is_some()), |cwd| {
+            .sync_with(app.session.complete.skill_scan(req.is_some()), |cwd| {
                 host.discover_skills(cwd.into())
             });
         if self.expansion.as_ref().map(|(id, _)| *id) != req.map(|r| r.id) {

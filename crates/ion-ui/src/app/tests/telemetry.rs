@@ -52,14 +52,15 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
         .unwrap();
     let s = rt.open_memory().await.unwrap();
     let mut app = TuiApp::new(120, 24);
-    app.session = Snapshot::read(&s, &Host).await.unwrap();
+    app.session.snapshot = Snapshot::read(&s, &Host).await.unwrap();
     let mut obs = s.observe();
     let mut unpriced = TuiApp::new(120, 24);
-    let stats = |app: &TuiApp| app.session.stats(&app.usage);
+    let stats = |app: &TuiApp| app.session.snapshot.stats(&app.session.usage);
     assert_eq!(stats(&app), "Context 0/262k (0%) · Auto-compaction on");
     let line = |app: &TuiApp| {
         app.session
-            .lines(120, 24, &app.usage, app.status_options, 0)[0]
+            .snapshot
+            .lines(120, 24, &app.session.usage, app.ui.status_options, 0)[0]
             .text()
     };
     for (prompt, context, cost, summary) in [
@@ -87,7 +88,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
             {
                 app.observe(
                     Notice::StreamTiming {
-                        turn: app.observed.turn.unwrap(),
+                        turn: app.session.observed.turn.unwrap(),
                         first: std::time::Duration::from_millis(4290),
                         generation: std::time::Duration::from_secs(13),
                     },
@@ -108,16 +109,16 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
         );
         assert!(!line(&app).contains("4.29s") && !line(&app).contains("tok/s"));
         if prompt == "one" {
-            app.status_options.show_ttft = true;
+            app.ui.status_options.show_ttft = true;
             assert!(line(&app).contains("4.29s") && !line(&app).contains("tok/s"));
-            app.status_options.show_tps = true;
+            app.ui.status_options.show_tps = true;
             assert!(line(&app).contains("4.29s · 18.5 tok/s"), "{}", line(&app));
-            app.status_options = StatusOptions::default();
+            app.ui.status_options = StatusOptions::default();
         }
         assert_eq!(stats(&app), summary);
         assert!(stats(&unpriced).contains("Cost unpriced"));
     }
-    app.status_options = StatusOptions {
+    app.ui.status_options = StatusOptions {
         show_tokens: true,
         show_cache_hit: true,
         ..Default::default()
@@ -136,7 +137,7 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
         }
     }
     assert_eq!(
-        app.usage.totals,
+        app.session.usage.totals,
         Usage {
             input: 4200,
             output: 750,
@@ -144,10 +145,15 @@ async fn committed_usage_survives_compaction_and_uses_the_new_context_estimate()
             cache_write: 100
         }
     );
-    assert!(app.usage.last.is_none());
+    assert!(app.session.usage.last.is_none());
     let estimate = s.settings().await.unwrap().context_tokens.unwrap();
     assert_eq!(
-        app.session.settings.as_ref().unwrap().context_tokens,
+        app.session
+            .snapshot
+            .settings
+            .as_ref()
+            .unwrap()
+            .context_tokens,
         Some(estimate)
     );
     let pct = 100.0 * estimate as f64 / 262_144.0;
@@ -195,13 +201,13 @@ fn settings_menu_toggles_status_options_independently_in_place() {
     let mut app = TuiApp::new(80, 24);
     let mut out = ShadowDiff::new(Vec::new());
     let now = std::time::Instant::now();
-    app.composer.insert("/sess");
+    app.ui.composer.insert("/sess");
     app.update_complete();
     key(&mut app, Key::Tab);
-    assert_eq!(app.composer.take(), "/session ");
+    assert_eq!(app.ui.composer.take(), "/session ");
     app.update_complete();
 
-    app.composer.insert("/settings");
+    app.ui.composer.insert("/settings");
     app.update_complete();
     key(&mut app, Key::Enter);
     app.render(now, &mut out).unwrap();
@@ -231,5 +237,5 @@ fn settings_menu_toggles_status_options_independently_in_place() {
     );
     key(&mut app, Key::Escape);
     key(&mut app, Key::Escape);
-    assert!(app.menu.is_none());
+    assert!(app.session.menu.is_none());
 }

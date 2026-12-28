@@ -8,19 +8,19 @@ pub(super) fn parse(text: &str) -> Option<(&str, bool)> {
 
 impl TuiApp {
     pub(super) fn shell_draft(&self) -> Option<(&str, bool)> {
-        let text = self.composer.text();
-        (!self.composer.literal()).then(|| parse(text)).flatten()
+        let text = self.ui.composer.text();
+        (!self.ui.composer.literal()).then(|| parse(text)).flatten()
     }
 
     pub(super) fn restore_shell(&mut self, text: String, reason: &str) {
-        let detail = match self.composer.restore_command(text) {
+        let detail = match self.ui.composer.restore_command(text) {
             Ok(()) => "Shell draft restored",
-            Err(text) => match self.composer.remember_refused(text, false) {
+            Err(text) => match self.ui.composer.remember_refused(text, false) {
                 Ok(()) => "Shell draft saved in history (↑ to recall)",
                 Err(_) => "Shell draft exceeds history limit",
             },
         };
-        self.status = Some(format!("{detail} · {reason}"));
+        self.ui.status = Some(format!("{detail} · {reason}"));
         self.dismiss_complete();
     }
 
@@ -28,16 +28,16 @@ impl TuiApp {
         let Some((command, _)) = self.shell_draft() else {
             return;
         };
-        self.status = if self.passive {
+        self.ui.status = if self.session.passive {
             Some("Turn paused; run /recover or /new".into())
         } else if self.busy() {
             Some("Wait for the current work to finish before running a shell command".into())
         } else if command.is_empty() || !enter {
             Some("Type a command after ! or !! and press Enter".into())
-        } else if self.composer.text().len() > 64 * 1024 {
+        } else if self.ui.composer.text().len() > 64 * 1024 {
             Some("Shell command exceeds 64 KiB".into())
         } else {
-            let text = self.composer.take();
+            let text = self.ui.composer.take();
             self.queue_shell(text);
             None
         };
@@ -94,7 +94,8 @@ mod tests {
     #[test]
     fn recalled_literal_bang_prompt_is_not_a_shell_command() {
         let mut app = TuiApp::new(80, 24);
-        app.composer
+        app.ui
+            .composer
             .remember_prompt("!literal operator question".into())
             .unwrap();
         app.key(Key::Up);
@@ -115,13 +116,13 @@ mod tests {
     fn alternate_enter_and_cancel_before_admission_do_not_run_a_shell_command() {
         let mut app = TuiApp::new(80, 24);
         let draft = "!!printf test";
-        app.composer.paste(draft);
+        app.ui.composer.paste(draft);
         app.key(Key::AltEnter);
         assert_eq!(app.next_action(), None);
         app.key(Key::Enter);
         app.key(Key::Escape);
         assert_eq!(app.next_action(), None);
-        assert_eq!(app.composer.text(), draft);
+        assert_eq!(app.ui.composer.text(), draft);
         assert!(!app.busy());
         app.key(Key::Enter);
         assert_eq!(app.next_action(), Some(Action::Shell(draft.into())));

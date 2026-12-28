@@ -294,17 +294,17 @@ impl Choice {
 
 impl TuiApp {
     pub(super) fn submit_command(&mut self) {
-        let text = self.composer.text().trim_start();
+        let text = self.ui.composer.text().trim_start();
         let (name, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.name == name) else {
-            self.status = Some(format!(
+            self.ui.status = Some(format!(
                 "Unknown command {name:?}. Type /help for commands."
             ));
             return;
         };
         let args = args.trim();
         if !cmd.args && !args.is_empty() {
-            self.status = Some(format!(
+            self.ui.status = Some(format!(
                 "{name} takes no arguments · Use // to send as text"
             ));
             return;
@@ -320,17 +320,17 @@ impl TuiApp {
         {
             return;
         }
-        self.composer.take();
+        self.ui.composer.take();
         let command = if args.is_empty() {
             cmd.name.to_owned()
         } else {
             format!("{} {args}", cmd.name)
         };
-        self.status = None;
+        self.ui.status = None;
         match cmd.kind {
             Kind::Login | Kind::Logout | Kind::Providers => {
                 // Provider selectors stay local. Credential entry is never a draft.
-                let _ = self.composer.remember(command);
+                let _ = self.ui.composer.remember(command);
             }
             Kind::Exit | Kind::ClearHistory => {}
             _ => self.remember_input(command, false),
@@ -349,7 +349,7 @@ impl TuiApp {
                 return;
             }
             Kind::Skills => {
-                self.composer.insert(SKILL);
+                self.ui.composer.insert(SKILL);
                 return;
             }
             Kind::ClearHistory => {
@@ -357,16 +357,18 @@ impl TuiApp {
                 return;
             }
             Kind::Exit => {
-                self.actions.push_front(Action::Exit);
+                self.session.actions.push_front(Action::Exit);
                 return;
             }
             Kind::Compact => {
-                if self.compacting || self.manual_compact != super::turns::ManualCompact::Idle {
-                    self.status = Some("Compaction already running".into());
+                if self.session.compacting
+                    || self.session.manual_compact != super::turns::ManualCompact::Idle
+                {
+                    self.ui.status = Some("Compaction already running".into());
                     return;
                 }
-                self.warning = None;
-                self.manual_compact =
+                self.session.warning = None;
+                self.session.manual_compact =
                     super::turns::ManualCompact::Queued((!args.is_empty()).then_some(args));
                 return;
             }
@@ -379,7 +381,7 @@ impl TuiApp {
             Kind::Name => Action::SessionName(args),
             Kind::Reload => {
                 if self.busy() {
-                    self.status = Some("Reload when the session is idle".into());
+                    self.ui.status = Some("Reload when the session is idle".into());
                     return;
                 }
                 Action::Reload
@@ -396,18 +398,18 @@ impl TuiApp {
             Kind::Thinking if args.is_empty() => return self.thinking_menu(),
             Kind::Thinking if !self.can_think() => return,
             Kind::Thinking => {
-                let levels = self.session.meta.thinking_choices();
+                let levels = self.session.snapshot.meta.thinking_choices();
                 let Some(level) = levels
                     .clone()
                     .find(|&l| effort(l).eq_ignore_ascii_case(&args))
                 else {
                     let available = levels.map(effort).collect::<Vec<_>>().join(", ");
-                    self.status = Some(format!(
+                    self.ui.status = Some(format!(
                         "Thinking level unsupported · Available: {available}"
                     ));
                     return;
                 };
-                Action::Think(level.or(self.session.meta.effective_default()))
+                Action::Think(level.or(self.session.snapshot.meta.effective_default()))
             }
             Kind::Providers => Action::Providers(None),
             Kind::Login if args.is_empty() => Action::ShowLogin,
@@ -419,11 +421,11 @@ impl TuiApp {
             Kind::Logout => Action::Logout(args),
             Kind::New => return self.switch_to(None),
             Kind::Recover => {
-                if self.passive {
-                    self.warning = None;
+                if self.session.passive {
+                    self.session.warning = None;
                     self.queue_recovery();
                 } else {
-                    self.status = Some("No paused turn to recover".into());
+                    self.ui.status = Some("No paused turn to recover".into());
                 }
                 return;
             }
@@ -441,24 +443,24 @@ impl TuiApp {
             }
             Kind::Clone => {
                 if self.busy() {
-                    self.status = Some("Stop the current turn before cloning".into());
+                    self.ui.status = Some("Stop the current turn before cloning".into());
                     return;
                 }
                 Action::CloneSession
             }
         };
-        self.actions.push_back(action);
+        self.session.actions.push_back(action);
     }
 
     fn switch_to(&mut self, target: Option<crate::SessionTarget>) {
         // The startup picker has no conversation; its prompt belongs to the destination.
-        if self.session.ephemeral
-            && !matches!(self.inline_start, super::inline::Start::Picker)
-            && (!self.transcript.items().is_empty()
-                || self.replay_through.0 != 0
-                || self.composer.has_draft()
-                || self.pending.len() != 0)
-            && self.active.is_none()
+        if self.session.snapshot.ephemeral
+            && !matches!(self.ui.inline_start, super::inline::Start::Picker)
+            && (!self.session.transcript.items().is_empty()
+                || self.session.replay_through.0 != 0
+                || self.ui.composer.has_draft()
+                || self.session.pending.len() != 0)
+            && self.session.active.is_none()
         {
             self.save_switch_draft();
             self.open_menu(
@@ -478,15 +480,16 @@ impl TuiApp {
                 None,
             );
         } else {
-            self.actions
+            self.session
+                .actions
                 .push_back(target.map_or(Action::New, Action::Switch));
         }
     }
 
     fn history_ready(&mut self) -> bool {
-        if self.transcript.rev() < self.replay_through {
-            self.status = Some("Session history is loading · Try again".into());
-            self.scheduler.immediate();
+        if self.session.transcript.rev() < self.session.replay_through {
+            self.ui.status = Some("Session history is loading · Try again".into());
+            self.session.scheduler.immediate();
             return false;
         }
         true
@@ -496,33 +499,34 @@ impl TuiApp {
         if !self.history_ready() {
             return;
         }
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
         let mut text = String::new();
-        if let Some(msg) = self.transcript.last_reply() {
+        if let Some(msg) = self.session.transcript.last_reply() {
             for part in msg.parts.iter().filter_map(ion_ai::ContentPart::text) {
                 if text.len() + part.len() > crate::screen::CLIPBOARD_LIMIT {
-                    self.status = Some("Assistant text exceeds 64 KiB clipboard limit".into());
+                    self.ui.status = Some("Assistant text exceeds 64 KiB clipboard limit".into());
                     return;
                 }
                 text.push_str(part);
             }
         }
         if text.trim().is_empty() {
-            self.status = Some("No committed assistant text to copy".into());
+            self.ui.status = Some("No committed assistant text to copy".into());
         } else {
-            self.copy = Some(text);
-            self.status = Some("Clipboard copy requested".into());
+            self.session.copy = Some(text);
+            self.ui.status = Some("Clipboard copy requested".into());
         }
     }
 
     fn can_think(&mut self) -> bool {
         if self
             .session
+            .snapshot
             .settings
             .as_ref()
             .is_some_and(|s| ion_harness::routes::is_unconfigured(&s.model))
         {
-            self.status = Some("Select a model with /model before changing thinking".into());
+            self.ui.status = Some("Select a model with /model before changing thinking".into());
             return false;
         }
         true
@@ -532,29 +536,40 @@ impl TuiApp {
         if !self.can_think() {
             return;
         }
-        let active = self.session.settings.as_ref().and_then(|s| s.effort);
-        let levels = self.session.meta.thinking_choices();
+        let active = self
+            .session
+            .snapshot
+            .settings
+            .as_ref()
+            .and_then(|s| s.effort);
+        let levels = self.session.snapshot.meta.thinking_choices();
         let first = levels.clone().next();
         let next = levels
             .skip_while(|&level| level != active)
             .nth(1)
             .or(first)
             .flatten();
-        self.actions.push_back(Action::Think(next));
+        self.session.actions.push_back(Action::Think(next));
     }
 
     fn thinking_menu(&mut self) {
         if !self.can_think() {
             return;
         }
-        let active = self.session.settings.as_ref().and_then(|s| s.effort);
+        let active = self
+            .session
+            .snapshot
+            .settings
+            .as_ref()
+            .and_then(|s| s.effort);
         let rows = self
             .session
+            .snapshot
             .meta
             .thinking_choices()
             .map(|level| PickerRow {
                 id: Choice::Thinking(level),
-                label: effort_label(level, self.session.meta),
+                label: effort_label(level, self.session.snapshot.meta),
                 available: true,
             })
             .collect();

@@ -202,7 +202,9 @@ impl Menu {
 
 impl TuiApp {
     pub(super) fn session_op(&mut self, op: SessionOp) {
-        let Some(menu) = &mut self.menu else { return };
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
         let MenuScreen::Sessions(browser) = &mut menu.screen else {
             return;
         };
@@ -217,8 +219,8 @@ impl TuiApp {
             }
             SessionOp::Path => browser.show_path = !browser.show_path,
             SessionOp::Scope => {
-                self.menu_token += 1;
-                menu.token = self.menu_token;
+                self.session.menu_token += 1;
+                menu.token = self.session.menu_token;
                 browser.all_folders = !browser.all_folders;
                 browser.window.reset_scope();
                 menu.all_rows.clear();
@@ -228,7 +230,7 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn start_sessions(&mut self) {
-        self.status = None;
+        self.ui.status = None;
         self.open_menu(
             MenuScreen::Sessions(SessionBrowser::default()),
             Vec::new(),
@@ -237,14 +239,15 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn sessions_scope(&self) -> Option<u64> {
-        self.menu
+        self.session
+            .menu
             .as_ref()
             .filter(|m| matches!(m.screen, MenuScreen::Sessions(_)))
             .map(|m| m.token)
     }
 
     pub(in crate::app) fn sessions_request(&self) -> Option<(u64, bool)> {
-        let menu = self.menu.as_ref()?;
+        let menu = self.session.menu.as_ref()?;
         let MenuScreen::Sessions(browser) = &menu.screen else {
             return None;
         };
@@ -259,7 +262,9 @@ impl TuiApp {
         result: Result<Vec<PickerRow<SessionTarget>>, String>,
         more: bool,
     ) {
-        let Some(menu) = &mut self.menu else { return };
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
         let MenuScreen::Sessions(browser) = &mut menu.screen else {
             return;
         };
@@ -276,15 +281,15 @@ impl TuiApp {
                 menu.update_sessions(start, preferred);
             }
             Err(err) => {
-                self.menu = None;
-                self.warning = Some(format!(
+                self.session.menu = None;
+                self.session.warning = Some(format!(
                     "Could not load sessions: {err}{}",
                     self.restore_queue_suffix()
                 ));
                 self.update_complete();
             }
         }
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
     }
 }
 

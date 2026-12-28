@@ -60,14 +60,15 @@ pub(super) struct Recent {
 
 impl TuiApp {
     fn remember_cut(&mut self, mark: InlineMark) {
-        let items = self.transcript.items();
-        let start = self.next_item;
+        let items = self.session.transcript.items();
+        let start = self.session.next_item;
         let relevant = matches!(
             &items[start].kind,
             ItemKind::Tool { .. } | ItemKind::Compaction { .. }
         );
         if !relevant
             || self
+                .session
                 .recent
                 .cuts
                 .back()
@@ -75,19 +76,19 @@ impl TuiApp {
         {
             return;
         }
-        while self.recent.cuts.len() >= usize::from(self.size.1.max(1)) {
-            self.recent.cuts.pop_front();
+        while self.session.recent.cuts.len() >= usize::from(self.ui.size.1.max(1)) {
+            self.session.recent.cuts.pop_front();
         }
-        self.recent.cuts.push_back(Cut {
+        self.session.recent.cuts.push_back(Cut {
             mark,
             start,
-            previous: self.prev_visible_group,
+            previous: self.session.prev_visible_group,
         });
     }
 
     fn batch_has_diff(&self, start: usize) -> bool {
-        let items = self.transcript.items();
-        let batch = if self.tool_display.grouped {
+        let items = self.session.transcript.items();
+        let batch = if self.ui.tool_display.grouped {
             tool_batch(items, start)
         } else {
             &items[start..=start]
@@ -100,30 +101,30 @@ impl TuiApp {
     }
 
     pub(super) fn refresh_inline<W: Write>(&mut self, out: &mut ShadowDiff<W>) -> bool {
-        let grouping = self.tool_display.grouped != self.recent.tools.grouped;
-        let diffs = self.tool_display.inline_diffs != self.recent.tools.inline_diffs;
-        let disclosure = self.expanded != self.recent.expanded;
+        let grouping = self.ui.tool_display.grouped != self.session.recent.tools.grouped;
+        let diffs = self.ui.tool_display.inline_diffs != self.session.recent.tools.inline_diffs;
+        let disclosure = self.session.expanded != self.session.recent.expanded;
         if !grouping && !diffs && !disclosure {
             return false;
         }
-        self.recent.tools = self.tool_display;
-        self.recent.expanded = self.expanded;
-        for (index, cut) in self.recent.cuts.iter().enumerate() {
-            let affected = match &self.transcript.items()[cut.start].kind {
-                ItemKind::Compaction { .. } => disclosure && self.expanded,
+        self.session.recent.tools = self.ui.tool_display;
+        self.session.recent.expanded = self.session.expanded;
+        for (index, cut) in self.session.recent.cuts.iter().enumerate() {
+            let affected = match &self.session.transcript.items()[cut.start].kind {
+                ItemKind::Compaction { .. } => disclosure && self.session.expanded,
                 ItemKind::Tool { .. } => {
-                    disclosure && self.expanded
+                    disclosure && self.session.expanded
                         || grouping
                         || diffs && self.batch_has_diff(cut.start)
                 }
                 _ => false,
             };
             if affected && out.reclaim_inline(cut.mark) {
-                self.next_item = cut.start;
-                self.prev_visible_group = cut.previous;
-                self.publication = None;
-                self.recent.cuts.truncate(index);
-                self.scheduler.immediate();
+                self.session.next_item = cut.start;
+                self.session.prev_visible_group = cut.previous;
+                self.session.publication = None;
+                self.session.recent.cuts.truncate(index);
+                self.session.scheduler.immediate();
                 return true;
             }
         }
@@ -134,7 +135,7 @@ impl TuiApp {
         let Some(status) = out.take_publication() else {
             return true;
         };
-        let kind = self.pending_unit.take();
+        let kind = self.session.pending_unit.take();
         // Only a proven cancellation authorizes replay. A partial paragraph
         // can escape into history before its delimiter reaches the tty.
         if status == PublicationStatus::Cancelled {
@@ -142,14 +143,14 @@ impl TuiApp {
         }
         if let Some(kind) = kind {
             match kind {
-                PendingUnit::LeadBlank => self.inline_start = Start::Header,
-                PendingUnit::Header => self.inline_start = Start::HeaderOnly,
+                PendingUnit::LeadBlank => self.ui.inline_start = Start::Header,
+                PendingUnit::Header => self.ui.inline_start = Start::HeaderOnly,
                 PendingUnit::Item => {
-                    self.inline_start = Start::Transcript;
-                    if let Some(publication) = &mut self.publication {
+                    self.ui.inline_start = Start::Transcript;
+                    if let Some(publication) = &mut self.session.publication {
                         publication
                             .rows
-                            .advance(&self.transcript.items()[self.next_item]);
+                            .advance(&self.session.transcript.items()[self.session.next_item]);
                     }
                 }
             }
@@ -166,41 +167,46 @@ impl TuiApp {
             return Ok(true);
         }
         for _ in 0..out.remaining_rows() {
-            let kind = match self.inline_start {
+            let kind = match self.ui.inline_start {
                 Start::LeadBlank => PendingUnit::LeadBlank,
                 Start::Header => PendingUnit::Header,
                 Start::Picker | Start::HeaderOnly | Start::Transcript => PendingUnit::Item,
             };
             if matches!(kind, PendingUnit::Item) {
-                if self.publication.as_ref().is_some_and(|p| p.rows.done())
-                    && let Some(p) = self.publication.take()
+                if self
+                    .session
+                    .publication
+                    .as_ref()
+                    .is_some_and(|p| p.rows.done())
+                    && let Some(p) = self.session.publication.take()
                 {
-                    self.next_item = p.end;
-                    self.prev_visible_group = p.group;
+                    self.session.next_item = p.end;
+                    self.session.prev_visible_group = p.group;
                 }
-                if self.publication.is_none() {
-                    if hold == Some(self.next_item) {
+                if self.session.publication.is_none() {
+                    if hold == Some(self.session.next_item) {
                         break;
                     }
-                    if self.next_item < self.transcript.items().len() {
+                    if self.session.next_item < self.session.transcript.items().len() {
                         self.remember_cut(out.inline_mark());
                     }
-                    let Some(item) = self.transcript.items().get(self.next_item) else {
+                    let Some(item) = self.session.transcript.items().get(self.session.next_item)
+                    else {
                         break;
                     };
                     let Some(group) = item_group(item) else {
-                        self.next_item += 1;
-                        self.scheduler.immediate();
+                        self.session.next_item += 1;
+                        self.session.scheduler.immediate();
                         continue;
                     };
                     if !self.stage_publication(group) {
                         break;
                     }
                 }
-                if let Some(p) = &mut self.publication {
+                if let Some(p) = &mut self.session.publication {
                     p.rows.resize(
-                        &self.transcript.items()[self.next_item..p.end],
-                        self.terminal_size,
+                        &self.session.transcript.items()[self.session.next_item..p.end],
+                        self.ui.terminal_size,
                     );
                 }
             }
@@ -211,17 +217,21 @@ impl TuiApp {
                     startup = footer::header();
                     Some(PublicationUnit::Fixed(&startup.spans))
                 }
-                PendingUnit::Item => self.publication.as_ref().and_then(|p| p.rows.unit()),
+                PendingUnit::Item => self
+                    .session
+                    .publication
+                    .as_ref()
+                    .and_then(|p| p.rows.unit()),
             };
             let Some(unit) = unit else {
-                self.scheduler.immediate();
+                self.session.scheduler.immediate();
                 continue;
             };
-            let Some(status) = out.publish(unit, margin(self.size.0))? else {
+            let Some(status) = out.publish(unit, margin(self.ui.size.0))? else {
                 break;
             };
-            self.pending_unit = Some(kind);
-            self.scheduler.immediate();
+            self.session.pending_unit = Some(kind);
+            self.session.scheduler.immediate();
             if status == WriteStatus::Accepted || out.needs_rollback() {
                 return Ok(false);
             }
@@ -233,42 +243,45 @@ impl TuiApp {
     }
 
     fn pending_batch(&self, batch: &[Item]) -> bool {
-        self.active.is_some()
-            && self.next_item + batch.len() == self.transcript.items().len()
-            && self.transcript.has_pending_tools()
+        self.session.active.is_some()
+            && self.session.next_item + batch.len() == self.session.transcript.items().len()
+            && self.session.transcript.has_pending_tools()
     }
 
     pub(super) fn open_group_rows(&self, cap: usize) -> Vec<Row> {
-        if self.expanded || !self.tool_display.grouped || self.publication.is_some() {
+        if self.session.expanded
+            || !self.ui.tool_display.grouped
+            || self.session.publication.is_some()
+        {
             return Vec::new();
         }
-        let batch = tool_batch(self.transcript.items(), self.next_item);
+        let batch = tool_batch(self.session.transcript.items(), self.session.next_item);
         // Layout is planned before publication. A completed batch belongs to
         // scrollback in this frame and must not also appear in the live dock.
         if batch.is_empty() || !self.pending_batch(batch) {
             return Vec::new();
         }
-        let lead = ItemGroup::Tool.lead_blank(Some(self.prev_visible_group), false);
+        let lead = ItemGroup::Tool.lead_blank(Some(self.session.prev_visible_group), false);
         render_group(
             batch,
-            content_width(self.size.0),
+            content_width(self.ui.size.0),
             lead,
-            self.tool_display.inline_diffs,
-            &self.viewport.artifacts,
+            self.ui.tool_display.inline_diffs,
+            &self.session.viewport.artifacts,
             cap,
-            self.viewport.open_batch.as_ref(),
+            self.session.viewport.open_batch.as_ref(),
         )
         .rows
     }
 
     fn stage_publication(&mut self, group: ItemGroup) -> bool {
-        let items = self.transcript.items();
-        let item = &items[self.next_item];
-        let lead = group.lead_blank(Some(self.prev_visible_group), false);
-        let diffs = self.tool_display.inline_diffs;
-        let (rows, end) = if group == ItemGroup::Tool && self.tool_display.grouped {
-            let batch = tool_batch(items, self.next_item);
-            let end = self.next_item + batch.len();
+        let items = self.session.transcript.items();
+        let item = &items[self.session.next_item];
+        let lead = group.lead_blank(Some(self.session.prev_visible_group), false);
+        let diffs = self.ui.tool_display.inline_diffs;
+        let (rows, end) = if group == ItemGroup::Tool && self.ui.tool_display.grouped {
+            let batch = tool_batch(items, self.session.next_item);
+            let end = self.session.next_item + batch.len();
             let mut waiting = false;
             // A large batch must not evict its own previews while loading.
             let detail = Detail::Branch { last: false, diffs };
@@ -277,7 +290,7 @@ impl TuiApp {
                 .filter_map(|item| detail.request(item))
                 .take(32)
             {
-                waiting |= self.viewport.artifacts.request(req);
+                waiting |= self.session.viewport.artifacts.request(req);
             }
             if self.pending_batch(batch) || waiting {
                 return false;
@@ -285,10 +298,10 @@ impl TuiApp {
             (
                 Compact::batch(
                     batch,
-                    self.terminal_size,
+                    self.ui.terminal_size,
                     lead,
                     diffs,
-                    &self.viewport.artifacts,
+                    &self.session.viewport.artifacts,
                 ),
                 end,
             )
@@ -297,19 +310,19 @@ impl TuiApp {
             let detail = Detail::Inline(diffs);
             let req = detail.request(item);
             if let Some(req) = &req
-                && self.viewport.artifacts.request(req.clone())
+                && self.session.viewport.artifacts.request(req.clone())
             {
                 return false;
             }
             let preview = req
                 .as_ref()
-                .and_then(|req| self.viewport.artifacts.get(&req.artifact.id));
+                .and_then(|req| self.session.viewport.artifacts.get(&req.artifact.id));
             (
-                Compact::new(item, self.terminal_size, lead, detail, preview),
-                self.next_item + 1,
+                Compact::new(item, self.ui.terminal_size, lead, detail, preview),
+                self.session.next_item + 1,
             )
         };
-        self.publication = Some(Publication { rows, end, group });
+        self.session.publication = Some(Publication { rows, end, group });
         true
     }
 }
@@ -392,14 +405,14 @@ mod tests {
         for _ in 0..4 {
             app.render(now, &mut out).unwrap();
         }
-        assert_eq!(app.next_item, names.len() + 1);
+        assert_eq!(app.session.next_item, names.len() + 1);
         for grouped in [false, true] {
             use super::super::commands::{Preference, Setting};
             app.change_setting(Setting::Ui(Preference::GroupTools), Some(grouped));
-            app.scheduler.immediate();
+            app.session.scheduler.immediate();
             app.render(now, &mut out).unwrap();
             assert_eq!(
-                app.next_item,
+                app.session.next_item,
                 names.len() + 1,
                 "partial repaint: grouped={grouped}"
             );
@@ -422,7 +435,7 @@ mod tests {
                 .unwrap();
         };
         app.render(now, &mut out).unwrap();
-        assert_eq!(app.tool_display, ToolDisplay::default());
+        assert_eq!(app.ui.tool_display, ToolDisplay::default());
         assert_eq!(app.next_action(), None);
 
         app.notice(Notice::Committed(batch_record(
@@ -432,8 +445,8 @@ mod tests {
         .unwrap();
         tool(&mut app, 1, 1, "read");
         app.render(now, &mut out).unwrap();
-        assert_eq!(app.next_item, 1);
-        assert!(app.publication.is_none());
+        assert_eq!(app.session.next_item, 1);
+        assert!(app.session.publication.is_none());
         assert!(
             app.open_group_rows(6)
                 .iter()
@@ -443,7 +456,7 @@ mod tests {
         for _ in 0..2 {
             app.render(now, &mut out).unwrap();
         }
-        assert_eq!(app.next_item, 3, "publish before the turn settles");
+        assert_eq!(app.session.next_item, 3, "publish before the turn settles");
         app.notice(Notice::Committed(Record {
             seq: Seq(4),
             entry: Entry::TurnEnded {
@@ -463,7 +476,7 @@ mod tests {
         for _ in 0..2 {
             app.render(now, &mut out).unwrap();
         }
-        assert_eq!(app.next_item, 3);
+        assert_eq!(app.session.next_item, 3);
         assert!(app.open_group_rows(6).is_empty());
 
         burst(&mut app, b"/settings\r");
@@ -471,7 +484,7 @@ mod tests {
         app.render(now, &mut out).unwrap();
         burst(&mut app, b"\r");
         assert_eq!(
-            app.tool_display,
+            app.ui.tool_display,
             ToolDisplay {
                 grouped: false,
                 inline_diffs: false
@@ -486,8 +499,8 @@ mod tests {
         for _ in 0..2 {
             app.render(now, &mut out).unwrap();
         }
-        assert_eq!(app.active, Some(TurnId(2)));
-        assert_eq!(app.next_item, 5);
+        assert_eq!(app.session.active, Some(TurnId(2)));
+        assert_eq!(app.session.next_item, 5);
         let ansi = String::from_utf8(out.into_inner()).unwrap();
         let published: Vec<_> = ansi
             .split("\x1b[?25l\x1b[?7l\x1b[0m")

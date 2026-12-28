@@ -21,23 +21,23 @@ pub(super) async fn edit<W: Write>(
     out: &mut ShadowDiff<W>,
     signal: &mut Shutdown,
 ) -> Result<(), TuiError> {
-    app.scheduler.immediate();
+    app.session.scheduler.immediate();
     let Some(editor) = ["VISUAL", "EDITOR"]
         .into_iter()
         .filter_map(|name| env::var(name).ok())
         .find(|s| !s.trim().is_empty())
     else {
-        app.status = Some("Set $VISUAL or $EDITOR to edit the draft".into());
+        app.ui.status = Some("Set $VISUAL or $EDITOR to edit the draft".into());
         return Ok(());
     };
-    let (dir, mut cmd) = match prepare(app.composer.text(), &editor, tty) {
+    let (dir, mut cmd) = match prepare(app.ui.composer.text(), &editor, tty) {
         Ok(prepared) => prepared,
         Err(err) => {
-            app.status = Some(format!("Could not prepare editor: {err}"));
+            app.ui.status = Some(format!("Could not prepare editor: {err}"));
             return Ok(());
         }
     };
-    if let Some(cwd) = app.session.settings.as_ref().map(|s| &s.cwd) {
+    if let Some(cwd) = app.session.snapshot.settings.as_ref().map(|s| &s.cwd) {
         cmd.current_dir(cwd);
     }
     suspend(app, tty, out).await?;
@@ -85,7 +85,7 @@ pub(super) async fn edit<W: Write>(
         .as_ref()
         .is_ok_and(|s| std::os::unix::process::ExitStatusExt::signal(s).is_some())
     {
-        app.status = Some("Editor cancelled; draft unchanged".into());
+        app.ui.status = Some("Editor cancelled; draft unchanged".into());
         return Ok(());
     }
     let text = result.and_then(|status| {
@@ -96,20 +96,22 @@ pub(super) async fn edit<W: Write>(
     });
     match text {
         Ok(text) => apply(app, &text),
-        Err(err) => app.status = Some(format!("Editor failed; draft unchanged: {err}")),
+        Err(err) => app.ui.status = Some(format!("Editor failed; draft unchanged: {err}")),
     }
     Ok(())
 }
 
 fn apply(app: &mut TuiApp, text: &str) {
-    app.status = None;
-    if text != app.composer.text() {
-        app.composer.replace(0..app.composer.text().len(), text);
+    app.ui.status = None;
+    if text != app.ui.composer.text() {
+        app.ui
+            .composer
+            .replace(0..app.ui.composer.text().len(), text);
         app.dismiss_complete();
         // The composer budgets the displaced draft and its paste folds, not
         // the size of the file returned by the editor.
-        if !app.composer.can_undo() {
-            app.status = Some("Draft updated from editor · too large to undo".into());
+        if !app.ui.composer.can_undo() {
+            app.ui.status = Some("Draft updated from editor · too large to undo".into());
         }
     }
 }
@@ -117,20 +119,20 @@ fn apply(app: &mut TuiApp, text: &str) {
 #[test]
 fn editor_discloses_only_a_replacement_without_an_undo_record() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.insert("small");
+    app.ui.composer.insert("small");
     let large = "x".repeat(3 * 1024 * 1024);
     apply(&mut app, &large);
-    assert!(app.composer.can_undo());
-    assert!(app.status.is_none());
+    assert!(app.ui.composer.can_undo());
+    assert!(app.ui.status.is_none());
     apply(&mut app, "edited");
-    assert_eq!(app.composer.text(), "edited");
-    assert!(!app.composer.can_undo());
+    assert_eq!(app.ui.composer.text(), "edited");
+    assert!(!app.ui.composer.can_undo());
     assert_eq!(
-        app.status.as_deref(),
+        app.ui.status.as_deref(),
         Some("Draft updated from editor · too large to undo")
     );
     apply(&mut app, "edited");
-    assert!(app.status.is_none());
+    assert!(app.ui.status.is_none());
 }
 
 fn prepare(text: &str, editor: &str, tty: &Terminal) -> io::Result<(tempfile::TempDir, Command)> {

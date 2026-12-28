@@ -329,34 +329,35 @@ impl Log {
 impl TuiApp {
     // A selected command without a capture must never open another command's log.
     pub(in crate::app) fn open_selected_log(&mut self, id: ion_session::ItemId) {
-        let items = self.transcript.items();
-        self.log = items
+        let items = self.session.transcript.items();
+        self.session.log = items
             .binary_search_by_key(&id, |item| item.id)
             .ok()
             .and_then(|i| {
                 let item = if matches!(items[i].kind, ItemKind::Operator(_)) {
                     items[i + 1..]
                         .iter()
-                        .find(|item| self.transcript.operator_source(item.id) == Some(id))?
+                        .find(|item| self.session.transcript.operator_source(item.id) == Some(id))?
                 } else {
                     &items[i]
                 };
-                Log::from_item(item, &self.transcript)
+                Log::from_item(item, &self.session.transcript)
             });
     }
 
     pub(in crate::app) fn open_log(&mut self) {
-        if let Some(Anchor::Item { id, .. }) = self.viewport.anchor() {
+        if let Some(Anchor::Item { id, .. }) = self.session.viewport.anchor() {
             self.open_selected_log(id);
         } else {
-            self.log = self
+            self.session.log = self
+                .session
                 .transcript
                 .items()
                 .iter()
                 .rev()
-                .find_map(|item| Log::from_item(item, &self.transcript));
+                .find_map(|item| Log::from_item(item, &self.session.transcript));
         }
-        if self.log.is_none() {
+        if self.session.log.is_none() {
             self.feedback(format!(
                 "No captured output here · {} then Alt+E for commands",
                 Shortcut::Back.primary()
@@ -365,7 +366,7 @@ impl TuiApp {
     }
 
     pub(crate) fn log_key(&mut self, key: Key) -> bool {
-        let Some(log) = &mut self.log else {
+        let Some(log) = &mut self.session.log else {
             return false;
         };
         let action = Shortcut::log(key);
@@ -379,13 +380,13 @@ impl TuiApp {
                 log.anchor = None;
                 log.feedback = None;
             }
-            Some(Shortcut::Back | Shortcut::Cancel | Shortcut::Close) => self.log = None,
-            _ => log.key(key, action, usize::from(self.size.1.saturating_sub(2))),
+            Some(Shortcut::Back | Shortcut::Cancel | Shortcut::Close) => self.session.log = None,
+            _ => log.key(key, action, usize::from(self.ui.size.1.saturating_sub(2))),
         }
         true
     }
 
     pub(in crate::app) fn paste_log(&mut self, text: &str) -> bool {
-        self.log.as_mut().is_some_and(|log| log.paste(text))
+        self.session.log.as_mut().is_some_and(|log| log.paste(text))
     }
 }

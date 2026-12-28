@@ -411,7 +411,7 @@ impl Viewport {
         }
         for (i, layout, skip) in held.into_iter().rev().filter(|(i, _, _)| *i >= start) {
             if let Some(req) = self.detail(items, i).request(&items[i]) {
-                self.artifacts.request(req);
+                window.requests.push(req);
             }
             window.height += layout.rows.len() - skip;
             window.held.push((layout, skip));
@@ -445,7 +445,7 @@ impl Viewport {
             let previews = (first..=i).map(|index| {
                 let item = &items[index];
                 if let Some(req) = Detail::Preview.request(item) {
-                    self.artifacts.request(req);
+                    window.requests.push(req);
                 }
                 let layout = self
                     .single_layout(item, Detail::Preview, false, index > first)

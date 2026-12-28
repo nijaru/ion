@@ -14,11 +14,12 @@ fn cycling_cut_prompts_preserves_literal_submission() {
 #[test]
 fn a_recalled_literal_argument_does_not_redirect_a_shell_command_to_the_model() {
     let mut app = TuiApp::new(80, 24);
-    app.composer
+    app.ui
+        .composer
         .remember_prompt("/skill:report weekly".into())
         .unwrap();
     burst(&mut app, b"\x1b[A\x05\x17\x03");
-    assert!(app.composer.text().is_empty());
+    assert!(app.ui.composer.text().is_empty());
     burst(&mut app, b"!echo \x19\r");
     assert_eq!(
         app.next_action(),
@@ -33,8 +34,8 @@ fn copy_uses_committed_reply_boundaries_not_live_or_tool_only_output() {
 
     let mut app = TuiApp::new(80, 24);
     let copy = |app: &mut TuiApp, parts, stop| {
-        let rev = app.transcript.rev();
-        assert!(app.transcript.apply(&Record {
+        let rev = app.session.transcript.rev();
+        assert!(app.session.transcript.apply(&Record {
             seq: Seq(rev.0 + 1),
             entry: Entry::AssistantCommitted {
                 turn: TurnId(1),
@@ -49,9 +50,9 @@ fn copy_uses_committed_reply_boundaries_not_live_or_tool_only_output() {
                 response_id: None,
             },
         }));
-        app.transcript.set_live(tail("provisional"));
+        app.session.transcript.set_live(tail("provisional"));
         app.copy_answer();
-        app.copy.take()
+        app.session.copy.take()
     };
     let parts = vec![
         ContentPart::Text("  hel".into()),
@@ -87,12 +88,12 @@ fn copy_uses_committed_reply_boundaries_not_live_or_tool_only_output() {
     }
     assert_eq!(copy(&mut app, vec![], StopReason::EndTurn), None);
     assert_eq!(
-        app.status.as_deref(),
+        app.ui.status.as_deref(),
         Some("No committed assistant text to copy")
     );
     let long = ContentPart::Text("x".repeat(65537));
     assert_eq!(copy(&mut app, vec![long], StopReason::EndTurn), None);
-    assert!(app.status.as_deref().unwrap().contains("64 KiB"));
+    assert!(app.ui.status.as_deref().unwrap().contains("64 KiB"));
 }
 
 fn row(i: usize, label: String) -> crate::PickerRow<crate::SessionTarget> {
@@ -113,9 +114,9 @@ fn row(i: usize, label: String) -> crate::PickerRow<crate::SessionTarget> {
 fn resume_picks_sessions_even_if_recovery_is_available() {
     let mut app = TuiApp::new(80, 24);
     burst(&mut app, b"/recover\r");
-    assert_eq!(app.status.as_deref(), Some("No paused turn to recover"));
+    assert_eq!(app.ui.status.as_deref(), Some("No paused turn to recover"));
     assert_eq!(app.next_action(), None);
-    app.passive = true;
+    app.session.passive = true;
     burst(&mut app, b"/resume\r");
     let (folder, all) = app.sessions_request().unwrap();
     assert!(!all);
@@ -140,7 +141,7 @@ fn resume_picks_sessions_even_if_recovery_is_available() {
         false,
     );
     assert_eq!(
-        app.menu.as_ref().unwrap().title(),
+        app.session.menu.as_ref().unwrap().title(),
         "Sessions · all (1/1) · Recent activity"
     );
     assert_eq!(app.next_action(), None);
@@ -185,7 +186,14 @@ fn resume_sorts_across_pages_and_previews_the_highlighted_session() {
     key(&mut app, Key::Ctrl('s'));
     assert!(preview(&mut app).contains("Recent activity"));
     assert_eq!(
-        app.menu.as_ref().unwrap().picker.selected().unwrap().label,
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .unwrap()
+            .label,
         "active"
     );
 }
@@ -195,15 +203,15 @@ fn failed_session_discovery_restores_the_queue_above_the_draft() {
     let mut app = TuiApp::new(80, 24);
     app.activate(TurnId(1));
     app.queue_prompt("later".into(), true);
-    app.composer.insert("draft");
+    app.ui.composer.insert("draft");
     app.start_sessions();
     let (token, _) = app.sessions_request().unwrap();
     app.sessions_loaded(token, Err("unavailable".into()), false);
     app.settle(TurnId(1));
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.composer.text(), "later\n\ndraft");
+    assert_eq!(app.ui.composer.text(), "later\n\ndraft");
     assert_eq!(
-        app.warning.as_deref(),
+        app.session.warning.as_deref(),
         Some("Could not load sessions: unavailable — queued prompt restored")
     );
 }
@@ -230,7 +238,7 @@ fn resume_holds_followups_until_the_session_choice_is_resolved() {
             key(&mut app, Key::Enter);
             assert_eq!(app.next_action(), Some(Action::Switch(target.id)));
             app.save_switch_draft();
-            assert_eq!(app.composer.text(), "later");
+            assert_eq!(app.ui.composer.text(), "later");
         } else {
             key(&mut app, Key::Escape);
             assert_eq!(app.next_action(), Some(submit(Intent::FollowUp, "later")));
@@ -265,10 +273,13 @@ fn session_filter_selects_the_top_match_and_requires_its_paint() {
     burst(&mut app, b"shared-");
     key(&mut app, Key::Enter);
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 2)));
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().picker.position(),
+        Some((1, 2))
+    );
     app.render(std::time::Instant::now(), &mut out).unwrap();
     key(&mut app, Key::Home);
-    app.menu.as_mut().unwrap().paste("\x07");
+    app.session.menu.as_mut().unwrap().paste("\x07");
     key(&mut app, Key::Enter);
     assert_eq!(app.next_action(), Some(Action::Switch(expected)));
 }
@@ -292,7 +303,7 @@ fn resume_combines_fields_and_keeps_quoted_phrases_together() {
     ] {
         key(&mut app, Key::Ctrl('u'));
         burst(&mut app, query.as_bytes());
-        let picker = &app.menu.as_ref().unwrap().picker;
+        let picker = &app.session.menu.as_ref().unwrap().picker;
         assert_eq!(picker.position().map_or(0, |(_, n)| n), count, "{query}");
     }
 }
@@ -309,15 +320,21 @@ fn named_filter_follows_the_query_across_pages_and_scopes() {
     let mut named = unnamed(50);
     named.id.named = true;
     app.sessions_loaded(token, Ok(vec![named.clone()]), false);
-    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 1)));
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().picker.position(),
+        Some((1, 1))
+    );
     key(&mut app, Key::Tab);
     let (token, all) = app.sessions_request().unwrap();
     assert!(all);
     named.label = "different".into();
     app.sessions_loaded(token, Ok(vec![named, unnamed(51)]), false);
-    assert_eq!(app.menu.as_ref().unwrap().picker.position(), None);
+    assert_eq!(app.session.menu.as_ref().unwrap().picker.position(), None);
     key(&mut app, Key::Ctrl('n'));
-    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 1)));
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().picker.position(),
+        Some((1, 1))
+    );
     assert_eq!(app.sessions_request(), None);
 }
 
@@ -335,7 +352,14 @@ fn resume_pages_are_browsable_and_filter_edits_reuse_the_loaded_rows() {
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(std::time::Instant::now(), &mut out).unwrap();
     assert_eq!(
-        app.menu.as_ref().unwrap().picker.selected().unwrap().label,
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .unwrap()
+            .label,
         "Load more sessions…"
     );
     key(&mut app, Key::Enter);
@@ -343,7 +367,14 @@ fn resume_pages_are_browsable_and_filter_edits_reuse_the_loaded_rows() {
     assert_eq!(app.sessions_request(), Some((token, false)));
     app.sessions_loaded(token, Ok((50..100).map(row).collect()), true);
     assert_eq!(
-        app.menu.as_ref().unwrap().picker.selected().unwrap().id,
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .unwrap()
+            .id,
         crate::app::commands::Choice::Session(row(50).id)
     );
     assert_eq!(app.sessions_request(), None);
@@ -352,9 +383,15 @@ fn resume_pages_are_browsable_and_filter_edits_reuse_the_loaded_rows() {
     // The last page was requested for a different query; use the current text.
     key(&mut app, Key::Backspace);
     app.sessions_loaded(token, Ok(vec![row(100)]), false);
-    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((1, 2)));
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().picker.position(),
+        Some((1, 2))
+    );
     key(&mut app, Key::Ctrl('u'));
-    assert_eq!(app.menu.as_ref().unwrap().picker.position(), Some((11, 51)));
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().picker.position(),
+        Some((11, 51))
+    );
     burst(&mut app, b"/logs/100.db");
     assert_eq!(app.sessions_request(), None);
     key(&mut app, Key::Enter);
@@ -406,7 +443,14 @@ fn load_more_focuses_the_first_new_filtered_match() {
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(std::time::Instant::now(), &mut out).unwrap();
     assert_eq!(
-        app.menu.as_ref().unwrap().picker.selected().unwrap().id,
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .unwrap()
+            .id,
         Choice::MoreSessions
     );
     let hints: String = out
@@ -432,7 +476,14 @@ fn load_more_focuses_the_first_new_filtered_match() {
         false,
     );
     assert_eq!(
-        app.menu.as_ref().unwrap().picker.selected().unwrap().id,
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .unwrap()
+            .id,
         Choice::Session(matching(i + 1).id),
     );
 }
@@ -441,10 +492,10 @@ fn load_more_focuses_the_first_new_filtered_match() {
 fn branch_drafts_stay_prompts_when_edited_and_can_be_undone() {
     for text in ["/quit", "!echo hello", "  !!echo hello", "//literal"] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.insert("prior draft");
+        app.ui.composer.insert("prior draft");
         app.restore_prompt(text);
         key(&mut app, Key::Ctrl('-'));
-        assert_eq!(app.composer.text(), "prior draft");
+        assert_eq!(app.ui.composer.text(), "prior draft");
         app.restore_prompt(text);
         burst(&mut app, b" edited\r");
         assert_eq!(
@@ -491,7 +542,7 @@ fn fork_app() -> TuiApp {
         }))
         .unwrap();
     }
-    app.active = None;
+    app.session.active = None;
     app
 }
 
@@ -527,31 +578,34 @@ fn short_fork_picker_keeps_the_action_or_clear_hint() {
 fn double_escape_only_arms_on_an_idle_empty_draft() {
     let mut app = fork_app();
     burst(&mut app, b"x\x1b\x1b");
-    assert_eq!(app.composer.text(), "x");
-    assert!(app.menu.is_none());
+    assert_eq!(app.ui.composer.text(), "x");
+    assert!(app.session.menu.is_none());
     key(&mut app, Key::Backspace);
     key(&mut app, Key::Escape);
-    assert!(app.menu.is_none());
+    assert!(app.session.menu.is_none());
     key(&mut app, Key::Left);
     burst(&mut app, b"\x1b[27;1:1u\x1b[27;1:2u\x1b[27;1:2u");
-    assert!(app.menu.is_none());
+    assert!(app.session.menu.is_none());
     let mut out = crate::ShadowDiff::new(Vec::new());
     let later = std::time::Instant::now() + std::time::Duration::from_secs(86_400);
     app.render(later, &mut out).unwrap();
     let screen: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
     assert!(screen.contains("Press Esc again to branch"));
     key(&mut app, Key::Escape);
-    assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (2/2)");
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().title(),
+        "Fork session (2/2)"
+    );
     assert_eq!(app.next_action(), None);
 
     // Dismissing a picker must not count as the first press.
     key(&mut app, Key::Escape);
     key(&mut app, Key::Escape);
-    assert!(app.menu.is_none());
+    assert!(app.session.menu.is_none());
     app.admitted(ion_session::TurnId(3));
     key(&mut app, Key::Escape);
     assert_eq!(app.next_action(), Some(Action::Interrupt));
-    assert!(app.armed.is_none());
+    assert!(app.session.armed.is_none());
 }
 
 #[test]
@@ -575,9 +629,15 @@ fn fork_up_edits_the_previous_prompt() {
 fn fork_menu_opens_at_latest_and_returns_matching_target() {
     let mut app = fork_app();
     burst(&mut app, b"/fork\r");
-    assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (2/2)");
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().title(),
+        "Fork session (2/2)"
+    );
     burst(&mut app, "Δ.RS".as_bytes());
-    assert_eq!(app.menu.as_ref().unwrap().title(), "Fork session (1/1)");
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().title(),
+        "Fork session (1/1)"
+    );
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(std::time::Instant::now(), &mut out).unwrap();
     key(&mut app, Key::Enter);

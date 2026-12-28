@@ -111,20 +111,21 @@ impl Menu {
 
 impl TuiApp {
     pub(in crate::app) fn providers(&mut self, host: &impl TuiHost, preferred: Option<String>) {
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
         let mut providers = match host.providers() {
             Ok(rows) if rows.is_empty() => {
-                self.actions.push_back(super::Action::ShowLogin);
+                self.session.actions.push_back(super::Action::ShowLogin);
                 return;
             }
             Ok(rows) => rows,
             Err(err) => {
-                self.warning = Some(err);
+                self.session.warning = Some(err);
                 return;
             }
         };
         let current = self
             .session
+            .snapshot
             .settings
             .as_ref()
             .map(|s| s.model.provider.0.as_str());
@@ -143,10 +144,10 @@ impl TuiApp {
             rows.push(row(Choice::Provider(p), label));
         }
         rows.push(row(Choice::AddProvider, "+ Add custom provider"));
-        self.status = None;
+        self.ui.status = None;
         self.open_menu(MenuScreen::Providers, rows, active);
         if selected.is_some()
-            && let Some(menu) = &mut self.menu
+            && let Some(menu) = &mut self.session.menu
         {
             menu.filter(selected);
         }
@@ -157,7 +158,7 @@ impl TuiApp {
         // Saving a connection isn't permission to contact it or submit a held draft.
         // On first run, offer the next explicit action and keep Providers behind Esc.
         if self.current_model().is_none()
-            && let Some(menu) = &self.menu
+            && let Some(menu) = &self.session.menu
             && let Some(Choice::Provider(p)) = menu.picker.selected().map(|r| &r.id)
             && p.id == id
         {

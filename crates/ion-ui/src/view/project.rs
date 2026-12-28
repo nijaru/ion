@@ -205,11 +205,12 @@ fn plain(out: &mut Rows, text: &str, style: Style, w: u16, at: usize) {
     out.literal(text, style, &Row::default(), &Row::default(), w, at);
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum ItemGroup {
     Message,
     OperatorOutput,
     Tool,
+    #[default]
     Other,
 }
 

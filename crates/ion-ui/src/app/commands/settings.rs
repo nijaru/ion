@@ -125,13 +125,13 @@ impl Setting {
 
     pub(in crate::app) fn lock_reason(self, app: &TuiApp) -> Option<&'static str> {
         match self {
-            Ui(AutoCompact) if app.auto_compact_locked => {
+            Ui(AutoCompact) if app.ui.auto_compact_locked => {
                 Some("Auto-compaction disabled by --no-compaction")
             }
-            Ui(Hints) if app.hints_override.is_some() => {
+            Ui(Hints) if app.ui.hints_override.is_some() => {
                 Some("Compaction hints locked by command-line flags")
             }
-            Tool(tool) if !app.editable_tools.contains(&tool) => Some(match tool {
+            Tool(tool) if !app.ui.editable_tools.contains(&tool) => Some(match tool {
                 FileSearch => "File search tools fixed by launch options",
                 CodeExec => "Code Mode is fixed by launch options",
                 WebSearch => "Web search is fixed by launch options",
@@ -228,8 +228,8 @@ impl Menu {
 
 impl TuiApp {
     pub(in crate::app) fn attach_tools(&mut self, session: &Session, host: &impl TuiHost) {
-        self.catalog = session.catalog().clone();
-        self.editable_tools = Setting::all()
+        self.ui.catalog = session.catalog().clone();
+        self.ui.editable_tools = Setting::all()
             .filter_map(|setting| match setting {
                 Tool(tool) if !host.tool_locked(tool) => Some(tool),
                 _ => None,
@@ -245,17 +245,17 @@ impl TuiApp {
                 available: setting.lock_reason(self).is_none(),
             })
             .collect();
-        self.status = None;
+        self.ui.status = None;
         self.open_menu(MenuScreen::Settings, rows, None);
     }
 
     pub(in crate::app) fn change_setting(&mut self, setting: Setting, requested: Option<bool>) {
         if let Some(reason) = setting.lock_reason(self) {
-            self.status = Some(reason.into());
+            self.ui.status = Some(reason.into());
             return;
         }
         let mut prefs = self.ui_prefs();
-        let current = setting.enabled(prefs, &self.catalog.active());
+        let current = setting.enabled(prefs, &self.ui.catalog.active());
         let enabled = requested.unwrap_or(current != Some(true));
         if current == Some(enabled) {
             return;
@@ -263,9 +263,11 @@ impl TuiApp {
         let pref = match setting {
             Tool(tool) => {
                 if self.busy() {
-                    self.status = Some("Change tools when the session is idle".into());
+                    self.ui.status = Some("Change tools when the session is idle".into());
                 } else {
-                    self.actions.push_back(Action::SetTool(tool, enabled));
+                    self.session
+                        .actions
+                        .push_back(Action::SetTool(tool, enabled));
                 }
                 return;
             }
@@ -273,7 +275,7 @@ impl TuiApp {
         };
         *pref.flag(&mut prefs) = enabled;
         self.apply_ui_prefs(prefs);
-        self.status = if pref == ShowThinking && self.menu.is_none() {
+        self.ui.status = if pref == ShowThinking && self.session.menu.is_none() {
             Some(
                 match (enabled, self.inline()) {
                     (true, true) => "Thinking shown · F10 for full history",
@@ -285,8 +287,9 @@ impl TuiApp {
         } else {
             None
         };
-        self.actions
+        self.session
+            .actions
             .retain(|a| !matches!(a, Action::SaveUiPrefs(_)));
-        self.actions.push_back(Action::SaveUiPrefs(prefs));
+        self.session.actions.push_back(Action::SaveUiPrefs(prefs));
     }
 }

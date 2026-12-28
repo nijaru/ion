@@ -104,7 +104,7 @@ impl TuiApp {
         if matches!(key, Key::PageUp | Key::PageDown) {
             self.prepare_picker_page();
         }
-        let Some(menu) = &mut self.menu else {
+        let Some(menu) = &mut self.session.menu else {
             return false;
         };
         let binding = menu.binding(key);
@@ -114,7 +114,7 @@ impl TuiApp {
                 MenuScreen::Settings | MenuScreen::Models(_) | MenuScreen::Scoped(_)
             )
         {
-            self.status = None;
+            self.ui.status = None;
             menu.warning = None;
         }
         if !matches!(binding, Binding::Confirm(Activation::SaveScope)) {
@@ -126,7 +126,7 @@ impl TuiApp {
             Binding::Input(key) => menu.input(key),
             Binding::Scroll(delta) => menu.picker.scroll_by(delta),
             Binding::Close => {
-                self.menu = menu.parent.take().map(|mut parent| {
+                self.session.menu = menu.parent.take().map(|mut parent| {
                     parent.picker.invalidate_paint();
                     if let MenuScreen::Models(browser) = &mut parent.screen {
                         browser.restore();
@@ -134,12 +134,12 @@ impl TuiApp {
                     *parent
                 });
             }
-            Binding::EditList => self.actions.push_back(Action::ScopedModels),
+            Binding::EditList => self.session.actions.push_back(Action::ScopedModels),
             Binding::FilterProvider => self.choose_model_provider(),
             Binding::Providers => {
                 // Browsing a provider already has a provider list above it.
                 if let Some(mut manage) = menu.parent.take() {
-                    self.menu = manage.parent.take().map(|mut parent| {
+                    self.session.menu = manage.parent.take().map(|mut parent| {
                         parent.picker.invalidate_paint();
                         *parent
                     });
@@ -148,6 +148,7 @@ impl TuiApp {
                 let preferred = if menu.query.is_empty()
                     && self
                         .session
+                        .snapshot
                         .settings
                         .as_ref()
                         .is_some_and(|s| !s.model_available)
@@ -156,7 +157,7 @@ impl TuiApp {
                 } else {
                     menu.provider_id()
                 };
-                self.actions.push_back(Action::Providers(preferred));
+                self.session.actions.push_back(Action::Providers(preferred));
             }
             Binding::Session(op) => self.session_op(op),
             Binding::ToggleThinking => {
@@ -167,11 +168,13 @@ impl TuiApp {
     }
 
     fn confirm_menu(&mut self, activation: Activation) {
-        let Some(menu) = &mut self.menu else { return };
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
         // Saving the draft is a batch barrier, not an action on the cursor.
         // It remains possible even when the current search has no matches.
         if matches!(activation, Activation::SaveScope) {
-            self.actions.extend(menu.save_scope());
+            self.session.actions.extend(menu.save_scope());
             return;
         }
         let row = menu.picker.painted_selection();
@@ -183,10 +186,10 @@ impl TuiApp {
         let available = row.is_some_and(|row| row.available);
         match (activation, row.map(|row| row.id.clone())) {
             (Activation::Scope(edit), selected) => {
-                menu.edit_scope(edit, selected, &mut self.model_scope);
+                menu.edit_scope(edit, selected, &mut self.session.model_scope);
             }
             (Activation::Favorite(edit), Some(Choice::Model(id))) => {
-                self.actions.extend(menu.favorite(edit, &id));
+                self.session.actions.extend(menu.favorite(edit, &id));
             }
             (Activation::Setting(requested), Some(Choice::Setting(setting))) => {
                 self.change_setting(setting, requested);
@@ -200,7 +203,9 @@ impl TuiApp {
     }
 
     fn select_choice(&mut self, choice: Choice, select: Selection) {
-        let Some(menu) = &mut self.menu else { return };
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
         if matches!(menu.screen, MenuScreen::Help | MenuScreen::SessionInfo) {
             return;
         }
@@ -209,7 +214,7 @@ impl TuiApp {
             Choice::ModelProvider(provider) => {
                 if let Some(mut parent) = menu.parent.take() {
                     parent.filter_provider(provider);
-                    self.menu = Some(*parent);
+                    self.session.menu = Some(*parent);
                 }
                 return;
             }
@@ -236,24 +241,26 @@ impl TuiApp {
             Choice::Thinking(level)
                 if matches!(select, Selection::Save | Selection::RemoveDefault) =>
             {
-                let saved = self.session.meta.marks_default(level);
+                let saved = self.session.snapshot.meta.marks_default(level);
                 match level {
                     Some(_) if save && !saved => {
-                        self.actions.push_back(Action::SaveThinking(level))
+                        self.session.actions.push_back(Action::SaveThinking(level))
                     }
-                    _ if !save && saved => self.actions.push_back(Action::SaveThinking(None)),
+                    _ if !save && saved => {
+                        self.session.actions.push_back(Action::SaveThinking(None))
+                    }
                     _ => {}
                 }
                 return;
             }
             Choice::Thinking(level) => Action::Think(level),
             Choice::Session(id) => {
-                self.menu = None;
+                self.session.menu = None;
                 self.switch_to(Some(id));
                 return;
             }
             Choice::Stay => {
-                self.menu = None;
+                self.session.menu = None;
                 return;
             }
             Choice::Discard(target) => target.map_or(Action::New, Action::Switch),
@@ -286,7 +293,7 @@ impl TuiApp {
                     label: target.to_owned(),
                     available: true,
                 };
-                self.status = None;
+                self.ui.status = None;
                 return self.open_menu(MenuScreen::ControlInput, vec![row], None);
             }
             Choice::SendLine(_) if menu.warning.is_some() || menu.query.is_empty() => return,
@@ -301,18 +308,18 @@ impl TuiApp {
             Choice::Collect(id) => Action::Interact { id, input: None },
             Choice::StopJob(id) => Action::StopJob(id),
             Choice::Command(id) => {
-                self.menu = None;
+                self.session.menu = None;
                 self.set_mode(crate::Mode::Viewer);
-                let header = self.transcript.operator_source(id).unwrap_or(id);
-                self.viewport.focus_item(header);
+                let header = self.session.transcript.operator_source(id).unwrap_or(id);
+                self.session.viewport.focus_item(header);
                 self.open_selected_log(id);
                 return;
             }
             Choice::Change(id) => return self.open_change(id, select == Selection::Revise),
             Choice::Recall(recall) => {
-                self.menu = None;
-                if !self.composer.recall_entry(recall.entry.clone()) {
-                    self.status = Some(prompts::EDITED_RECALL.into());
+                self.session.menu = None;
+                if !self.ui.composer.recall_entry(recall.entry.clone()) {
+                    self.ui.status = Some(prompts::EDITED_RECALL.into());
                 }
                 self.dismiss_complete();
                 return;
@@ -321,8 +328,8 @@ impl TuiApp {
         };
         // Keep the line in its own editor until admission, never the prompt.
         if !action.sends_line() {
-            self.menu = None;
+            self.session.menu = None;
         }
-        self.actions.push_back(action);
+        self.session.actions.push_back(action);
     }
 }

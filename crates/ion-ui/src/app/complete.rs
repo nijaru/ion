@@ -138,6 +138,11 @@ struct Painted {
     path: String,
 }
 
+pub(super) struct Page {
+    window: Window,
+    file: Option<Painted>,
+}
+
 #[derive(Default)]
 pub(super) struct Complete {
     token: Option<Token>,
@@ -218,12 +223,7 @@ impl Complete {
         }
     }
 
-    pub(super) fn reveal(&mut self, height: usize) {
-        self.window
-            .reveal(self.selected, self.choices.len(), self.visible(height));
-    }
-
-    pub(super) fn paint(&mut self, frame: &mut Frame, mut area: Range<u16>) {
+    pub(super) fn paint(&self, frame: &mut Frame, mut area: Range<u16>) -> Page {
         if self.visible(area.len()) < area.len() {
             area.end -= 1;
             let count = format!("{}/{}", self.selected + 1, self.choices.len());
@@ -234,7 +234,8 @@ impl Complete {
                 crate::view::style::DIM,
             );
         }
-        let range = self.window.range(self.choices.len(), area.len());
+        let mut window = self.window;
+        let range = window.reveal(self.selected, self.choices.len(), area.len());
         if matches!(self.token, Some(Token::Argument("/model", _))) && !range.is_empty() {
             for (y, i) in area.zip(range) {
                 self.args.models.paint(
@@ -251,7 +252,7 @@ impl Complete {
                     },
                 );
             }
-            return;
+            return Page { window, file: None };
         }
         let entries: Vec<_> = self.choices[range.clone()]
             .iter()
@@ -287,18 +288,25 @@ impl Complete {
             &rows,
             self.empty_text(),
         );
-        if frame.size().0 > 2
+        let file = if frame.size().0 > 2
             && range.contains(&self.selected)
             && let Some(Token::File { range, .. }) = &self.token
             && let Some(path) = self.selected_file()
         {
-            self.choice.stage(
-                frame,
-                Painted {
-                    range: range.clone(),
-                    path: path.into(),
-                },
-            );
+            Some(Painted {
+                range: range.clone(),
+                path: path.into(),
+            })
+        } else {
+            None
+        };
+        Page { window, file }
+    }
+
+    pub(super) fn commit(&mut self, frame: &mut Frame, page: Page) {
+        self.window = page.window;
+        if let Some(file) = page.file {
+            self.choice.stage(frame, file);
         } else {
             self.invalidate_paint();
         }
@@ -411,18 +419,23 @@ impl Complete {
 
 impl TuiApp {
     pub(super) fn dismiss_complete(&mut self) {
-        self.complete.dismiss(&self.composer);
-        self.scheduler.immediate();
+        self.session.complete.dismiss(&self.ui.composer);
+        self.session.scheduler.immediate();
     }
 
     pub(super) fn invalidate_resources(&mut self) {
-        self.complete.cwd = None;
+        self.session.complete.cwd = None;
         self.update_complete();
     }
 
     pub(super) fn update_complete(&mut self) {
-        let cwd = self.session.settings.as_ref().map(|s| s.cwd.as_path());
-        let c = &mut self.complete;
+        let cwd = self
+            .session
+            .snapshot
+            .settings
+            .as_ref()
+            .map(|s| s.cwd.as_path());
+        let c = &mut self.session.complete;
         let moved = c.cwd.as_deref() != cwd;
         if moved {
             c.cwd = cwd.map(Path::to_path_buf);
@@ -436,21 +449,21 @@ impl TuiApp {
             if !c.dismissed {
                 c.token = None;
             }
-            self.pending.skill.clear();
+            self.session.pending.skill.clear();
         }
         if self.surface() != super::Surface::Draft {
             return;
         }
-        if self.attachment.is_some()
-            || self.composer.previewing()
-            || self.composer.literal()
+        if self.session.attachment.is_some()
+            || self.ui.composer.previewing()
+            || self.ui.composer.literal()
             || self.shell_draft().is_some()
         {
             self.dismiss_complete();
             return;
         }
-        let token = Token::at(&self.composer);
-        let c = &mut self.complete;
+        let token = Token::at(&self.ui.composer);
+        let c = &mut self.session.complete;
         if c.token == token {
             return;
         }
@@ -478,36 +491,38 @@ impl TuiApp {
         id: u64,
         rows: Result<Vec<super::SkillCommand>, String>,
     ) {
-        if self.complete.cwd_gen != id {
+        if self.session.complete.cwd_gen != id {
             return;
         }
-        self.complete.skills = Some(rows.map(|mut rows| {
+        self.session.complete.skills = Some(rows.map(|mut rows| {
             rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             rows
         }));
-        if !self.complete.dismissed && matches!(self.complete.token, Some(Token::Skill(_))) {
-            self.complete.rebuild(None);
+        if !self.session.complete.dismissed
+            && matches!(self.session.complete.token, Some(Token::Skill(_)))
+        {
+            self.session.complete.rebuild(None);
         }
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
     }
 
     pub(super) fn file_scan(&self) -> Option<(u64, &Path, &str)> {
-        let c = &self.complete;
+        let c = &self.session.complete;
         let Token::File { query, .. } = c.token.as_ref()? else {
             return None;
         };
-        let cwd = self.session.settings.as_ref()?.cwd.as_path();
+        let cwd = self.session.snapshot.settings.as_ref()?.cwd.as_path();
         (c.cwd.as_deref() == Some(cwd)).then_some((c.scan?, cwd, query))
     }
 
     pub(super) fn files_loaded(&mut self, id: u64, files: Vec<String>) {
         if self.file_scan().is_some_and(|(scan, ..)| scan == id) {
-            let c = &mut self.complete;
+            let c = &mut self.session.complete;
             let selected = c.selected_file().map(str::to_owned);
             c.scan = None;
             c.files = Some(files);
             c.rebuild(selected.as_deref());
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
         }
     }
 
@@ -515,12 +530,14 @@ impl TuiApp {
         if !matches!(
             key,
             BACK | Key::Up | Key::Down | Key::PageUp | Key::PageDown | COMPLETE | SEND | QUEUE
-        ) || self.complete.len() == 0
+        ) || self.session.complete.len() == 0
         {
             return false;
         }
-        let (_, visible) = self.draft_page();
-        self.complete.key(&mut self.composer, key, visible)
+        let visible = self.draft_layout().popup_len();
+        self.session
+            .complete
+            .key(&mut self.ui.composer, key, visible)
     }
 }
 

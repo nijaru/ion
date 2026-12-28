@@ -19,7 +19,7 @@ fn row(frame: &Frame, y: u16) -> String {
 #[test]
 fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
     let mut help = TuiApp::new(38, 12);
-    help.composer.insert("/help");
+    help.ui.composer.insert("/help");
     help.submit_command();
     let layout = help.dock_layout();
     let frame = help.frame(&layout);
@@ -51,7 +51,10 @@ fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
                     .clone()
                     .any(|y| row(&frame, y).contains("Esc"))
             );
-            if matches!(app.menu.as_ref().unwrap().screen, MenuScreen::Models(_)) {
+            if matches!(
+                app.session.menu.as_ref().unwrap().screen,
+                MenuScreen::Models(_)
+            ) {
                 assert!((0..8).any(|y| {
                     let line = row(&frame, y);
                     line.contains("› ✓")
@@ -67,8 +70,8 @@ fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
 #[test]
 fn picker_hints_tighten_before_losing_actions() {
     let mut app = TuiApp::new(50, 24);
-    app.editable_tools.push(crate::ToolSetting::CodeExec);
-    app.composer.insert("/settings");
+    app.ui.editable_tools.push(crate::ToolSetting::CodeExec);
+    app.ui.composer.insert("/settings");
     app.submit_command();
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
@@ -86,8 +89,8 @@ fn picker_hints_tighten_before_losing_actions() {
 #[test]
 fn prompt_hints_follow_the_filtered_history_and_navigation_bounds() {
     let mut app = TuiApp::new(80, 24);
-    app.composer.remember("older".into()).unwrap();
-    app.composer.remember("recent".into()).unwrap();
+    app.ui.composer.remember("older".into()).unwrap();
+    app.ui.composer.remember("recent".into()).unwrap();
     app.key(Key::Ctrl('r'));
     let hints = |app: &mut TuiApp| {
         let layout = app.dock_layout();
@@ -140,7 +143,7 @@ fn interactive_lists_share_a_compact_page_without_padding_short_catalogs() {
                 .collect();
             app.open_menu(kind, rows, None);
             let dock = app.dock_layout().dock.unwrap();
-            let menu = app.menu.as_ref().unwrap();
+            let menu = app.session.menu.as_ref().unwrap();
             if matches!(menu.screen, MenuScreen::Help | MenuScreen::SessionInfo) {
                 assert!(dock.choices() >= n.min(20), "{}", menu.title());
             } else {
@@ -195,7 +198,7 @@ fn model_pickers_fit_small_catalogs_and_page_large_ones() {
             }
             app.key(Key::PageDown);
             assert_eq!(
-                app.menu.as_ref().unwrap().picker.position(),
+                app.session.menu.as_ref().unwrap().picker.position(),
                 Some((count.min(13), count))
             );
         }
@@ -229,7 +232,7 @@ fn model_reorder_hint_requires_another_visible_favorite() {
     ] {
         let mut app = TuiApp::new(width, 18);
         app.start_models(query);
-        app.menu.as_mut().unwrap().active = Some(Choice::Model(active.into()));
+        app.session.menu.as_mut().unwrap().active = Some(Choice::Model(active.into()));
         let token = app.models_request().unwrap();
         app.load_models(token, &Host, Some(Ok(())));
         let layout = app.dock_layout();
@@ -276,7 +279,7 @@ fn model_hints_offer_management_without_matches_and_filter_only_multiple_provide
             })
             .collect();
         app.open_menu(MenuScreen::Models(Default::default()), rows, None);
-        app.menu.as_mut().unwrap().paste("missing");
+        app.session.menu.as_mut().unwrap().paste("missing");
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         let hints = layout
@@ -336,8 +339,8 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
             available: true,
         }];
         if matches!(kind, MenuScreen::Settings) {
-            app.editable_tools.push(crate::ToolSetting::CodeExec);
-            app.composer.insert("/settings");
+            app.ui.editable_tools.push(crate::ToolSetting::CodeExec);
+            app.ui.composer.insert("/settings");
             app.submit_command();
         } else {
             app.open_menu(kind, rows, None);
@@ -374,7 +377,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
     assert!(!hint.contains("Ctrl+E"));
     assert!(!hint.contains("Enter select"));
 
-    let MenuScreen::Models(browser) = &mut app.menu.as_mut().unwrap().screen else {
+    let MenuScreen::Models(browser) = &mut app.session.menu.as_mut().unwrap().screen else {
         panic!()
     };
     browser
@@ -396,8 +399,8 @@ fn phone_docks_reserve_the_caret_failure_and_primary_action_before_chrome() {
         for mode in [Mode::Inline, Mode::Fullscreen] {
             let mut app = TuiApp::new(w, 6);
             app.set_mode(mode);
-            app.composer.insert(&"many lines\n".repeat(20));
-            app.status = Some("Failed to save the current session in this folder".into());
+            app.ui.composer.insert(&"many lines\n".repeat(20));
+            app.ui.status = Some("Failed to save the current session in this folder".into());
             let layout = app.dock_layout();
             let frame = app.frame(&layout);
             assert!(frame.cursor().is_some());
@@ -411,7 +414,7 @@ fn phone_docks_reserve_the_caret_failure_and_primary_action_before_chrome() {
                 }],
                 None,
             );
-            app.menu.as_mut().unwrap().warning = Some("Save failed".into());
+            app.session.menu.as_mut().unwrap().warning = Some("Save failed".into());
             let layout = app.dock_layout();
             let frame = app.frame(&layout);
             let screen = (0..6)
@@ -437,7 +440,7 @@ fn searchable_menus_share_clear_back_and_cancel_keys_and_hints() {
         row(&frame, layout.footer.start)
     };
     app.scoped_models(&()).unwrap();
-    let scoped = app.menu.take().unwrap().screen;
+    let scoped = app.session.menu.take().unwrap().screen;
     for screen in [
         MenuScreen::Models(Default::default()),
         scoped,
@@ -456,17 +459,20 @@ fn searchable_menus_share_clear_back_and_cancel_keys_and_hints() {
         MenuScreen::SessionInfo,
     ] {
         app.open_menu(screen, vec![], None);
-        let kind = app.menu.as_ref().unwrap().title();
+        let kind = app.session.menu.as_ref().unwrap().title();
         for key in [Key::Escape, Key::Ctrl('u')] {
             app.key(Key::Char('x'));
             assert!(hints(&mut app).contains("Esc clear"), "{kind:?}");
             app.key(key);
-            assert!(app.menu.as_ref().unwrap().query.is_empty(), "{kind:?}");
+            assert!(
+                app.session.menu.as_ref().unwrap().query.is_empty(),
+                "{kind:?}"
+            );
             assert!(hints(&mut app).contains("Esc close"), "{kind:?}");
         }
         app.key(Key::Char('x'));
         app.key(Key::Ctrl('c'));
-        assert!(app.menu.is_none(), "{kind:?}");
+        assert!(app.session.menu.is_none(), "{kind:?}");
     }
 }
 
@@ -534,7 +540,7 @@ fn menus_preserve_the_inline_screen_and_caret() {
         };
         paint(&mut app, &mut out);
         for _ in 0..opens {
-            app.composer.insert("/settings");
+            app.ui.composer.insert("/settings");
             app.submit_command();
             paint(&mut app, &mut out);
             app.step(TermEvent::Key(Key::Escape), None).unwrap();
@@ -542,7 +548,7 @@ fn menus_preserve_the_inline_screen_and_caret() {
             app.step(TermEvent::Key(Key::Char('a')), None).unwrap();
             paint(&mut app, &mut out);
             app.step(TermEvent::Key(Key::Ctrl('r')), None).unwrap();
-            assert!(app.menu.is_some());
+            assert!(app.session.menu.is_some());
             paint(&mut app, &mut out);
             app.step(TermEvent::Key(Key::Escape), None).unwrap();
             paint(&mut app, &mut out);
@@ -569,7 +575,7 @@ fn settings_pages_use_the_new_height_before_a_resize_repaints() {
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = TuiApp::new(48, 28);
         app.set_mode(mode);
-        app.composer.insert("/settings");
+        app.ui.composer.insert("/settings");
         app.submit_command();
         let layout = app.dock_layout();
         app.frame(&layout);
@@ -584,7 +590,7 @@ fn settings_pages_use_the_new_height_before_a_resize_repaints() {
             let Body::Picker { list, .. } = &layout.dock.as_ref().unwrap().body else {
                 panic!()
             };
-            let picker = &app.menu.as_ref().unwrap().picker;
+            let picker = &app.session.menu.as_ref().unwrap().picker;
             let expected = if height == 8 {
                 list.len() + 1
             } else {
@@ -607,12 +613,12 @@ fn settings_filter_by_section_without_toggling() {
         ("context", 2, "Auto-compaction"),
     ] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.insert("/settings");
+        app.ui.composer.insert("/settings");
         app.submit_command();
         for c in query.chars() {
             app.key(Key::Char(c));
         }
-        let menu = app.menu.as_ref().unwrap();
+        let menu = app.session.menu.as_ref().unwrap();
         assert_eq!(menu.picker.len(), count);
         assert_eq!(menu.picker.rows()[0].label, first);
         assert!(app.next_action().is_none());
@@ -627,7 +633,7 @@ fn settings_filter_and_help_stay_put_as_results_narrow() {
     {
         let mut app = TuiApp::new(width, 17);
         app.set_mode(mode);
-        app.composer.insert("/settings");
+        app.ui.composer.insert("/settings");
         app.submit_command();
         let position = |app: &mut TuiApp| {
             let layout = app.dock_layout();
@@ -645,7 +651,15 @@ fn settings_filter_and_help_stay_put_as_results_narrow() {
             app.key(Key::Char(c));
             assert_eq!(position(&mut app), initial);
         }
-        assert!(app.menu.as_ref().unwrap().picker.selected().is_none());
+        assert!(
+            app.session
+                .menu
+                .as_ref()
+                .unwrap()
+                .picker
+                .selected()
+                .is_none()
+        );
         app.key(Key::Escape);
         assert_eq!(position(&mut app), initial);
     }
@@ -655,13 +669,13 @@ fn settings_filter_and_help_stay_put_as_results_narrow() {
 fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     let mut app = TuiApp::new(90, 24);
     app.set_mode(Mode::Fullscreen);
-    app.usage.totals = ion_ai::Usage {
+    app.session.usage.totals = ion_ai::Usage {
         input: 12,
         output: 5,
         cache_read: 6,
         ..Default::default()
     };
-    app.usage.last = Some(app.usage.totals);
+    app.session.usage.last = Some(app.session.usage.totals);
     let mut out = ShadowDiff::new(Vec::new());
     let mut render = |app: &mut TuiApp| {
         app.render(Instant::now(), &mut out).unwrap();
@@ -671,7 +685,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
             .collect::<Vec<_>>()
     };
     let key = |app: &mut TuiApp, k| app.step(TermEvent::Key(k), None).unwrap();
-    app.composer.insert("/settings");
+    app.ui.composer.insert("/settings");
     app.submit_command();
     for _ in 0..5 {
         key(&mut app, Key::Down);
@@ -688,7 +702,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     );
 
     key(&mut app, Key::Char(' '));
-    assert!(!app.tool_display.grouped);
+    assert!(!app.ui.tool_display.grouped);
     assert_eq!(
         app.next_action(),
         Some(crate::Action::SaveUiPrefs(app.ui_prefs()))
@@ -696,36 +710,36 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     key(&mut app, Key::Down);
     render(&mut app);
     key(&mut app, Key::Left);
-    assert!(!app.tool_display.inline_diffs);
+    assert!(!app.ui.tool_display.inline_diffs);
     key(&mut app, Key::Left);
-    assert!(!app.tool_display.inline_diffs);
+    assert!(!app.ui.tool_display.inline_diffs);
     for _ in 0..3 {
         key(&mut app, Key::Down);
     }
     render(&mut app);
     key(&mut app, Key::Right);
-    assert!(app.status_options.show_tokens);
+    assert!(app.ui.status_options.show_tokens);
 
     for c in "cache".chars() {
         key(&mut app, Key::Char(c));
     }
     let rows = render(&mut app);
-    assert_eq!(app.menu.as_ref().unwrap().query, "cache");
+    assert_eq!(app.session.menu.as_ref().unwrap().query, "cache");
     assert!(
         rows.iter()
             .any(|s| s.contains("Show the last request’s cache hit rate"))
     );
     key(&mut app, Key::Enter);
-    assert!(app.status_options.show_cache_hit);
-    assert_eq!(app.menu.as_ref().unwrap().query, "cache");
+    assert!(app.ui.status_options.show_cache_hit);
+    assert_eq!(app.session.menu.as_ref().unwrap().query, "cache");
     assert!(!render(&mut app).last().unwrap().contains("CH"));
     key(&mut app, Key::Ctrl('t'));
-    assert!(app.thinking);
-    assert_eq!(app.menu.as_ref().unwrap().query, "cache");
+    assert!(app.ui.thinking);
+    assert_eq!(app.session.menu.as_ref().unwrap().query, "cache");
     key(&mut app, Key::Escape);
-    assert!(app.menu.as_ref().unwrap().query.is_empty());
+    assert!(app.session.menu.as_ref().unwrap().query.is_empty());
     key(&mut app, Key::Escape);
-    assert!(app.menu.is_none());
+    assert!(app.session.menu.is_none());
     assert!(
         render(&mut app)
             .last()
@@ -733,7 +747,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
             .contains("↑12 ↓5 · CH50.0%")
     );
     key(&mut app, Key::Ctrl('t'));
-    assert!(!app.thinking);
+    assert!(!app.ui.thinking);
     assert_eq!(
         app.next_action(),
         Some(crate::Action::SaveUiPrefs(app.ui_prefs()))
@@ -743,9 +757,9 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
 #[test]
 fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     let mut app = TuiApp::new(80, 24);
-    app.editable_tools.push(crate::ToolSetting::CodeExec);
+    app.ui.editable_tools.push(crate::ToolSetting::CodeExec);
     app.set_mode(Mode::Fullscreen);
-    app.composer.insert("/settings");
+    app.ui.composer.insert("/settings");
     app.submit_command();
     let mut out = ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
@@ -781,20 +795,20 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     assert!(rows[filter + 2].starts_with(" › Code Mode"));
     assert!(rows[filter].starts_with(" Type to filter"));
     app.key(Key::Up);
-    let picker = &app.menu.as_ref().unwrap().picker;
+    let picker = &app.session.menu.as_ref().unwrap().picker;
     assert_eq!(picker.position(), Some((picker.len(), picker.len())));
     let layout = app.dock_layout();
     let last = app.frame(&layout);
     assert!((0..24).any(|y| row(&last, y).starts_with(" › Compaction hints")));
     app.key(Key::Down);
-    let picker = &app.menu.as_ref().unwrap().picker;
+    let picker = &app.session.menu.as_ref().unwrap().picker;
     assert_eq!(picker.position(), Some((1, picker.len())));
 
     // Narrow layouts retain the current value and the lock state.
     app.resize(32, 24);
-    app.auto_compact_locked = true;
-    app.hints_override = Some(true);
-    app.composer.insert("/settings");
+    app.ui.auto_compact_locked = true;
+    app.ui.hints_override = Some(true);
+    app.ui.composer.insert("/settings");
     app.submit_command();
     app.key(Key::Down);
     let layout = app.dock_layout();
@@ -840,7 +854,7 @@ fn both_composer_surfaces_use_the_same_dock_and_put_the_popup_below_the_draft() 
         assert!(row(frame, 11).starts_with(" › /model"));
         assert!(row(frame, 17).trim().is_empty());
         if mode == Mode::Inline {
-            assert_eq!(app.size.1 - app.dock_layout().live.start, 11);
+            assert_eq!(app.ui.size.1 - app.dock_layout().live.start, 11);
         }
     }
 }
@@ -874,21 +888,21 @@ async fn footer_reserves_adaptive_and_cramped_rows_on_both_surfaces() {
     for mode in [Mode::Inline, Mode::Fullscreen] {
         let mut app = TuiApp::new(80, 24);
         app.set_mode(mode);
-        app.session = crate::app::session::Snapshot::read(&session, &())
+        app.session.snapshot = crate::app::session::Snapshot::read(&session, &())
             .await
             .unwrap();
-        app.session.set_branch(crate::app::session::branch(
-            &app.session.settings.as_ref().unwrap().cwd,
+        app.session.snapshot.set_branch(crate::app::session::branch(
+            &app.session.snapshot.settings.as_ref().unwrap().cwd,
         ));
-        app.usage.totals = Usage {
+        app.session.usage.totals = Usage {
             input: 210_000,
             cache_read: 155_400,
             ..Usage::default()
         };
-        app.usage.last = Some(app.usage.totals);
-        app.usage.cost_usd = 0.039;
+        app.session.usage.last = Some(app.session.usage.totals);
+        app.session.usage.cost_usd = 0.039;
         for (w, h, n) in [(80, 24, 1), (52, 8, 2), (40, 8, 2), (40, 7, 1)] {
-            app.status_options = crate::StatusOptions {
+            app.ui.status_options = crate::StatusOptions {
                 show_tokens: w < 80,
                 show_cache_hit: w < 80,
                 ..Default::default()
@@ -943,7 +957,7 @@ async fn footer_reserves_adaptive_and_cramped_rows_on_both_surfaces() {
             assert_eq!(frame.cursor(), Some((1, layout.footer.start - 2)));
             assert_eq!(frame.cells()[43 * usize::from(w) + x].style, WARN);
         }
-        app.status_options = crate::StatusOptions::default();
+        app.ui.status_options = crate::StatusOptions::default();
         app.resize(80, 24);
         assert_eq!(app.dock_layout().footer, 23..24);
         app.resize(32, 8);
@@ -1000,7 +1014,7 @@ async fn footer_shows_only_active_badges_and_tracks_local_followups() {
     .await
     .unwrap();
     let mut app = TuiApp::new(100, 24);
-    app.session = crate::app::session::Snapshot::read(&s, &Host)
+    app.session.snapshot = crate::app::session::Snapshot::read(&s, &Host)
         .await
         .unwrap();
     let footer = |app: &mut TuiApp| {
@@ -1058,7 +1072,7 @@ fn stopping_times_the_stop_not_the_turn_and_keeps_the_draft_visible() {
     let start = Instant::now();
     app.render(start, &mut out).unwrap();
     app.queue_prompt("local steer".into(), false);
-    app.composer.insert("unsent");
+    app.ui.composer.insert("unsent");
     app.key(Key::Escape);
     for secs in [0, 4] {
         app.render(start + Duration::from_secs(19 + secs), &mut out)
@@ -1086,7 +1100,7 @@ fn conversation_warnings_survive_feedback_but_not_dismissal_or_a_new_turn() {
         "Thinking level: high",
         "Selection saved",
     ] {
-        app.status = Some(feedback.into());
+        app.ui.status = Some(feedback.into());
         let rows = app.status_rows(2, true);
         assert_eq!(rows[0].text(), "Compaction failed: offline");
         assert_eq!(rows[1].text(), feedback);
@@ -1096,10 +1110,10 @@ fn conversation_warnings_survive_feedback_but_not_dismissal_or_a_new_turn() {
         );
     }
     app.key(Key::Char('x'));
-    assert!(app.status.is_none());
-    assert!(app.warning.is_some());
+    assert!(app.ui.status.is_none());
+    assert!(app.session.warning.is_some());
     app.key(Key::Escape);
-    assert!(app.warning.is_none() && app.armed.is_none());
+    assert!(app.session.warning.is_none() && app.session.armed.is_none());
     app.notice(Notice::Lagged { dropped: 2 }).unwrap();
     app.key(Key::Ctrl('o'));
     assert_eq!(
@@ -1107,7 +1121,7 @@ fn conversation_warnings_survive_feedback_but_not_dismissal_or_a_new_turn() {
         "Some session updates were missed"
     );
     app.activate(TurnId(2));
-    assert!(app.warning.is_none());
+    assert!(app.session.warning.is_none());
 }
 
 #[test]
@@ -1116,7 +1130,7 @@ fn model_and_thinking_notices_are_dim_in_both_terminal_modes() {
     for mode in [Mode::Inline, Mode::Fullscreen] {
         app.set_mode(mode);
         for message in ["Model: lab/base", "Thinking level: high"] {
-            app.status = Some(message.into());
+            app.ui.status = Some(message.into());
             let layout = app.dock_layout();
             let frame = app.frame(&layout);
             let y = layout.status_top;
@@ -1166,7 +1180,7 @@ fn queue_previews_are_bounded_and_do_not_edit_recalled_drafts() {
     assert!(app.status_rows(6, true).is_empty());
     app.dequeue();
     assert_eq!(
-        app.composer.text(),
+        app.ui.composer.text(),
         format!("one\ntwo\n\n{long}\n\n1\n\n2\n\n3\n\n4")
     );
 }
@@ -1191,7 +1205,7 @@ fn phone_previews_and_status_wrap_at_word_boundaries() {
     let mut app = TuiApp::new(32, 20);
     app.activate(TurnId(1));
     app.queue_prompt("Keep these words together".into(), false);
-    app.status = Some("The selected model is currently unavailable".into());
+    app.ui.status = Some("The selected model is currently unavailable".into());
     let rows = app.status_rows(6, true);
     assert_eq!(
         rows.iter().map(Row::text).collect::<Vec<_>>(),
@@ -1253,7 +1267,7 @@ fn deferred_transcript_input_is_never_part_of_the_queue() {
                 .join("\n")
         };
         let screen = capture(&mut app);
-        assert_eq!(app.transcript.queued_steers().len(), 1);
+        assert_eq!(app.session.transcript.queued_steers().len(), 1);
         assert!(screen.contains("Accepted: first"), "{screen}");
         let (count, next) = if w == 22 {
             ("2 unsent", "Next: third")
@@ -1264,7 +1278,7 @@ fn deferred_transcript_input_is_never_part_of_the_queue() {
             assert!(screen.contains(label), "missing {label}:\n{screen}");
         }
         app.dequeue();
-        assert_eq!(app.composer.text(), "second\n\nthird");
+        assert_eq!(app.ui.composer.text(), "second\n\nthird");
         let screen = capture(&mut app);
         assert_eq!(app.queued(), 0);
         assert!(
@@ -1290,7 +1304,8 @@ fn narrow_activity_keeps_the_queue_count_in_the_footer() {
 #[test]
 fn grouped_results_leave_room_for_the_next_tool_preview() {
     let preview = |app: &TuiApp, cap| {
-        app.live_rows
+        app.session
+            .live_rows
             .window_rows(&app.inline_window(cap))
             .cloned()
             .collect::<Vec<_>>()
@@ -1305,7 +1320,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         false,
         &(),
     );
-    app.next_item = 1;
+    app.session.next_item = 1;
     for n in 1..=8 {
         let seq = Seq(n + 1);
         app.committed(
@@ -1401,7 +1416,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     app.set_mode(Mode::Viewer);
     app.update_live(Paint::Stream);
     assert_eq!(
-        app.live_rows.slices()[5]
+        app.session.live_rows.slices()[5]
             .iter()
             .map(Row::text)
             .collect::<Vec<_>>(),
@@ -1437,13 +1452,38 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
 }
 
 #[test]
+fn compact_pages_match_the_frame_without_scrolling_during_measurement() {
+    use ion_session::{ActiveTool, LiveTail, Seq};
+
+    let mut app = TuiApp::new(110, 26);
+    app.activate(TurnId(1));
+    app.live(
+        TurnId(1),
+        Seq(0),
+        LiveTail {
+            active_tools: vec![ActiveTool::new("bash: cargo test")],
+            ..Default::default()
+        },
+    );
+    app.ui.composer.insert(&"x\n".repeat(10));
+    app.step(TermEvent::Resize(110, 14), None).unwrap();
+    let layout = app.draft_layout();
+    assert_eq!(layout.input_len(), 2);
+    assert_eq!(app.session.draft_window.range(11, 2), 0..2);
+    app.frame(&layout);
+    assert_eq!(app.session.draft_window.range(11, 2), 9..11);
+    app.step(TermEvent::Key(Key::PageUp), None).unwrap();
+    assert_eq!(app.ui.composer.layout().row, 8);
+}
+
+#[test]
 fn narrow_resize_keeps_the_live_bash_block_out_of_scrollback() {
     use ion_session::{ActiveTool, LiveTail, Seq};
     use ion_tui::screen::PublicationUnit;
 
     let mut app = TuiApp::new(110, 26);
     app.activate(TurnId(1));
-    app.composer.insert(&"x".repeat(400));
+    app.ui.composer.insert(&"x".repeat(400));
     #[derive(Default)]
     struct Sink(std::cell::RefCell<Vec<u8>>);
     impl std::io::Write for &Sink {
@@ -1597,7 +1637,7 @@ fn following_a_running_tool_keeps_its_label_before_the_latest_output() {
                     .clone()
                     .any(|y| row(&frame, y).contains("early"))
             );
-            assert!(!app.viewport.follow_tail());
+            assert!(!app.session.viewport.follow_tail());
         }
     }
 }
@@ -1611,7 +1651,7 @@ fn a_tall_draft_and_steer_do_not_displace_the_running_command() {
         "also check the failing test and report the exact reason".into(),
         false,
     );
-    app.composer.insert("draft\n2\n3\n4\n5\n6\nend");
+    app.ui.composer.insert("draft\n2\n3\n4\n5\n6\nend");
     app.live(
         turn,
         ion_session::Seq(0),
@@ -1640,7 +1680,7 @@ fn a_tall_draft_and_steer_do_not_displace_the_running_command() {
 #[test]
 fn settled_draft_scrolls_before_consuming_the_gap_above_the_composer() {
     let mut app = TuiApp::new(48, 8);
-    app.composer.insert("draft\n2\n3\n4\n5\n6\nend");
+    app.ui.composer.insert("draft\n2\n3\n4\n5\n6\nend");
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     let top = layout.dock.unwrap().top.unwrap();
@@ -1656,27 +1696,27 @@ fn multiline_draft_releases_rows_after_rewrap_deletion_and_submission() {
         app.set_mode(mode);
         let initial = app.dock_layout();
         let initial_cursor = app.frame(&initial).cursor().unwrap();
-        app.composer.insert(&"x".repeat(120));
+        app.ui.composer.insert(&"x".repeat(120));
         let wrapped = app.dock_layout();
         assert_eq!(wrapped.input_len(), 4);
         app.resize(160, 20);
         assert_eq!(app.dock_layout().input_len(), 1);
         app.resize(40, 20);
-        app.composer.insert("\n2\n3\n4\n5\n6\n7\n8");
+        app.ui.composer.insert("\n2\n3\n4\n5\n6\n7\n8");
         let tall = app.dock_layout();
         assert_eq!(tall.input_len(), 6);
         let frame = app.frame(&tall);
         assert_eq!(frame.cursor().unwrap().1, initial_cursor.1);
         assert!(row(&frame, initial_cursor.1 - 5).starts_with("↑"));
-        app.composer.replace(1..app.composer.text().len(), "");
+        app.ui.composer.replace(1..app.ui.composer.text().len(), "");
         let short = app.dock_layout();
         assert_eq!(short.input_len(), 1);
         assert_eq!(short.live, initial.live);
         let frame = app.frame(&short);
         assert!(row(&frame, initial_cursor.1).starts_with(" x"));
-        app.composer.insert("\nnext");
+        app.ui.composer.insert("\nnext");
         assert_eq!(app.dock_layout().input_len(), 2);
-        assert_eq!(app.composer.take(), "x\nnext");
+        assert_eq!(app.ui.composer.take(), "x\nnext");
         let reset = app.dock_layout();
         assert_eq!(reset.live, initial.live);
         assert_eq!(app.frame(&reset).cursor(), Some(initial_cursor));
@@ -1686,20 +1726,21 @@ fn multiline_draft_releases_rows_after_rewrap_deletion_and_submission() {
 #[test]
 fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
     let mut app = TuiApp::new(30, 12);
-    app.composer
+    app.ui
+        .composer
         .insert("one\ntwo\nthree\nfour\nfive\nsix\nseven");
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     assert_eq!(frame.cursor(), Some((6, 9)));
     assert!(row(&frame, 5).starts_with("↑three"));
     assert!(row(&frame, 10).ends_with('─'));
-    app.composer.key(Key::Up);
+    app.ui.composer.key(Key::Up);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     assert!(row(&frame, 9).contains("seven"));
     assert_eq!(frame.cursor().unwrap().1, 8);
     for _ in 0..5 {
-        app.composer.key(Key::Up);
+        app.ui.composer.key(Key::Up);
     }
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
@@ -1725,7 +1766,7 @@ fn live_tail_and_notices_take_only_the_room_above_the_chrome() {
             ..LiveTail::default()
         },
     );
-    app.status = Some("notice".into());
+    app.ui.status = Some("notice".into());
     app.update_live(Paint::Stream);
     let layout = app.dock_layout();
     assert_eq!(layout.live, 1..9);
@@ -1793,7 +1834,7 @@ fn streaming_reply_keeps_its_separator_when_committed() {
         if mode == Mode::Inline {
             assert_eq!(
                 layout
-                    .inline_rows(&app.live_rows)
+                    .inline_rows(&app.session.live_rows)
                     .map(Row::text)
                     .collect::<Vec<_>>(),
                 ["", "Reply"]
@@ -1857,7 +1898,7 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
     use crate::{Action, PickerRow};
 
     let mut app = TuiApp::new(60, 14);
-    app.composer.insert("draft stays safe");
+    app.ui.composer.insert("draft stays safe");
     app.open_menu(
         MenuScreen::Models(Default::default()),
         vec![
@@ -1881,11 +1922,11 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
     app.step(TermEvent::Resize(50, 14), None).unwrap();
     app.step(TermEvent::Key(Key::Enter), None).unwrap();
     assert_eq!(app.next_action(), None);
-    assert!(app.menu.is_some());
+    assert!(app.session.menu.is_some());
 
     // Paste routes to the filter query, never mutating the hidden composer.
     app.step(TermEvent::Paste("beta".into()), None).unwrap();
-    assert_eq!(app.composer.text(), "draft stays safe");
+    assert_eq!(app.ui.composer.text(), "draft stays safe");
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
     assert!(row(frame, 13).contains("Esc"));
@@ -1899,7 +1940,7 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
             save: crate::ModelSave::Remember
         })
     );
-    assert_eq!(app.composer.text(), "draft stays safe");
+    assert_eq!(app.ui.composer.text(), "draft stays safe");
 }
 
 #[test]
@@ -1954,7 +1995,7 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
             }
         }
         let token = app.models_request().unwrap();
-        app.menu.as_mut().unwrap().active =
+        app.session.menu.as_mut().unwrap().active =
             Some(Choice::Model("openai-codex/gpt-6.3-astra".into()));
         let host = Host(std::cell::RefCell::new(catalog));
         app.load_models(token, &host, Some(Ok(())));
@@ -2040,8 +2081,8 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
 fn passive_recovery_notice_wraps_without_hiding_rerun_warning_or_queue_count() {
     let mut app = TuiApp::new(40, 17);
     app.activate(TurnId(1));
-    app.passive = true;
-    app.operator = true;
+    app.session.passive = true;
+    app.session.operator = true;
     app.queue_prompt("one".into(), true);
     app.queue_prompt("two".into(), true);
     let layout = app.dock_layout();
@@ -2068,6 +2109,6 @@ fn composer_rules_distinguish_shell_commands_from_prompts() {
         for y in [dock.top.unwrap(), dock.bottom.unwrap()] {
             assert_eq!(frame.cells()[usize::from(y) * 80].style, expected);
         }
-        app.composer.insert("!pwd");
+        app.ui.composer.insert("!pwd");
     }
 }

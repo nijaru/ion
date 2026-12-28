@@ -9,63 +9,65 @@ use crate::{
 
 impl TuiApp {
     pub(super) fn update_live(&mut self, paint: Paint) {
-        let w = content_width(self.size.0);
-        let thinking = self.thinking;
+        let w = content_width(self.ui.size.0);
+        let thinking = self.ui.thinking;
         let expanded = self.expanded();
-        let grouped = self.tool_display.grouped && !expanded;
+        let grouped = self.ui.tool_display.grouped && !expanded;
         let inline = self.inline();
-        let changed = self
-            .viewport
-            .reflow_live(&mut self.live_rows, |rows, open| {
-                let mut changed = false;
-                if paint == Paint::Stream || self.live_dirty || !rows.fits(w, thinking) {
-                    let batch = open
-                        .filter(|_| grouped)
-                        .map(|b| (b, b.start == self.transcript.items().len()));
-                    changed = rows.update_batch(
-                        self.transcript.live(),
-                        w,
-                        thinking,
-                        self.live_append,
-                        batch,
-                        self.transcript.items().last().and_then(|item| {
-                            matches!(item.kind, ion_session::ItemKind::Operator(_))
-                                .then_some(item.id.seq)
-                        }),
-                    );
-                    self.live_append = true;
-                    self.live_dirty = false;
-                }
-                // The separator occupies a row in both search hits and viewport anchors.
-                // The preceding group can change even without a new stream delta.
-                let lead = rows.first_group().is_some_and(|group| {
-                    let prev = if inline && !thinking && group != ItemGroup::Tool {
-                        Some(self.prev_visible_group)
-                    } else {
-                        last_group(self.transcript.items())
-                    };
-                    group.lead_blank(prev, expanded)
+        let changed =
+            self.session
+                .viewport
+                .reflow_live(&mut self.session.live_rows, |rows, open| {
+                    let mut changed = false;
+                    if paint == Paint::Stream || self.session.live_dirty || !rows.fits(w, thinking)
+                    {
+                        let batch = open
+                            .filter(|_| grouped)
+                            .map(|b| (b, b.start == self.session.transcript.items().len()));
+                        changed = rows.update_batch(
+                            self.session.transcript.live(),
+                            w,
+                            thinking,
+                            self.session.live_append,
+                            batch,
+                            self.session.transcript.items().last().and_then(|item| {
+                                matches!(item.kind, ion_session::ItemKind::Operator(_))
+                                    .then_some(item.id.seq)
+                            }),
+                        );
+                        self.session.live_append = true;
+                        self.session.live_dirty = false;
+                    }
+                    // The separator occupies a row in both search hits and viewport anchors.
+                    // The preceding group can change even without a new stream delta.
+                    let lead = rows.first_group().is_some_and(|group| {
+                        let prev = if inline && !thinking && group != ItemGroup::Tool {
+                            Some(self.session.prev_visible_group)
+                        } else {
+                            last_group(self.session.transcript.items())
+                        };
+                        group.lead_blank(prev, expanded)
+                    });
+                    rows.set_lead(lead) || changed
                 });
-                rows.set_lead(lead) || changed
-            });
-        if changed && let Some(search) = &mut self.search {
+        if changed && let Some(search) = &mut self.session.search {
             search.live_changed();
         }
     }
 
     #[cfg(test)]
     pub(super) fn frame(&mut self, layout: &DockLayout) -> Frame {
-        let (w, h) = self.size;
+        let (w, h) = self.ui.size;
         self.update_search();
         self.frame_into(layout, Frame::new(w, h))
     }
 
     pub(super) fn frame_into(&mut self, layout: &DockLayout, mut frame: Frame) -> Frame {
-        let w = self.size.0;
+        let w = self.ui.size.0;
         let surface = self.surface();
         match surface {
             Surface::Log => {
-                if let Some(log) = &mut self.log {
+                if let Some(log) = &mut self.session.log {
                     log.paint(&mut frame);
                 }
                 return frame;
@@ -75,49 +77,53 @@ impl TuiApp {
         }
         let n = layout.live.len();
         let pad = margin(w);
-        if self.inline() {
-            for (y, row) in layout.live.clone().zip(layout.inline_rows(&self.live_rows)) {
-                frame.put_spans(pad, y, &row.spans, content_width(w));
-            }
-        } else {
+        if !self.inline() {
             self.set_view_geometry();
-            let hit = self.search.as_ref().and_then(super::history::Search::hit);
+            let hit = self
+                .session
+                .search
+                .as_ref()
+                .and_then(super::history::Search::hit);
             let mut y = layout.live.start;
             let mut paint = |row: &crate::view::Row, marked| {
                 frame.set_continuation(y, row.continuation, pad);
                 frame.put_row(pad, y, &row.spans, marked);
                 y += 1;
             };
-            let items = self.transcript.items();
+            let items = self.session.transcript.items();
             if surface != Surface::Viewer
-                && let Some(plan) = self.viewport.follow_window(items, &self.live_rows, n)
+                && let Some(plan) =
+                    self.session
+                        .viewport
+                        .follow_window(items, &self.session.live_rows, n)
             {
-                for row in self.live_rows.window_rows(&plan) {
+                for row in self.session.live_rows.window_rows(&plan) {
                     paint(row, false);
                 }
             } else {
-                self.viewport
-                    .visit(items, self.live_rows.slices(), n, hit, paint);
+                self.session
+                    .viewport
+                    .visit(items, self.session.live_rows.slices(), n, hit, paint);
             }
             if surface == Surface::Draft
                 && n != 0
-                && self.transcript.items().is_empty()
+                && self.session.transcript.items().is_empty()
                 && y == layout.live.start
             {
                 frame.put_spans(pad, y, &footer::header().spans, content_width(w));
             }
-            if let Some(drag) = &self.drag {
+            if let Some(drag) = &self.session.drag {
                 if drag.matches(&frame, &layout.live) {
                     frame.reverse(drag.range());
                 } else {
-                    self.drag = None;
+                    self.session.drag = None;
                 }
             }
-            if let Some(msg) = self.copy_notice {
+            if let Some(msg) = self.session.copy_notice {
                 let y = if surface == Surface::Viewer {
                     0
                 } else {
-                    self.size.1 - 1
+                    self.ui.size.1 - 1
                 };
                 frame.put_str(0, y, &" ".repeat(w.into()), DIM);
                 frame.put_str(0, y, msg, BRAND);
@@ -127,20 +133,26 @@ impl TuiApp {
     }
 
     pub(super) fn set_view_geometry(&mut self) {
-        let w = content_width(self.size.0);
-        if self.mode == super::Mode::Viewer {
-            self.viewport.set_history_geometry(w, self.thinking);
+        let w = content_width(self.ui.size.0);
+        if self.ui.mode == super::Mode::Viewer {
+            self.session
+                .viewport
+                .set_history_geometry(w, self.ui.thinking);
         } else {
-            self.viewport
-                .set_geometry(w, self.expanded, self.thinking, self.tool_display);
+            self.session.viewport.set_geometry(
+                w,
+                self.session.expanded,
+                self.ui.thinking,
+                self.ui.tool_display,
+            );
         }
     }
 
     pub(super) fn viewer_header_rows(&self) -> u16 {
-        let search = u16::from(self.search.is_some());
-        let available = self.size.1.saturating_sub(search);
-        let header = if let Some(notice) = &self.workspace_notice {
-            spans(notice, self.size.0)
+        let search = u16::from(self.session.search.is_some());
+        let available = self.ui.size.1.saturating_sub(search);
+        let header = if let Some(notice) = &self.session.workspace_notice {
+            spans(notice, self.ui.size.0)
                 .take(usize::from(available.min(6)))
                 .count() as u16
         } else {
@@ -152,15 +164,15 @@ impl TuiApp {
     fn paint_viewer_header(&self, frame: &mut Frame, rows: u16) {
         let w = frame.size().0;
 
-        let header = rows - u16::from(self.search.is_some());
-        if let Some(text) = &self.workspace_notice {
+        let header = rows - u16::from(self.session.search.is_some());
+        if let Some(text) = &self.session.workspace_notice {
             for (y, r) in (0..header).zip(spans(text, w)) {
                 frame.put_str(0, y, &text[r], WARN);
             }
         } else if header > 0 {
             frame.put_str(0, 0, &super::history::shortcuts::header(w), DIM);
         }
-        if let Some(search) = &self.search {
+        if let Some(search) = &self.session.search {
             frame.put_str(0, header, &search.header(w), BRAND);
         }
     }

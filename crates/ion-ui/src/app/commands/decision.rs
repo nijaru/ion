@@ -211,11 +211,11 @@ impl TuiApp {
     }
 
     fn set_prompt(&mut self, next: Option<Prompt>) {
-        if self.decision.as_ref().map(Prompt::id) == next.as_ref().map(Prompt::id) {
+        if self.session.decision.as_ref().map(Prompt::id) == next.as_ref().map(Prompt::id) {
             return;
         }
-        self.decision = next;
-        if let Some(menu) = &mut self.menu
+        self.session.decision = next;
+        if let Some(menu) = &mut self.session.menu
             && menu.screen.request().is_some()
         {
             // Keep the cancelled editor in place. Never route a buffered
@@ -223,16 +223,16 @@ impl TuiApp {
             menu.warning = Some("Request closed · Esc to return".into());
             menu.picker.clear_selection();
         }
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
     }
 
     pub(in crate::app) fn show_request(&mut self) {
-        let Some(prompt) = &mut self.decision else {
+        let Some(prompt) = &mut self.session.decision else {
             return;
         };
         let request = RequestScreen {
             id: prompt.id(),
-            view: RequestView::new(&prompt.request, self.size.0),
+            view: RequestView::new(&prompt.request, self.ui.size.0),
         };
         let draft = std::mem::take(&mut prompt.draft);
         let (screen, rows) = match prompt.request.kind {
@@ -249,26 +249,30 @@ impl TuiApp {
             ),
         };
         self.open_menu(screen, rows, None);
-        if let Some(menu) = &mut self.menu {
-            menu.reset_review(self.size);
+        if let Some(menu) = &mut self.session.menu {
+            menu.reset_review(self.ui.size);
             menu.query = draft;
         }
     }
 
     pub(in crate::app) fn reflow_request(&mut self) {
-        if let Some(menu) = &mut self.menu
+        if let Some(menu) = &mut self.session.menu
             && let Some(request) = menu.screen.request_mut()
-            && let Some(prompt) = self.decision.as_ref().filter(|p| p.id() == request.id)
+            && let Some(prompt) = self
+                .session
+                .decision
+                .as_ref()
+                .filter(|p| p.id() == request.id)
         {
-            request.view = RequestView::new(&prompt.request, self.size.0);
-            menu.reset_review(self.size);
+            request.view = RequestView::new(&prompt.request, self.ui.size.0);
+            menu.reset_review(self.ui.size);
         }
     }
 
     // Unlike other pickers, do not stage a selection while a bundled Enter
     // could still be waiting in the event queue or on the terminal itself.
     pub(in crate::app) fn pending_review(&mut self) -> Option<&mut super::Menu> {
-        self.menu.as_mut().filter(|m| {
+        self.session.menu.as_mut().filter(|m| {
             matches!(m.screen, MenuScreen::Review(_))
                 && m.picker.selected().is_some()
                 && m.picker.painted_selection().is_none()
@@ -276,17 +280,23 @@ impl TuiApp {
     }
 
     pub(super) fn request_input(&mut self, key: Key) {
-        let Some(menu) = &mut self.menu else { return };
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
         let review = matches!(menu.screen, MenuScreen::Review(_));
         let Some(request) = menu.screen.request_mut() else {
             return;
         };
-        let prompt = self.decision.as_mut().filter(|p| p.id() == request.id);
+        let prompt = self
+            .session
+            .decision
+            .as_mut()
+            .filter(|p| p.id() == request.id);
         if matches!(key, BACK | CANCEL) {
             if let Some(prompt) = prompt {
                 prompt.draft = std::mem::take(&mut menu.query);
             }
-            self.menu = None;
+            self.session.menu = None;
             return;
         }
         if prompt.is_none() {
@@ -312,11 +322,18 @@ impl TuiApp {
     }
 
     pub(super) fn respond(&mut self, choice: Choice) {
-        let Some(menu) = &mut self.menu else { return };
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
         let Some(request) = menu.screen.request() else {
             return;
         };
-        let Some(prompt) = self.decision.as_ref().filter(|p| p.id() == request.id) else {
+        let Some(prompt) = self
+            .session
+            .decision
+            .as_ref()
+            .filter(|p| p.id() == request.id)
+        else {
             return;
         };
         let decision = match choice {
@@ -325,7 +342,9 @@ impl TuiApp {
             }
             Choice::Decline => Decision::Decline,
             Choice::Deny => Decision::Deny,
-            Choice::Allow if self.size.0 >= 24 && self.size.1 >= 6 && request.view.at_end() => {
+            Choice::Allow
+                if self.ui.size.0 >= 24 && self.ui.size.1 >= 6 && request.view.at_end() =>
+            {
                 Decision::AllowOnce
             }
             _ => return,
@@ -333,7 +352,7 @@ impl TuiApp {
         match prompt.host.respond(request.id, decision) {
             Ok(()) => {
                 let host = prompt.host.clone();
-                self.menu = None;
+                self.session.menu = None;
                 self.refresh_decision(Some(&host));
             }
             Err(err) => menu.warning = Some(err.into()),

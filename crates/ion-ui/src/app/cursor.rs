@@ -22,41 +22,41 @@ impl super::TuiApp {
         live: impl Into<std::sync::Arc<LiveTail>>,
     ) {
         let stamp = (turn, rev);
-        if self.active != Some(turn)
-            || rev < self.transcript.rev()
-            || self.live_stamp.is_some_and(|old| old > stamp)
+        if self.session.active != Some(turn)
+            || rev < self.session.transcript.rev()
+            || self.session.live_stamp.is_some_and(|old| old > stamp)
         {
             return;
         }
         let live = live.into();
-        let old = self.transcript.live();
-        self.live_append &= self.live_stamp == Some(stamp)
+        let old = self.session.transcript.live();
+        self.session.live_append &= self.session.live_stamp == Some(stamp)
             && live.text.starts_with(&old.text)
             && live.reasoning.starts_with(&old.reasoning);
-        self.live_stamp = Some(stamp);
+        self.session.live_stamp = Some(stamp);
         if !live
             .active_tools
             .iter()
             .map(|t| (t.occ, &t.label))
             .eq(old.active_tools.iter().map(|t| (t.occ, &t.label)))
         {
-            self.live_dirty = true;
-            self.scheduler.immediate();
+            self.session.live_dirty = true;
+            self.session.scheduler.immediate();
         }
-        self.transcript.set_live(live);
-        self.scheduler.stream();
+        self.session.transcript.set_live(live);
+        self.session.scheduler.stream();
     }
 
     pub(super) fn clear_live(&mut self) {
-        self.transcript.set_live(LiveTail::default());
-        self.live_stamp = None;
-        self.live_append = false;
-        self.live_dirty = false;
-        self.live_rows = LiveRows::default();
-        if let Some(search) = &mut self.search {
+        self.session.transcript.set_live(LiveTail::default());
+        self.session.live_stamp = None;
+        self.session.live_append = false;
+        self.session.live_dirty = false;
+        self.session.live_rows = LiveRows::default();
+        if let Some(search) = &mut self.session.search {
             search.live_changed();
         }
-        self.viewport.clear_live();
+        self.session.viewport.clear_live();
     }
 
     pub(super) fn sync_status(&mut self, st: &ion_agent::SessionStatus) {
@@ -64,10 +64,10 @@ impl super::TuiApp {
         self.set_compacting(st.compacting);
         if let Some(turn) = st.active_turn() {
             self.activate(turn);
-        } else if let Some(turn) = self.active {
+        } else if let Some(turn) = self.session.active {
             self.settle(turn);
         }
-        self.operator = st.operator();
-        self.passive = st.passive();
+        self.session.operator = st.operator();
+        self.session.passive = st.passive();
     }
 }

@@ -247,7 +247,7 @@ impl Menu {
 
 impl TuiApp {
     pub(super) fn choose_model_provider(&mut self) {
-        let Some(menu) = self.menu.as_ref() else {
+        let Some(menu) = self.session.menu.as_ref() else {
             return;
         };
         let MenuScreen::Models(browser) = &menu.screen else {
@@ -275,7 +275,7 @@ impl TuiApp {
         effort: Option<ion_ai::Effort>,
         pinned: bool,
     ) {
-        let Some(menu) = self.menu.as_ref() else {
+        let Some(menu) = self.session.menu.as_ref() else {
             return;
         };
         let MenuScreen::Models(browser) = &menu.screen else {
@@ -298,7 +298,12 @@ impl TuiApp {
             // Default is the initial cursor for a new route, not an active setting.
             let active = (menu.active.as_ref() == Some(&Choice::Model(id))).then(|| {
                 Choice::Pick(Pick {
-                    effort: self.session.settings.as_ref().and_then(|s| s.effort),
+                    effort: self
+                        .session
+                        .snapshot
+                        .settings
+                        .as_ref()
+                        .and_then(|s| s.effort),
                     ..pick.clone()
                 })
             });
@@ -322,7 +327,7 @@ impl TuiApp {
                 .collect();
             self.push_menu(MenuScreen::Thinking, rows, active);
             if effort.is_some()
-                && let Some(menu) = &mut self.menu
+                && let Some(menu) = &mut self.session.menu
             {
                 menu.filter(Some(Choice::Pick(pick)));
             }
@@ -333,8 +338,8 @@ impl TuiApp {
 
     pub(super) fn finish_pick(&mut self, pick: Pick) {
         if let Some(fast) = pick.fast {
-            self.menu = None;
-            self.actions.push_back(super::Action::Model {
+            self.session.menu = None;
+            self.session.actions.push_back(super::Action::Model {
                 id: pick.id,
                 effort: pick.effort,
                 save: model_save(pick.save, pick.pinned),
@@ -346,7 +351,7 @@ impl TuiApp {
         let active = (current || pick.saved_fast).then(|| {
             Choice::Pick(Pick {
                 fast: Some(if current {
-                    self.session.meta.fast
+                    self.session.snapshot.meta.fast
                 } else {
                     pick.saved_fast
                 }),
@@ -374,7 +379,7 @@ impl TuiApp {
     }
 
     fn open_models(&mut self, filter: Option<String>) {
-        self.status = None;
+        self.ui.status = None;
         let browser = ModelBrowser {
             filter,
             ..Default::default()
@@ -388,13 +393,14 @@ impl TuiApp {
 
     pub(in crate::app) fn start_models(&mut self, query: &str) {
         self.open_models(None);
-        if let Some(menu) = &mut self.menu {
+        if let Some(menu) = &mut self.session.menu {
             menu.paste(query);
         }
     }
 
     pub(in crate::app) fn current_model(&self) -> Option<Choice> {
         self.session
+            .snapshot
             .settings
             .as_ref()
             .filter(|s| !ion_harness::routes::is_unconfigured(&s.model))
@@ -402,7 +408,8 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn models_request(&self) -> Option<u64> {
-        self.menu
+        self.session
+            .menu
             .as_ref()
             .filter(|menu| match &menu.screen {
                 MenuScreen::Models(browser) => !matches!(browser.discovery, Discovery::Ready),
@@ -422,6 +429,7 @@ impl TuiApp {
             return;
         }
         if let Some(menu) = self
+            .session
             .menu
             .as_mut()
             .filter(|m| matches!(m.screen, MenuScreen::Scoped(_)))
@@ -429,7 +437,7 @@ impl TuiApp {
             // The editor opens with a cached draft; discovery must not re-read its saved baseline.
             if let Some(result) = refresh {
                 menu.refresh_scope(host, result);
-                self.scheduler.immediate();
+                self.session.scheduler.immediate();
             }
         } else {
             self.model_rows(host, token, self.model_routes(host), refresh);
@@ -478,18 +486,18 @@ impl TuiApp {
                 && saved.iter().all(|id| id.contains('/') && !id.contains('*'));
             Ok((catalog, scoped, editable.then_some(saved)))
         });
-        let Some(menu) = self.menu.as_mut() else {
+        let Some(menu) = self.session.menu.as_mut() else {
             return;
         };
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
         let MenuScreen::Models(browser) = &mut menu.screen else {
             return;
         };
         let (mut snapshot, mut scoped, favorites) = match rows {
             Ok(rows) => rows,
             Err(err) => {
-                self.menu = None;
-                self.warning = Some(format!("Could not load models: {err}"));
+                self.session.menu = None;
+                self.session.warning = Some(format!("Could not load models: {err}"));
                 self.update_complete();
                 return;
             }

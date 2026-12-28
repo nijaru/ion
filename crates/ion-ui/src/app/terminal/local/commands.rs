@@ -137,13 +137,14 @@ pub(super) fn joined(
     };
     // A stop acknowledgement can release the editor before this task joins.
     // A newly queued start owns its own steers and follow-ups.
-    if !app.pending.starting()
-        && (app.pending.len() != 0 || app.pending.skill.dependent(app.composer.rev()))
+    if !app.session.pending.starting()
+        && (app.session.pending.len() != 0
+            || app.session.pending.skill.dependent(app.ui.composer.rev()))
     {
         app.dequeue();
     }
     if let Some(warning) = warning {
-        let status = app.warning.get_or_insert_with(String::new);
+        let status = app.session.warning.get_or_insert_with(String::new);
         if !status.contains(&warning) {
             if !status.is_empty() {
                 status.push_str(" · ");
@@ -151,7 +152,7 @@ pub(super) fn joined(
             status.push_str(&warning);
         }
     }
-    app.scheduler.immediate();
+    app.session.scheduler.immediate();
     Ok(())
 }
 
@@ -160,7 +161,7 @@ pub(super) fn completed(
     action: Action,
     res: Result<Option<Run>, RuntimeError>,
 ) -> Result<Option<Run>, TuiError> {
-    app.scheduler.immediate();
+    app.session.scheduler.immediate();
     // Retain control input only on a definite refusal, never an uncertain receipt.
     if action.sends_line()
         && !matches!(
@@ -173,12 +174,12 @@ pub(super) fn completed(
                 | RuntimeError::PassiveTurn(_))
         )
     {
-        app.menu = None;
+        app.session.menu = None;
     }
     if res.is_ok() {
         match &action {
             Action::Submit { text, .. } => {
-                if let Some(invocation) = app.pending.invocation.take() {
+                if let Some(invocation) = app.session.pending.invocation.take() {
                     app.remember_input(invocation, false);
                 } else {
                     app.remember_input(text.clone(), true);
@@ -186,9 +187,9 @@ pub(super) fn completed(
             }
             Action::Shell(text) => app.remember_input(text.clone(), false),
             Action::SendImage => {
-                app.status = None;
-                app.attachment = None;
-                let text = app.composer.take();
+                app.ui.status = None;
+                app.session.attachment = None;
+                let text = app.ui.composer.take();
                 app.remember_input(text, true);
             }
             _ => {}
@@ -199,7 +200,7 @@ pub(super) fn completed(
         (
             Action::Submit { intent, text },
             Err(RuntimeError::Machine(MachineError::TurnActive(_)) | RuntimeError::Compacting),
-        ) if intent == Intent::FollowUp || app.compacting => {
+        ) if intent == Intent::FollowUp || app.session.compacting => {
             app.retry_prompt(text);
             return Ok(None);
         }
@@ -207,7 +208,7 @@ pub(super) fn completed(
     };
     if let Ok(Some(run)) = res {
         if action == Action::Resume {
-            app.passive = false;
+            app.session.passive = false;
         }
         app.admitted(run.turn());
         return Ok(Some(run));
@@ -217,10 +218,10 @@ pub(super) fn completed(
     }
     match (action, res) {
         (Action::Resume, Err(RuntimeError::RecoveryCancelled)) => {
-            app.status = Some(TuiApp::RECOVERY_CANCELLED.into());
+            app.ui.status = Some(TuiApp::RECOVERY_CANCELLED.into());
         }
         (Action::Resume, Ok(None)) => {
-            app.status = Some("No paused turn to recover".into());
+            app.ui.status = Some("No paused turn to recover".into());
         }
         (
             Action::Resume,
@@ -234,30 +235,30 @@ pub(super) fn completed(
                 | RuntimeError::Journal(JournalError::Busy(_) | JournalError::LeaseHeld)),
             ),
         ) => {
-            app.warning = Some(format!("Resume refused: {err}"));
+            app.session.warning = Some(format!("Resume refused: {err}"));
         }
         (Action::Interrupt, res @ (Ok(None) | Err(RuntimeError::Tool(ToolError::Cleanup(_))))) => {
             // The actor has joined the task, but its settlement notice can still be queued.
-            if let Some(turn) = app.active {
+            if let Some(turn) = app.session.active {
                 app.settle(turn);
             }
-            app.stop = Stop::Idle;
+            app.session.stop = Stop::Idle;
             let restored = app.restore_queue_suffix();
             if let Err(err) = res {
-                app.warning = Some(format!("Stopped{restored} · {err}"));
+                app.session.warning = Some(format!("Stopped{restored} · {err}"));
             } else if !restored.is_empty() {
-                app.status = Some(format!("Stopped{restored}"));
+                app.ui.status = Some(format!("Stopped{restored}"));
             }
         }
         (Action::Interrupt, Err(RuntimeError::PassiveTurn(_))) => {
-            app.stop = Stop::Idle;
-            app.passive = true;
+            app.session.stop = Stop::Idle;
+            app.session.passive = true;
         }
         (
             Action::Interact { .. },
             Err(err @ (RuntimeError::Tool(_) | RuntimeError::AdmissionCancelled)),
         ) => {
-            app.status = Some(format!("Command control refused: {err}"));
+            app.ui.status = Some(format!("Command control refused: {err}"));
         }
         (Action::Shell(text), Err(RuntimeError::AdmissionCancelled)) => {
             app.restore_shell(text, "Shell command not run");
@@ -274,7 +275,7 @@ pub(super) fn completed(
         }
         (Action::Submit { text, .. }, Err(RuntimeError::PassiveTurn(turn))) => {
             app.activate(turn);
-            app.passive = true;
+            app.session.passive = true;
             app.restore(text, "Type /recover to recover the paused turn");
         }
         (
@@ -298,7 +299,9 @@ pub(super) fn completed(
             Action::Submit { text, .. } => app.restore(text, &err.to_string()),
             Action::Shell(text) => app.restore_shell(text, &err.to_string()),
             Action::SendImage => app.image_refused(err),
-            Action::Interact { .. } => app.status = Some(format!("Command control refused: {err}")),
+            Action::Interact { .. } => {
+                app.ui.status = Some(format!("Command control refused: {err}"))
+            }
             _ => return Err(err.into()),
         },
         (_, Err(err)) => return Err(err.into()),

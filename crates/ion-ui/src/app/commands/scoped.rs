@@ -55,7 +55,7 @@ impl TuiApp {
         host: &'a impl TuiHost,
         saved: &'a [String],
     ) -> &'a [String] {
-        if let Some(scope) = &self.model_scope {
+        if let Some(scope) = &self.session.model_scope {
             scope
         } else if host.cli_models().is_empty() {
             saved
@@ -65,8 +65,10 @@ impl TuiApp {
     }
 
     pub(in crate::app) fn scope_saved(&mut self, host: &impl TuiHost, models: Vec<String>) {
-        self.model_scope = Some(models.clone());
-        let Some(menu) = &mut self.menu else { return };
+        self.session.model_scope = Some(models.clone());
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
         match &mut menu.screen {
             MenuScreen::Models(browser) => {
                 // Follow the highlighted model across reordering without interrupting discovery.
@@ -110,6 +112,7 @@ impl TuiApp {
             enabled,
         };
         let selected = self
+            .session
             .menu
             .as_ref()
             .filter(|menu| matches!(menu.screen, MenuScreen::Models(_)))

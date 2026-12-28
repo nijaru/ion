@@ -140,19 +140,22 @@ impl TuiApp {
         &mut self,
         host: &impl super::TuiHost,
     ) -> std::result::Result<(), &'static str> {
-        let Some(settings) = &self.session.settings else {
+        let Some(settings) = &self.session.snapshot.settings else {
             return Ok(());
         };
-        let Some(dir) = host.input_history_dir().filter(|_| !self.session.ephemeral) else {
-            if let Some(store) = self.recall.take() {
+        let Some(dir) = host
+            .input_history_dir()
+            .filter(|_| !self.session.snapshot.ephemeral)
+        else {
+            if let Some(store) = self.session.recall.take() {
                 // Finish only writes accepted under the previous setting.
-                self.recall_through = Some(self.transcript.rev());
+                self.session.recall_through = Some(self.session.transcript.rev());
                 store.finish().await;
             }
             return Ok(());
         };
         // Reload keeps the session's workspace and history directory.
-        if self.recall.is_some() {
+        if self.session.recall.is_some() {
             return Ok(());
         }
         let workspace = Workspace {
@@ -161,57 +164,57 @@ impl TuiApp {
         };
         let read = workspace.clone();
         let entries = tokio::task::spawn_blocking(move || read.load()).await;
-        self.recall = Some(Store::start(workspace));
+        self.session.recall = Some(Store::start(workspace));
         let Ok(Ok(entries)) = entries else {
             return Err("Could not load input history");
         };
         // A reload can enable persistence mid-session. Keep newer in-memory
         // entries ahead of saved ones without writing either set back.
         for (text, literal) in entries.into_iter().rev() {
-            self.composer.replay_input(text, literal);
+            self.ui.composer.replay_input(text, literal);
         }
         Ok(())
     }
 
     pub(super) fn poll_input_history(&mut self) {
-        if let Some(store) = &mut self.recall {
+        if let Some(store) = &mut self.session.recall {
             while let Ok(msg) = store.notices.try_recv() {
                 match msg {
-                    Ok(()) => self.status = Some("Input history cleared".into()),
-                    Err(err) => self.warning = Some(err.into()),
+                    Ok(()) => self.ui.status = Some("Input history cleared".into()),
+                    Err(err) => self.session.warning = Some(err.into()),
                 }
-                self.scheduler.immediate();
+                self.session.scheduler.immediate();
             }
         }
     }
 
     pub(super) fn remember_input(&mut self, text: String, prompt: bool) {
         let stored = if prompt {
-            self.composer.remember_prompt(text)
+            self.ui.composer.remember_prompt(text)
         } else {
-            self.composer.remember(text)
+            self.ui.composer.remember(text)
         };
         if stored.is_ok()
-            && let Some(store) = &self.recall
-            && let Some(entry) = self.composer.history().next()
+            && let Some(store) = &self.session.recall
+            && let Some(entry) = self.ui.composer.history().next()
             && store.send.try_send(Change::Add(entry.clone())).is_err()
         {
-            self.warning = Some("Could not queue input history".into());
+            self.session.warning = Some("Could not queue input history".into());
         }
     }
 
     pub(super) fn clear_input_history(&mut self) {
         // Pending transcript pages predate the clear, even if read later.
-        self.recall_through = Some(self.transcript.rev());
-        self.composer.clear_history();
-        self.status = Some(
-            match &self.recall {
+        self.session.recall_through = Some(self.session.transcript.rev());
+        self.ui.composer.clear_history();
+        self.ui.status = Some(
+            match &self.session.recall {
                 None => "Input history cleared in memory",
                 Some(store) if store.send.try_send(Change::Clear).is_ok() => {
                     "Clearing input history…"
                 }
                 Some(_) => {
-                    self.warning = Some("Could not clear saved input history".into());
+                    self.session.warning = Some("Could not clear saved input history".into());
                     return;
                 }
             }

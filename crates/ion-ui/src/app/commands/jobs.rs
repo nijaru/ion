@@ -83,7 +83,9 @@ impl Menu {
 impl TuiApp {
     pub(in crate::app) fn refresh_commands(&mut self, session: &SessionClient, opening: bool) {
         let idle = !self.busy();
-        let Some(menu) = &mut self.menu else { return };
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
         let MenuScreen::Job {
             id,
             detail: current,
@@ -92,7 +94,7 @@ impl TuiApp {
             if matches!(menu.screen, MenuScreen::Commands)
                 && menu.refresh_jobs(jobs(session, idle), opening)
             {
-                self.scheduler.immediate();
+                self.session.scheduler.immediate();
             }
             return;
         };
@@ -116,7 +118,7 @@ impl TuiApp {
         };
         if *current != detail {
             *current = detail;
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
         }
         if menu.all_rows != rows {
             menu.all_rows = rows;
@@ -127,7 +129,7 @@ impl TuiApp {
             ) {
                 menu.picker.clear_selection();
             }
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
         }
     }
 }
@@ -148,7 +150,7 @@ fn discarded_stdin_paste_cannot_send_the_prefix() {
     app.step(crate::TermEvent::PasteTooLarge, None).unwrap();
     app.key(crate::Key::Enter);
     assert_eq!(app.next_action(), None);
-    assert_eq!(app.menu.as_ref().unwrap().query, "x");
+    assert_eq!(app.session.menu.as_ref().unwrap().query, "x");
 }
 
 #[test]
@@ -161,7 +163,7 @@ fn collected_command_loses_focus_even_if_another_matches_the_filter() {
     let selected = |menu: &Menu| menu.picker.selected().map(|row| row.id.clone());
     let mut app = TuiApp::new(80, 24);
     app.review_commands();
-    let menu = app.menu.as_mut().unwrap();
+    let menu = app.session.menu.as_mut().unwrap();
     menu.refresh_jobs(vec![command(1), command(2)], true);
     menu.paste("reader");
     menu.input(crate::Key::Down);

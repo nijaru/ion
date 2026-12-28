@@ -23,12 +23,13 @@ impl<'a> Jobs<'a> {
     pub(super) fn sync(&mut self, app: &mut TuiApp, session: &'a SessionClient) {
         if self.artifact.is_none() {
             self.artifact = app
+                .session
                 .viewport
                 .artifacts
                 .next()
                 .map(|req| Box::pin(read(session, req)) as Work<'_, _>);
         }
-        let log = app.log.as_ref();
+        let log = app.session.log.as_ref();
         self.log_page.sync(log.and_then(log::Log::request), |req| {
             Some(log_page(session, req.clone()))
         });
@@ -59,19 +60,24 @@ impl Loaded {
     pub(super) fn apply(self, app: &mut TuiApp) {
         match self {
             Self::Page(req, page) => {
-                let Some(log) = &mut app.log else { return };
+                let Some(log) = &mut app.session.log else {
+                    return;
+                };
                 log.loaded(&req, page);
             }
             Self::Find(req, found) => {
-                let Some(log) = &mut app.log else { return };
+                let Some(log) = &mut app.session.log else {
+                    return;
+                };
                 log.found(&req, found);
             }
             Self::Preview(req, preview) => {
-                app.viewport
+                app.session
+                    .viewport
                     .artifact_loaded(req.item, req.artifact.id, preview);
             }
         }
-        app.scheduler.immediate();
+        app.session.scheduler.immediate();
     }
 }
 
@@ -293,13 +299,13 @@ mod tests {
             };
             session.prompt("edit").await.unwrap();
             let mut app = TuiApp::new(80, 24);
-            app.tool_display.inline_diffs = true;
-            app.viewport.artifacts.enable();
+            app.ui.tool_display.inline_diffs = true;
+            app.session.viewport.artifacts.enable();
             let snapshot = super::super::replay::Snapshot::new(
                 &mut app,
                 session.status_detail().await.unwrap(),
             );
-            let page = super::super::replay::read(&session, snapshot, app.transcript.rev())
+            let page = super::super::replay::read(&session, snapshot, app.session.transcript.rev())
                 .await
                 .unwrap();
             assert!(super::super::replay::apply(&mut app, page, &()).is_none());
@@ -325,7 +331,7 @@ mod tests {
             Loaded::Preview(req, preview).apply(&mut app);
             // A log dismissed before its page completes must release the reader.
             app.open_log();
-            assert!(app.log.is_some());
+            assert!(app.session.log.is_some());
             jobs.sync(&mut app, &session);
             assert!(jobs.log_page.key().is_some());
             assert!(app.log_key(crate::Key::Escape));

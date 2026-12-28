@@ -105,19 +105,20 @@ impl TuiApp {
     // Snapshot once per argument edit session, not per keystroke. Enter on
     // unmodified input still resolves the typed command against fresh state.
     pub(in crate::app) fn sync_arguments(&mut self, host: &impl TuiHost) {
-        let Some(Token::Argument(command, _)) = self.complete.token else {
-            self.complete.args = Arguments::default();
+        let Some(Token::Argument(command, _)) = self.session.complete.token else {
+            self.session.complete.args = Arguments::default();
             return;
         };
-        if self.complete.dismissed
-            || self.menu.is_some()
-            || self.complete.args.command == Some(command)
+        if self.session.complete.dismissed
+            || self.session.menu.is_some()
+            || self.session.complete.args.command == Some(command)
         {
             return;
         }
         let rows = match command {
             "/thinking" => self
                 .session
+                .snapshot
                 .meta
                 .thinking_choices()
                 .map(|level| PickerRow {
@@ -149,8 +150,8 @@ impl TuiApp {
                 row.label.clone_from(id);
             }
         }
-        self.complete.args = args;
-        self.complete.rebuild(None);
-        self.scheduler.immediate();
+        self.session.complete.args = args;
+        self.session.complete.rebuild(None);
+        self.session.scheduler.immediate();
     }
 }

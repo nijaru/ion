@@ -48,11 +48,11 @@ impl<'a> Queued<'a> {
 
 impl TuiApp {
     pub(super) fn queue(&self) -> impl Iterator<Item = Queued<'_>> {
-        self.pending.entries()
+        self.session.pending.entries()
     }
 
     pub(super) fn queued(&self) -> usize {
-        self.pending.len()
+        self.session.pending.len()
     }
 
     pub(super) fn activity_row(&self, w: u16) -> Option<Row> {
@@ -60,7 +60,7 @@ impl TuiApp {
         if !phase.working() {
             return None;
         }
-        let live = self.transcript.live();
+        let live = self.session.transcript.live();
         if phase == Phase::Running
             && let Some(retry) = live.retry
         {
@@ -77,19 +77,20 @@ impl TuiApp {
                 .clipped(w),
             );
         }
-        let tick = self.activity.tick;
+        let tick = self.session.activity.tick;
         let seconds = tick * STEP.as_millis() / 1000;
         let mut row = Row::plain(SPINNER[(tick % SPINNER.len() as u128) as usize], ACCENT);
         let label = match phase {
             Phase::Stopping => {
                 let operation = match live.active_tools.as_slice() {
-                    _ if self.compacting
-                        || self.manual_compact == super::turns::ManualCompact::Cancelling =>
+                    _ if self.session.compacting
+                        || self.session.manual_compact
+                            == super::turns::ManualCompact::Cancelling =>
                     {
                         "compaction"
                     }
                     [tool] => tool.label.split(':').next().unwrap_or_default(),
-                    [] if self.operator => "bash",
+                    [] if self.session.operator => "bash",
                     [] => "",
                     _ => "tools",
                 };
@@ -114,14 +115,14 @@ impl TuiApp {
             row.push(&format!(" · {seconds}s"), DIM);
         }
         if phase == Phase::Compacting && w >= 46 {
-            let hint = if self.manual_compact == super::turns::ManualCompact::Idle {
+            let hint = if self.session.manual_compact == super::turns::ManualCompact::Idle {
                 " · Esc stops turn"
             } else {
                 " · Esc cancels"
             };
             row.push(hint, DIM);
         }
-        let agents = self.activity.agents;
+        let agents = self.session.activity.agents;
         if agents != 0 && w >= 38 {
             let unit = if agents == 1 { "agent" } else { "agents" };
             row.push(&format!(" · {agents} {unit}"), DIM);

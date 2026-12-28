@@ -219,9 +219,14 @@ impl Full {
 
 impl TuiApp {
     pub(super) fn dismiss_feedback(&mut self) {
-        if self.search.as_ref().is_some_and(|s| s.feedback.is_some()) {
-            self.search = None;
-            self.scheduler.immediate();
+        if self
+            .session
+            .search
+            .as_ref()
+            .is_some_and(|s| s.feedback.is_some())
+        {
+            self.session.search = None;
+            self.session.scheduler.immediate();
         }
     }
 
@@ -229,14 +234,15 @@ impl TuiApp {
         self.set_view_geometry();
         let h = self.history_height();
         let Some(item) = self
+            .session
             .viewport
-            .first_visible(self.transcript.items(), &self.live_rows, h)
-            .filter(|item| self.transcript.change_paths(item.id).is_some())
+            .first_visible(self.session.transcript.items(), &self.session.live_rows, h)
+            .filter(|item| self.session.transcript.change_paths(item.id).is_some())
         else {
             return self.feedback("Scroll to an edit or write to revise it");
         };
         let id = item.id;
-        self.set_mode(self.previous);
+        self.set_mode(self.ui.previous);
         self.open_change(id, true);
     }
 
@@ -244,14 +250,16 @@ impl TuiApp {
         use crate::screen::CLIPBOARD_LIMIT;
         use ion_session::ItemKind;
 
-        if self.transcript.rev() < self.replay_through {
+        if self.session.transcript.rev() < self.session.replay_through {
             return self.feedback("Session history is loading · Try again");
         }
         self.set_view_geometry();
         let h = self.history_height();
-        let item = self
-            .viewport
-            .first_visible(self.transcript.items(), &self.live_rows, h);
+        let item = self.session.viewport.first_visible(
+            self.session.transcript.items(),
+            &self.session.live_rows,
+            h,
+        );
         let mut text = String::new();
         match item.map(|i| &i.kind) {
             Some(ItemKind::User(msg) | ItemKind::Steer(msg) | ItemKind::Assistant(msg)) => {
@@ -277,20 +285,20 @@ impl TuiApp {
         if text.trim().is_empty() {
             self.feedback("No text to copy at top of History");
         } else {
-            self.copy = Some(text);
+            self.session.copy = Some(text);
             self.feedback("Clipboard copy requested · History item");
         }
     }
 
     fn feedback(&mut self, msg: impl Into<String>) {
-        self.search = Some(Search {
+        self.session.search = Some(Search {
             feedback: Some(msg.into()),
             ..Search::default()
         });
     }
 
     pub(super) fn paste_search(&mut self, text: &str) -> bool {
-        if let Some(search) = self.search.as_mut() {
+        if let Some(search) = self.session.search.as_mut() {
             search.insert(text);
             return true;
         }
@@ -298,19 +306,19 @@ impl TuiApp {
     }
 
     pub(super) fn update_search(&mut self) {
-        let h = usize::from(self.size.1.saturating_sub(self.viewer_header_rows()));
-        let Some(search) = &mut self.search else {
+        let h = usize::from(self.ui.size.1.saturating_sub(self.viewer_header_rows()));
+        let Some(search) = &mut self.session.search else {
             return;
         };
         if search.feedback.is_some() {
             return;
         }
-        let items = self.transcript.items();
+        let items = self.session.transcript.items();
         let old = search.hit();
         let stamp = Committed {
-            width: crate::display::content_width(self.size.0),
-            thinking: self.thinking,
-            artifacts: self.viewport.artifact_version(),
+            width: crate::display::content_width(self.ui.size.0),
+            thinking: self.ui.thinking,
+            artifacts: self.session.viewport.artifact_version(),
         };
         let reset = search.scanned != Some(stamp);
         if reset {
@@ -324,20 +332,21 @@ impl TuiApp {
         }
         let next = &mut search.next;
         let scan = reset || *next < items.len();
-        let live = self.live_rows.search_slices();
+        let live = self.session.live_rows.search_slices();
         let scan_live = search.live_dirty;
         if !scan
             && !scan_live
             && search.full.as_ref().is_none_or(|f| {
                 matches!(f.page, Page::Failed)
-                    || (f.finished() && f.cursor == self.transcript.rev())
+                    || (f.finished() && f.cursor == self.session.transcript.rev())
             })
         {
             return;
         }
         let query = normalize(&search.query);
         if scan {
-            self.viewport
+            self.session
+                .viewport
                 .set_history_geometry(stamp.width, stamp.thinking);
             if query.is_empty() {
                 *next = items.len();
@@ -347,7 +356,8 @@ impl TuiApp {
             let start = Instant::now();
             let end = (*next + 16).min(items.len());
             while *next < end {
-                self.viewport
+                self.session
+                    .viewport
                     .committed_hits(items, *next, &query, &mut search.committed);
                 *next += 1;
                 if start.elapsed() >= Duration::from_millis(3) {
@@ -357,9 +367,9 @@ impl TuiApp {
         }
         search.preview_pending = *next < items.len();
         if search.preview_pending {
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
         } else if !query.is_empty()
-            && let Some(reader) = &self.history
+            && let Some(reader) = &self.session.history
         {
             let full = search.full.get_or_insert_with(|| Full {
                 cursor: Seq(0),
@@ -369,13 +379,13 @@ impl TuiApp {
             full.advance(
                 reader,
                 &query,
-                self.transcript.rev(),
+                self.session.transcript.rev(),
                 items,
-                &mut self.viewport,
+                &mut self.session.viewport,
                 &search.committed,
             );
             if matches!(full.page, Page::Ready) {
-                self.scheduler.immediate();
+                self.session.scheduler.immediate();
             }
         }
         let jump = search.jump && !search.preview_pending;
@@ -404,7 +414,7 @@ impl TuiApp {
             search.selected =
                 index.unwrap_or_else(|| search.selected.min(search.len().saturating_sub(1)));
         } else if jump && (!search.committed.is_empty() || !search.live.is_empty()) {
-            search.selected = self.viewport.nearest_hit(
+            search.selected = self.session.viewport.nearest_hit(
                 items,
                 live.iter().map(|rows| rows.len()).sum(),
                 h,
@@ -431,48 +441,48 @@ impl TuiApp {
             let steps = std::mem::take(&mut search.steps);
             search.move_by(steps);
         }
-        if jump || navigate || self.viewport.is_at_hit() {
+        if jump || navigate || self.session.viewport.is_at_hit() {
             if let Some(hit) = search.hit() {
-                self.viewport.jump(hit);
-            } else if self.viewport.is_at_hit() {
+                self.session.viewport.jump(hit);
+            } else if self.session.viewport.is_at_hit() {
                 if matches!(
-                    self.viewport.anchor(),
+                    self.session.viewport.anchor(),
                     Some(crate::view::Anchor::LiveTail { .. })
                 ) {
-                    self.viewport.follow();
+                    self.session.viewport.follow();
                 }
-                self.viewport.leave_hit();
+                self.session.viewport.leave_hit();
             }
         }
     }
 
     pub(super) fn open_find(&mut self) {
         self.set_mode(super::Mode::Viewer);
-        self.search = Some(Search {
+        self.session.search = Some(Search {
             from_composer: true,
             ..Search::default()
         });
     }
 
     fn close_search(&mut self) {
-        if let Some(search) = self.search.take() {
-            self.viewport.leave_hit();
+        if let Some(search) = self.session.search.take() {
+            self.session.viewport.leave_hit();
             if search.from_composer {
-                self.set_mode(self.previous);
+                self.set_mode(self.ui.previous);
             }
         }
     }
 
     pub(super) fn search_key(&mut self, key: Key) -> bool {
         if Shortcut::Find.matches(key) {
-            if self.search.is_some() {
+            if self.session.search.is_some() {
                 self.close_search();
             } else {
-                self.search = Some(Search::default());
+                self.session.search = Some(Search::default());
             }
             return true;
         }
-        let Some(search) = &mut self.search else {
+        let Some(search) = &mut self.session.search else {
             return false;
         };
         match key {
@@ -492,7 +502,7 @@ impl TuiApp {
                 if search.jump && search.scanned.is_none() {
                     self.update_search();
                 }
-                let Some(search) = &mut self.search else {
+                let Some(search) = &mut self.session.search else {
                     return true;
                 };
                 if search.jump || search.restore.is_some() {
@@ -500,7 +510,7 @@ impl TuiApp {
                 } else {
                     search.move_by(by);
                     if let Some(hit) = search.hit() {
-                        self.viewport.jump(hit);
+                        self.session.viewport.jump(hit);
                     }
                 }
             }

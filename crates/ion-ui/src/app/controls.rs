@@ -47,11 +47,11 @@ pub(super) enum Surface {
 
 impl TuiApp {
     pub(super) fn surface(&self) -> Surface {
-        if self.log.is_some() {
+        if self.session.log.is_some() {
             Surface::Log
-        } else if self.mode == Mode::Viewer {
+        } else if self.ui.mode == Mode::Viewer {
             Surface::Viewer
-        } else if self.menu.is_some() {
+        } else if self.session.menu.is_some() {
             Surface::Picker
         } else {
             Surface::Draft
@@ -59,13 +59,15 @@ impl TuiApp {
     }
 
     pub(super) fn invalidate_selection(&mut self) {
-        self.pointer_frame = None;
-        self.drag = None;
-        self.complete.invalidate_paint();
-        if let Some(super::attachment::Attachment::Ready { review, .. }) = &mut self.attachment {
+        self.session.pointer_frame = None;
+        self.session.drag = None;
+        self.session.complete.invalidate_paint();
+        if let Some(super::attachment::Attachment::Ready { review, .. }) =
+            &mut self.session.attachment
+        {
             review.invalidate();
         }
-        if let Some(menu) = &mut self.menu {
+        if let Some(menu) = &mut self.session.menu {
             menu.picker.invalidate_paint();
         }
     }
@@ -73,14 +75,14 @@ impl TuiApp {
     pub(super) fn acknowledge_selection<W: std::io::Write>(&mut self, out: &crate::ShadowDiff<W>) {
         match self.surface() {
             Surface::Picker => {
-                if let Some(menu) = &mut self.menu {
+                if let Some(menu) = &mut self.session.menu {
                     menu.picker.acknowledge(out);
                 }
             }
             Surface::Draft => {
-                self.complete.acknowledge(out);
+                self.session.complete.acknowledge(out);
                 if let Some(super::attachment::Attachment::Ready { review, .. }) =
-                    &mut self.attachment
+                    &mut self.session.attachment
                 {
                     review.acknowledge(out);
                 }
@@ -114,14 +116,22 @@ impl TuiApp {
                         | DeleteWordBack
                         | DeleteWordForward
                         | Ctrl('a' | 'b' | 'e' | 'f' | 'j' | 'k' | 'u' | 'w' | 'y' | '-')
-                ) || (key == EXIT && !self.composer.text().is_empty())
+                ) || (key == EXIT && !self.ui.composer.text().is_empty())
             }
-            Surface::Picker => self.menu.as_ref().is_some_and(|m| m.repeatable(key)),
-            Surface::Viewer => self.search.is_some() && matches!(key, Char(_) | Backspace),
+            Surface::Picker => self
+                .session
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.repeatable(key)),
+            Surface::Viewer => self.session.search.is_some() && matches!(key, Char(_) | Backspace),
             Surface::Log => {
                 matches!(key, Left | Right | Backspace)
                     || matches!(key, Char(_))
-                        && self.log.as_ref().is_some_and(|log| log.editing_query())
+                        && self
+                            .session
+                            .log
+                            .as_ref()
+                            .is_some_and(|log| log.editing_query())
             }
         }
     }
@@ -141,37 +151,40 @@ impl TuiApp {
         // (including paste, pointer events and keys on a covering surface) cancels it.
         if !matches!(event, TermEvent::Key(_) if surface == Surface::Picker)
             && self
+                .session
                 .menu
                 .as_mut()
                 .is_some_and(super::commands::Menu::cancel_scope_save)
         {
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
         }
         if matches!(
             event,
             TermEvent::Paste(_) | TermEvent::PasteAborted | TermEvent::PasteTooLarge
         ) {
-            self.repeat_guard = None;
+            self.ui.repeat_guard = None;
             let discarded = !matches!(event, TermEvent::Paste(_));
-            self.discarded_in_overlay = discarded && surface != Surface::Draft;
+            self.session.discarded_in_overlay = discarded && surface != Surface::Draft;
             if discarded && surface == Surface::Draft {
-                if let Some(super::attachment::Attachment::Path(path)) = &mut self.attachment {
+                if let Some(super::attachment::Attachment::Path(path)) =
+                    &mut self.session.attachment
+                {
                     path.clear();
                 } else {
-                    self.composer.discard_paste();
+                    self.ui.composer.discard_paste();
                 }
             }
-            self.composer.cancel_jump();
+            self.ui.composer.cancel_jump();
         }
         if !matches!(event, TermEvent::Key(_)) {
             self.disarm();
             self.dismiss_feedback();
         }
         if !matches!(event, TermEvent::Pointer { .. }) {
-            self.drag = None;
+            self.session.drag = None;
         }
-        if self.copy_notice.take().is_some() {
-            self.scheduler.immediate();
+        if self.session.copy_notice.take().is_some() {
+            self.session.scheduler.immediate();
         }
         let pasted = surface == Surface::Draft && matches!(event, TermEvent::Paste(_));
         let changed = match event {
@@ -180,9 +193,12 @@ impl TuiApp {
                 Surface::Log => self.paste_log(&text),
                 Surface::Viewer => self.paste_search(&text),
                 Surface::Picker => {
-                    if let Some(menu) = &mut self.menu
+                    if let Some(menu) = &mut self.session.menu
                         && menu.screen.request().is_none_or(|request| {
-                            self.decision.as_ref().is_some_and(|p| p.id() == request.id)
+                            self.session
+                                .decision
+                                .as_ref()
+                                .is_some_and(|p| p.id() == request.id)
                         })
                     {
                         menu.paste(&text);
@@ -191,28 +207,28 @@ impl TuiApp {
                 }
                 Surface::Draft => {
                     if matches!(
-                        self.attachment,
+                        self.session.attachment,
                         Some(super::attachment::Attachment::Path(_))
                     ) {
                         self.image_path(&text);
                     } else {
-                        self.status = None;
-                        self.composer.paste(&text);
+                        self.ui.status = None;
+                        self.ui.composer.paste(&text);
                     }
                     true
                 }
             },
             TermEvent::Pointer { kind, x, y } => self.pointer(kind, x, y),
-            TermEvent::MouseWheel(n) if let Some(log) = &mut self.log => {
+            TermEvent::MouseWheel(n) if let Some(log) = &mut self.session.log => {
                 log.scroll(
                     isize::from(n) * 3,
-                    usize::from(self.size.1.saturating_sub(2)),
+                    usize::from(self.ui.size.1.saturating_sub(2)),
                 );
                 true
             }
             TermEvent::PasteAborted | TermEvent::PasteTooLarge
                 if surface == Surface::Picker
-                    && let Some(menu) = &mut self.menu
+                    && let Some(menu) = &mut self.session.menu
                     && (matches!(menu.screen, MenuScreen::ControlInput)
                         || menu.screen.request().is_some()) =>
             {
@@ -221,17 +237,17 @@ impl TuiApp {
                 true
             }
             TermEvent::PasteAborted => {
-                self.warning = Some("Paste discarded".into());
+                self.session.warning = Some("Paste discarded".into());
                 true
             }
             TermEvent::PasteTooLarge => {
-                self.warning = Some("Paste exceeded 1 MiB limit and was discarded".into());
+                self.session.warning = Some("Paste exceeded 1 MiB limit and was discarded".into());
                 true
             }
             TermEvent::MouseWheel(n)
                 if surface == Surface::Picker
                     && !self.inline()
-                    && let Some(menu) = &mut self.menu =>
+                    && let Some(menu) = &mut self.session.menu =>
             {
                 let review = matches!(menu.screen, MenuScreen::Review(_));
                 if let Some(request) = menu.screen.request_mut() {
@@ -249,7 +265,7 @@ impl TuiApp {
                 true
             }
             TermEvent::Resize(w, h) => {
-                if let Some(log) = &mut self.log {
+                if let Some(log) = &mut self.session.log {
                     log.cancel_drag();
                 }
                 self.resize(w, h);
@@ -266,7 +282,7 @@ impl TuiApp {
             } else {
                 self.update_complete();
             }
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
         }
         Ok(())
     }
@@ -276,19 +292,19 @@ impl TuiApp {
             return false;
         };
         if self.surface() == Surface::Picker
-            && let Some(menu) = &self.menu
+            && let Some(menu) = &self.session.menu
         {
             return menu.confirming(*key);
         }
         self.surface() == Surface::Draft
             && matches!(*key, SEND | QUEUE | COMPLETE)
-            && self.complete.selected_file().is_some()
+            && self.session.complete.selected_file().is_some()
     }
 
     fn confirmation_id(&mut self) -> Option<u64> {
         match self.surface() {
-            Surface::Picker => Some(self.menu.as_mut()?.picker.confirmation_id()),
-            Surface::Draft => Some(self.complete.confirmation_id()),
+            Surface::Picker => Some(self.session.menu.as_mut()?.picker.confirmation_id()),
+            Surface::Draft => Some(self.session.complete.confirmation_id()),
             _ => None,
         }
     }
@@ -296,10 +312,11 @@ impl TuiApp {
     fn selection_visible(&self) -> bool {
         match self.surface() {
             Surface::Picker => self
+                .session
                 .menu
                 .as_ref()
                 .is_some_and(|m| m.picker.painted_selection().is_some()),
-            Surface::Draft => self.complete.file_visible(),
+            Surface::Draft => self.session.complete.file_visible(),
             _ => false,
         }
     }
@@ -311,7 +328,7 @@ impl TuiApp {
     ) -> Result<bool, TuiError> {
         // The terminal prepends resizes ahead of buffered keys. Apply them
         // before revalidating the selection that owned the pending key.
-        while (self.queued_confirmation.is_some() || self.holds_draft())
+        while (self.session.queued_confirmation.is_some() || self.holds_draft())
             && let Some(resize) = input.pop_front_if(|e| matches!(e, TermEvent::Resize(..)))
         {
             self.step(resize, None)?;
@@ -321,14 +338,14 @@ impl TuiApp {
         if self.holds_draft() {
             return Ok(false);
         }
-        if let Some((key, id)) = self.queued_confirmation.take()
+        if let Some((key, id)) = self.session.queued_confirmation.take()
             && input.front() == Some(&TermEvent::Key(key))
         {
             if self.confirmation_id() != Some(id) {
                 // A refresh can remove the popup entirely. Never reinterpret
                 // its Enter as permission to submit the underlying draft.
                 input.pop_front();
-                self.repeat_guard = Some((key, Instant::now()));
+                self.ui.repeat_guard = Some((key, Instant::now()));
             } else if out.has_pending_output() && !self.selection_visible() {
                 // A screen switch can block before the first selection frame.
                 // Let an adjacent cancellation withdraw the unseen confirmation,
@@ -336,7 +353,7 @@ impl TuiApp {
                 if matches!(input.get(1), Some(TermEvent::Key(BACK | CANCEL))) {
                     input.pop_front();
                 } else {
-                    self.queued_confirmation = Some((key, id));
+                    self.session.queued_confirmation = Some((key, id));
                     return Ok(true);
                 }
             }
@@ -351,9 +368,9 @@ impl TuiApp {
             && let Some(TermEvent::Key(key)) = input.front()
             && let Some(id) = self.confirmation_id()
         {
-            self.queued_confirmation = Some((*key, id));
+            self.session.queued_confirmation = Some((*key, id));
         }
-        Ok(self.queued_confirmation.is_some())
+        Ok(self.session.queued_confirmation.is_some())
     }
 
     pub(super) fn input(&mut self, input: &mut VecDeque<TermEvent>) -> Result<(), TuiError> {
@@ -382,7 +399,7 @@ impl TuiApp {
             if let TermEvent::Key(key @ (SEND | QUEUE)) = event
                 && (picker
                     || surface == Surface::Draft
-                        && (self.composer.browsing() || self.complete.file_open()))
+                        && (self.ui.composer.browsing() || self.session.complete.file_open()))
             {
                 while matches!(input.front(), Some(TermEvent::Key(k) | TermEvent::Repeat(k)) if *k == key)
                 {
@@ -392,13 +409,13 @@ impl TuiApp {
             }
             self.step(event, None)?;
             if let Some(key) = burst {
-                self.repeat_guard = Some((key, Instant::now()));
+                self.ui.repeat_guard = Some((key, Instant::now()));
             }
             // Let the renderer acknowledge locally filtered or navigated rows
             // before consuming a bundled confirmation. Async replacements still
             // invalidate that acknowledgement.
             let needs_arguments = self.surface() == Surface::Draft
-                && self.complete.needs_arguments()
+                && self.session.complete.needs_arguments()
                 && matches!(
                     input.front(),
                     Some(TermEvent::Key(COMPLETE | Key::Down | Key::Up))
@@ -409,7 +426,7 @@ impl TuiApp {
                 || picker != (self.surface() == Surface::Picker)
                 // Only turn controls may share an input batch. Host actions can
                 // replace the session, draft, or picker before the next key.
-                || !self.actions.is_empty()
+                || !self.session.actions.is_empty()
             {
                 break;
             }
@@ -425,7 +442,7 @@ impl TuiApp {
         // executable recalls and unrelated drafts uncovered by a selection.
         // A single prompt recall just prepares the text the user wants to send.
         let surface = self.surface();
-        let previous = self.repeat_guard.take();
+        let previous = self.ui.repeat_guard.take();
         if matches!(key, SEND | QUEUE) {
             let now = Instant::now();
             let repeated = surface == Surface::Draft
@@ -434,30 +451,34 @@ impl TuiApp {
                 });
             if repeated
                 || (surface == Surface::Picker
-                    && self.menu.as_ref().is_some_and(|m| !m.recalls_prompt()))
-                || (surface == Surface::Draft && self.composer.browsing())
+                    && self
+                        .session
+                        .menu
+                        .as_ref()
+                        .is_some_and(|m| !m.recalls_prompt()))
+                || (surface == Surface::Draft && self.ui.composer.browsing())
             {
-                self.repeat_guard = Some((key, now));
+                self.ui.repeat_guard = Some((key, now));
             }
             if repeated {
                 return true;
             }
         }
         if matches!(key, SEND | QUEUE | SEND_IMAGE | SAVE)
-            && (self.discarded_in_overlay
-                || (surface == Surface::Draft && self.composer.paste_discarded()))
+            && (self.session.discarded_in_overlay
+                || (surface == Surface::Draft && self.ui.composer.paste_discarded()))
         {
             if surface == Surface::Draft {
-                self.status = Some("Edit the draft or paste again before sending".into());
+                self.ui.status = Some("Edit the draft or paste again before sending".into());
             }
             return true;
         }
-        self.discarded_in_overlay = false;
+        self.session.discarded_in_overlay = false;
         self.dismiss_feedback();
         if !matches!(key, Key::Char(_) | Key::Ctrl(']') | Key::JumpBack) {
-            self.composer.cancel_jump();
+            self.ui.composer.cancel_jump();
         }
-        if surface == Surface::Draft && self.attachment.is_some() {
+        if surface == Surface::Draft && self.session.attachment.is_some() {
             self.image_key(key);
             return true;
         }
@@ -481,7 +502,7 @@ impl TuiApp {
             return true;
         }
         // A hidden popup must not steal Esc from a running turn.
-        if key == BACK && self.complete.file_open() {
+        if key == BACK && self.session.complete.file_open() {
             self.dismiss_complete();
             if !self.busy() {
                 return true;
@@ -495,64 +516,64 @@ impl TuiApp {
             RESPOND => self.show_request(),
             MODELS => self.start_models(""),
             NEXT_MODEL | PREV_MODEL | ALT_PREV_MODEL => {
-                self.actions.push_back(Action::CycleModel {
+                self.session.actions.push_back(Action::CycleModel {
                     backward: key != NEXT_MODEL,
                 });
             }
             DEQUEUE => self.dequeue(),
-            EDIT => self.actions.push_back(Action::EditDraft),
+            EDIT => self.session.actions.push_back(Action::EditDraft),
             COPY_REPLY => self.copy_answer(),
             EFFORT => self.cycle_effort(),
             BACK | CANCEL if self.busy() => self.request_stop(),
-            BACK if self.composer.cancel_preview() => {}
-            BACK if self.warning.take().is_some() => {}
-            BACK if self.composer.text().is_empty() => {
+            BACK if self.ui.composer.cancel_preview() => {}
+            BACK if self.session.warning.take().is_some() => {}
+            BACK if self.ui.composer.text().is_empty() => {
                 if armed == Some(Confirmation::Branch) {
                     self.fork_menu();
                 } else {
-                    self.armed = Some(Confirmation::Branch);
+                    self.session.armed = Some(Confirmation::Branch);
                 }
             }
             CANCEL if matches!(armed, Some(Confirmation::Quit(_))) => {
-                self.actions.push_front(Action::Exit)
+                self.session.actions.push_front(Action::Exit)
             }
             CANCEL => {
-                self.armed = Some(Confirmation::Quit(Instant::now()));
-                if !self.composer.text().is_empty() {
-                    self.composer.clear();
-                    let hint = if self.composer.can_undo() {
+                self.session.armed = Some(Confirmation::Quit(Instant::now()));
+                if !self.ui.composer.text().is_empty() {
+                    self.ui.composer.clear();
+                    let hint = if self.ui.composer.can_undo() {
                         CLEARED
                     } else {
                         NOT_UNDOABLE
                     };
-                    self.status = Some(hint.into());
+                    self.ui.status = Some(hint.into());
                 }
             }
             #[cfg(unix)]
-            SUSPEND => self.actions.push_back(Action::Suspend),
+            SUSPEND => self.session.actions.push_back(Action::Suspend),
             Key::Ctrl('-') => {
-                if !self.composer.key(key) {
+                if !self.ui.composer.key(key) {
                     return false;
                 }
-                self.status = None;
+                self.ui.status = None;
             }
-            EXIT if self.composer.text().is_empty() => {
-                if !self.composer.cancel_preview() && !self.busy() {
-                    if self.drafts.values().any(|draft| draft.has_draft()) {
-                        self.status =
+            EXIT if self.ui.composer.text().is_empty() => {
+                if !self.ui.composer.cancel_preview() && !self.busy() {
+                    if self.ui.drafts.values().any(|draft| draft.has_draft()) {
+                        self.ui.status =
                             Some("Unsent drafts · /resume to edit or /quit to discard".into());
                     } else {
-                        self.actions.push_front(Action::Exit);
+                        self.session.actions.push_front(Action::Exit);
                     }
                 }
             }
             key if Shortcut::Find.matches(key) => self.open_find(),
             TOOLS => {
-                self.expanded = !self.expanded;
-                self.live_dirty = true;
-                self.drag = None;
-                self.status = Some(
-                    if self.expanded {
+                self.session.expanded = !self.session.expanded;
+                self.session.live_dirty = true;
+                self.session.drag = None;
+                self.ui.status = Some(
+                    if self.session.expanded {
                         "Tool output expanded"
                     } else {
                         "Tool output collapsed"
@@ -561,7 +582,7 @@ impl TuiApp {
                 );
             }
             FULLSCREEN => {
-                let mode = if self.mode == Mode::Fullscreen {
+                let mode = if self.ui.mode == Mode::Fullscreen {
                     Mode::Inline
                 } else {
                     Mode::Fullscreen
@@ -570,7 +591,7 @@ impl TuiApp {
             }
             SEND | QUEUE => self.submit(key),
             key if self.inline()
-                && self.expanded
+                && self.session.expanded
                 && matches!(
                     Shortcut::viewport(key),
                     Some(Shortcut::Previous | Shortcut::Top)
@@ -583,15 +604,15 @@ impl TuiApp {
             }
             key if !self.inline() && self.viewport_key(key) => {}
             Key::PageUp | Key::PageDown => {
-                let (rows, _) = self.draft_page();
-                self.composer.page(key == Key::PageDown, rows);
+                let rows = self.draft_layout().input_len();
+                self.ui.composer.page(key == Key::PageDown, rows);
             }
             _ => {
-                let revision = self.composer.rev();
-                let handled = self.composer.key(key);
-                if self.composer.rev() != revision {
+                let revision = self.ui.composer.rev();
+                let handled = self.ui.composer.key(key);
+                if self.ui.composer.rev() != revision {
                     // Editing supersedes confirmations, not actionable failures.
-                    self.status = None;
+                    self.ui.status = None;
                 }
                 return handled;
             }
@@ -605,9 +626,9 @@ impl TuiApp {
         }
         use Shortcut::*;
         match Shortcut::viewer(key) {
-            Some(Back | Cancel | Close) => self.set_mode(self.previous),
+            Some(Back | Cancel | Close) => self.set_mode(self.ui.previous),
             Some(Fullscreen) => self.set_mode(Mode::Fullscreen),
-            Some(Thinking) if self.search.is_none() => {
+            Some(Thinking) if self.session.search.is_none() => {
                 self.change_setting(Setting::Ui(Preference::ShowThinking), None)
             }
             Some(Output) => self.open_log(),
@@ -631,23 +652,27 @@ impl TuiApp {
             Some(action @ (Top | Previous | Next)) => {
                 self.set_view_geometry();
                 let h = self.history_height();
-                let items = self.transcript.items();
+                let items = self.session.transcript.items();
                 if action == Top {
-                    let n = self.live_rows.len();
-                    self.viewport.top(items, n, h);
+                    let n = self.session.live_rows.len();
+                    self.session.viewport.top(items, n, h);
                 } else {
-                    self.viewport
-                        .prompt(items, &self.live_rows, h, action == Previous);
+                    self.session.viewport.prompt(
+                        items,
+                        &self.session.live_rows,
+                        h,
+                        action == Previous,
+                    );
                 }
             }
-            Some(Follow) => self.viewport.follow(),
+            Some(Follow) => self.session.viewport.follow(),
             _ => return false,
         }
         true
     }
 
     pub(super) fn expire_quit(&mut self, now: Instant) {
-        if let Some(Confirmation::Quit(at)) = self.armed
+        if let Some(Confirmation::Quit(at)) = self.session.armed
             && now.saturating_duration_since(at) >= Duration::from_secs(3)
         {
             self.disarm();
@@ -655,21 +680,25 @@ impl TuiApp {
     }
 
     pub(super) fn disarm(&mut self) -> Option<Confirmation> {
-        let armed = self.armed.take()?;
+        let armed = self.session.armed.take()?;
         if matches!(armed, Confirmation::Quit(_))
-            && matches!(self.status.as_deref(), Some(CLEARED | NOT_UNDOABLE))
+            && matches!(self.ui.status.as_deref(), Some(CLEARED | NOT_UNDOABLE))
         {
-            self.status = None;
+            self.ui.status = None;
         }
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
         Some(armed)
     }
 
     pub(super) fn scroll(&mut self, by: isize) {
         self.set_view_geometry();
         let h = self.history_height();
-        self.viewport
-            .scroll_items(self.transcript.items(), self.live_rows.len(), h, by);
+        self.session.viewport.scroll_items(
+            self.session.transcript.items(),
+            self.session.live_rows.len(),
+            h,
+            by,
+        );
     }
 
     pub(super) fn history_height(&mut self) -> usize {
@@ -677,19 +706,19 @@ impl TuiApp {
     }
 
     fn submit(&mut self, key: Key) {
-        let at = self.composer.caret();
+        let at = self.ui.composer.caret();
         if key == SEND
-            && self.composer.text()[..at].ends_with('\\')
-            && !self.composer.is_folded(at - 1..at)
+            && self.ui.composer.text()[..at].ends_with('\\')
+            && !self.ui.composer.is_folded(at - 1..at)
         {
-            self.composer.replace(at - 1..at, "\n");
+            self.ui.composer.replace(at - 1..at, "\n");
             return;
         }
-        if self.composer.text().trim().is_empty() {
+        if self.ui.composer.text().trim().is_empty() {
             return;
         }
-        let text = self.composer.text();
-        let literal = self.composer.literal();
+        let text = self.ui.composer.text();
+        let literal = self.ui.composer.literal();
         let start = text.len() - text.trim_start().len();
         let escaped = !literal && text[start..].starts_with("//");
         let skill = !literal && text[start..].starts_with(SKILL);
@@ -707,13 +736,14 @@ impl TuiApp {
         }
         if skill {
             // A slow expansion must still depend on the work active at Enter.
-            self.pending
+            self.session
+                .pending
                 .skill
-                .start(self.composer.rev(), self.delivery(follow_up));
+                .start(self.ui.composer.rev(), self.delivery(follow_up));
             return;
         }
-        let mut text = self.composer.take();
-        self.status = None;
+        let mut text = self.ui.composer.take();
+        self.ui.status = None;
         if escaped {
             text.remove(start);
         }
@@ -724,18 +754,21 @@ impl TuiApp {
         if self.phase() == super::turns::Phase::Stopping {
             // A stop receipt would immediately withdraw another dependent
             // prompt. Leave edits in place rather than appearing to send it.
-            self.status = Some("Wait for stop to finish before sending".into());
-        } else if self.operator && !self.passive && !follow_up {
-            self.status = Some("Shell command running · Alt-Enter to queue · Esc to stop".into());
+            self.ui.status = Some("Wait for stop to finish before sending".into());
+        } else if self.session.operator && !self.session.passive && !follow_up {
+            self.ui.status =
+                Some("Shell command running · Alt-Enter to queue · Esc to stop".into());
         } else if self
             .session
+            .snapshot
             .settings
             .as_ref()
             .is_some_and(|s| !s.model_available)
         {
-            self.status = Some("No model configured; run /providers or press Ctrl+L twice".into());
-        } else if self.passive && !self.pending.starting() {
-            self.status = Some("Turn paused; run /recover or /new".into());
+            self.ui.status =
+                Some("No model configured; run /providers or press Ctrl+L twice".into());
+        } else if self.session.passive && !self.session.pending.starting() {
+            self.ui.status = Some("Turn paused; run /recover or /new".into());
         } else {
             return true;
         }
@@ -743,7 +776,9 @@ impl TuiApp {
     }
 
     pub(super) fn restore_prompt(&mut self, text: &str) {
-        self.composer.replace(0..self.composer.text().len(), text);
-        self.composer.protect_prompt();
+        self.ui
+            .composer
+            .replace(0..self.ui.composer.text().len(), text);
+        self.ui.composer.protect_prompt();
     }
 }

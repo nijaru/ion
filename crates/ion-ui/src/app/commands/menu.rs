@@ -12,14 +12,14 @@ impl TuiApp {
         active: Option<Choice>,
     ) {
         if !matches!(
-            (self.menu.as_ref().map(|m| &m.screen), &screen),
+            (self.session.menu.as_ref().map(|m| &m.screen), &screen),
             (Some(Commands), Job { .. })
                 | (Some(Job { .. }), ControlInput)
                 | (Some(Models(_)), Scoped(_) | Providers)
                 | (Some(Providers), Manage(_))
                 | (Some(Manage(_)), Models(_))
         ) {
-            self.menu = None;
+            self.session.menu = None;
         }
         self.push_menu(screen, rows, active);
     }
@@ -31,7 +31,7 @@ impl TuiApp {
         active: Option<Choice>,
     ) {
         self.disarm();
-        self.menu_token += 1;
+        self.session.menu_token += 1;
         let mut picker = crate::Picker::default();
         if matches!(screen, Fork) {
             picker.reset_last(rows.clone());
@@ -42,12 +42,12 @@ impl TuiApp {
             browser.browse_len = rows.len();
             browser.models.measure_rows(&rows);
         }
-        let parent = self.menu.take().map(|mut menu| {
+        let parent = self.session.menu.take().map(|mut menu| {
             // Returning stays on the picker surface. Never restore its old acknowledgement.
             menu.picker.invalidate_paint();
             Box::new(menu)
         });
-        self.menu = Some(Menu {
+        self.session.menu = Some(Menu {
             screen,
             parent,
             picker,
@@ -55,9 +55,9 @@ impl TuiApp {
             all_rows: rows,
             active,
             warning: None,
-            token: self.menu_token,
+            token: self.session.menu_token,
         });
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
     }
 }
 

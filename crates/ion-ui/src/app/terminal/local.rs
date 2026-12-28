@@ -28,7 +28,7 @@ impl TuiApp {
         host: &impl TuiHost,
         session: &Session,
     ) {
-        self.workspace_notice = host
+        self.session.workspace_notice = host
             .workspace_notice(session)
             .await
             .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
@@ -76,7 +76,7 @@ async fn interact<W: Write, H: TuiHost>(
 ) -> Result<Option<(Task<H>, Action)>, TuiError> {
     // Buffered input can hand the terminal to an editor before the first
     // render. Retire the previous attachment before processing any of it.
-    if let Some(resume) = &mut app.program_resume {
+    if let Some(resume) = &mut app.ui.program_resume {
         flush_terminal(async {
             drain(out).await?;
             resume.set(None);
@@ -98,37 +98,37 @@ async fn interact<W: Write, H: TuiHost>(
     app.refresh_workspace_notice(host, session).await;
     // Detached read-only snapshot for full-content transcript Find; never
     // takes the writer lease, so it cannot block close or handoff.
-    app.history = session
+    app.session.history = session
         .history()
         .ok()
         .and_then(crate::app::history::Reader::start);
     let (mut observer, status) = session.observe_with_status().await?;
-    app.session = Snapshot::read(session, host).await?;
+    app.session.snapshot = Snapshot::read(session, host).await?;
     // Verifying uniqueness may read the whole archive. Don't block input
     // or first paint on it.
     // This future belongs to this attachment and drops on switch or exit.
-    let mut registration = app.program_resume.as_ref().and_then(|_| {
-        let cwd = app.session.settings.as_ref()?.cwd.clone();
+    let mut registration = app.ui.program_resume.as_ref().and_then(|_| {
+        let cwd = app.session.snapshot.settings.as_ref()?.cwd.clone();
         Some(Box::pin(
             async move { host.program_resume(session, &cwd).await },
         ))
     });
-    app.recall_through = Some(status.rev);
+    app.session.recall_through = Some(status.rev);
     if let Err(err) = app.sync_input_history(host).await {
-        app.warning = Some(err.into());
+        app.session.warning = Some(err.into());
     }
     app.update_complete();
-    app.auto_compact_locked = host.auto_compact_locked();
+    app.ui.auto_compact_locked = host.auto_compact_locked();
     app.attach_tools(session, host);
-    if let Some(s) = &app.session.settings {
-        app.auto_compact = s.auto_compact;
+    if let Some(s) = &app.session.snapshot.settings {
+        app.ui.auto_compact = s.auto_compact;
         // Recovering an operator only records the lost outcome; it needs no model.
         if status.passive()
             && !status.operator()
             && !s.model_available
-            && app.startup_notice.is_none()
+            && app.session.startup_notice.is_none()
         {
-            app.startup_notice = Some(format!(
+            app.session.startup_notice = Some(format!(
                 "Paused turn requires {}/{}; run /login to recover or /new",
                 s.model.provider.0, s.model.model.0
             ));
@@ -140,14 +140,15 @@ async fn interact<W: Write, H: TuiHost>(
                 "Compaction model {}/{} unavailable; run /login",
                 m.provider.0, m.model.0
             );
-            let notice = app.startup_notice.get_or_insert_with(String::new);
+            let notice = app.session.startup_notice.get_or_insert_with(String::new);
             if !notice.is_empty() {
                 notice.push_str(" · ");
             }
             notice.push_str(&msg);
         }
-        app.usage
-            .set_price(s.model.clone(), app.session.meta.pricing);
+        app.session
+            .usage
+            .set_price(s.model.clone(), app.session.snapshot.meta.pricing);
     }
     use futures_util::FutureExt;
     let mut task = status
@@ -156,7 +157,7 @@ async fn interact<W: Write, H: TuiHost>(
     let mut replay = Some(Box::pin(replay::read(
         session,
         replay::Snapshot::new(app, status),
-        app.transcript.rev(),
+        app.session.transcript.rev(),
     )));
     let mut command: Option<(CancellationToken, _)> = None;
     let mut readers = artifacts::Jobs::default();
@@ -167,11 +168,11 @@ async fn interact<W: Write, H: TuiHost>(
     let mut branch = None;
     let mut review_typeahead = false;
     let mut quota = crate::app::footer::QuotaRefresh::default();
-    app.viewport.artifacts.enable();
+    app.session.viewport.artifacts.enable();
     loop {
         let now = Instant::now();
-        if quota.changed(&app.session) {
-            app.scheduler.immediate();
+        if quota.changed(&app.session.snapshot) {
+            app.session.scheduler.immediate();
         }
         if !tty.read(now, events)? {
             // No terminal remains to authorize new input or observe a reply.
@@ -179,21 +180,22 @@ async fn interact<W: Write, H: TuiHost>(
             return Ok(None);
         }
         // Sample the join barrier before input, not just before painting.
-        app.task_pending = task.is_some();
+        app.session.task_pending = task.is_some();
         #[cfg(unix)]
         {
             let stalled = tty.stalled_paste(now);
-            if app.stalled_paste != stalled {
+            if app.session.stalled_paste != stalled {
                 app.disarm();
-                app.stalled_paste = stalled;
-                app.scheduler.immediate();
+                app.session.stalled_paste = stalled;
+                app.session.scheduler.immediate();
             }
         }
         app.poll_input_history();
         let before = app.ui_prefs();
-        let opening = app.menu.is_none();
+        let opening = app.session.menu.is_none();
         let sending = command.is_some()
             && app
+                .session
                 .menu
                 .as_ref()
                 .is_some_and(|m| matches!(m.screen, MenuScreen::ControlInput));
@@ -201,43 +203,46 @@ async fn interact<W: Write, H: TuiHost>(
         app.sync_steering(session)?;
         if !confirming {
             let count = session.delegation_count();
-            if app.activity.agents != count {
-                app.activity.agents = count;
-                app.scheduler.immediate();
+            if app.session.activity.agents != count {
+                app.session.activity.agents = count;
+                app.session.scheduler.immediate();
             }
         }
         if opening || !confirming {
             app.refresh_commands(session, opening);
         }
-        if picking && app.menu.is_none() && !matches!(app.actions.front(), Some(Action::Switch(_)))
+        if picking
+            && app.session.menu.is_none()
+            && !matches!(app.session.actions.front(), Some(Action::Switch(_)))
         {
             clear_dock(app, out, false).await?;
             return Ok(None);
         }
-        if matches!(app.actions.front(), Some(Action::Interrupt)) {
+        if matches!(app.session.actions.front(), Some(Action::Interrupt)) {
             session.cancel_follow_ups();
             if let Some((cancel, _)) = &command {
                 cancel.cancel();
             }
         }
-        if app.manual_compact == ManualCompact::Cancelling
+        if app.session.manual_compact == ManualCompact::Cancelling
             && let Some(job) = &waits.compact
         {
             job.cancel();
         }
-        if let Some(msg) = app.startup_notice.take() {
-            app.warning = Some(match app.warning.take() {
+        if let Some(msg) = app.session.startup_notice.take() {
+            app.session.warning = Some(match app.session.warning.take() {
                 Some(previous) => format!("{previous} · {msg}"),
                 None => msg,
             });
         }
-        let exiting = app.actions.front() == Some(&Action::Exit);
+        let exiting = app.session.actions.front() == Some(&Action::Exit);
         let save = app
+            .session
             .actions
             .iter()
             .position(|a| matches!(a, Action::SaveUiPrefs(_)));
         if let Some(i) = save
-            && let Some(Action::SaveUiPrefs(prefs)) = app.actions.remove(i)
+            && let Some(Action::SaveUiPrefs(prefs)) = app.session.actions.remove(i)
             && let Err(err) = save_prefs(session, host, app, before, prefs).await
         {
             let msg = format!("Could not save settings: {err}");
@@ -252,15 +257,17 @@ async fn interact<W: Write, H: TuiHost>(
             quit();
             // Release the mutable tail before removing the composer. This is a
             // final presentation only: don't persist a visibility change.
-            if app.inline() && app.next_item < app.transcript.items().len() {
-                app.recent.releasing = true;
-                app.thinking = false;
+            if app.inline() && app.session.next_item < app.session.transcript.items().len() {
+                app.session.recent.releasing = true;
+                app.ui.thinking = false;
                 let deadline = Instant::now() + Duration::from_millis(50);
-                while app.next_item < app.transcript.items().len() && Instant::now() < deadline {
-                    let before = app.next_item;
-                    app.scheduler.immediate();
+                while app.session.next_item < app.session.transcript.items().len()
+                    && Instant::now() < deadline
+                {
+                    let before = app.session.next_item;
+                    app.session.scheduler.immediate();
                     app.render_with_cursor(Instant::now(), out, || tty.recover_cursor())?;
-                    if app.next_item == before && out.remaining_rows() != 0 {
+                    if app.session.next_item == before && out.remaining_rows() != 0 {
                         tokio::time::sleep(Duration::from_millis(2)).await;
                     } else {
                         tokio::task::yield_now().await;
@@ -284,7 +291,7 @@ async fn interact<W: Write, H: TuiHost>(
             drained = false;
             match action {
                 Action::StopJob(id) => {
-                    app.status = Some(
+                    app.ui.status = Some(
                         if session.request_command_stop(id) {
                             "Command stop requested · /commands to collect"
                         } else {
@@ -292,14 +299,14 @@ async fn interact<W: Write, H: TuiHost>(
                         }
                         .into(),
                     );
-                    app.scheduler.immediate();
+                    app.session.scheduler.immediate();
                 }
                 Action::Submit { .. }
                 | Action::Interact { .. }
                 | Action::Shell(_)
                 | Action::Interrupt
                 | Action::Resume => {
-                    app.scheduler.immediate();
+                    app.session.scheduler.immediate();
                     let cancel = CancellationToken::new();
                     let result = execute(session, host, action, cancel.clone());
                     command = Some((cancel, result));
@@ -310,13 +317,13 @@ async fn interact<W: Write, H: TuiHost>(
                         CancellationToken::new(),
                         app.send_image(session).boxed_local(),
                     ));
-                    app.scheduler.immediate();
+                    app.session.scheduler.immediate();
                 }
                 Action::Compact(instructions) => {
-                    app.scheduler.immediate();
+                    app.session.scheduler.immediate();
                     match session.start_compact(instructions).await {
                         Ok(job) => {
-                            app.status = None;
+                            app.ui.status = None;
                             waits.compact = Some(job);
                         }
                         Err(err) => {
@@ -332,7 +339,7 @@ async fn interact<W: Write, H: TuiHost>(
                     let stopped = signal_hook::low_level::raise(signal_hook::consts::SIGTSTP);
                     resume(app, tty, out)?;
                     stopped?;
-                    app.scheduler.immediate();
+                    app.session.scheduler.immediate();
                 }
                 Action::EditDraft => match editor::edit(app, tty, out, signal).await {
                     Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
@@ -351,7 +358,7 @@ async fn interact<W: Write, H: TuiHost>(
                     resume(app, tty, out)?;
                     match result {
                         Ok(id) => app.provider_added(host, id),
-                        Err(err) => app.warning = Some(err),
+                        Err(err) => app.session.warning = Some(err),
                     }
                 }
                 Action::ShowLogin => auth::menu(app, host, false),
@@ -367,13 +374,13 @@ async fn interact<W: Write, H: TuiHost>(
                 | Action::Tree(_)
                 | Action::Fork(_)
                 | Action::CloneSession => {
-                    app.scheduler.immediate();
-                    app.status = None;
+                    app.session.scheduler.immediate();
+                    app.ui.status = None;
                     match switch::select(
                         session,
                         host,
-                        app.task_pending || waits.compact.is_some(),
-                        app.composer.has_draft() || app.pending.len() != 0,
+                        app.session.task_pending || waits.compact.is_some(),
+                        app.ui.composer.has_draft() || app.session.pending.len() != 0,
                         &action,
                     )
                     .await
@@ -382,14 +389,14 @@ async fn interact<W: Write, H: TuiHost>(
                         Ok(None) => {}
                         Err(mut err) => {
                             err.push_str(app.restore_queue_suffix());
-                            app.warning = Some(err);
+                            app.session.warning = Some(err);
                             review_typeahead = true;
                         }
                     }
                     if picking {
-                        let warning = app.warning.take();
+                        let warning = app.session.warning.take();
                         app.start_sessions();
-                        if let Some(menu) = &mut app.menu {
+                        if let Some(menu) = &mut app.session.menu {
                             menu.warning = warning;
                         }
                     }
@@ -404,8 +411,8 @@ async fn interact<W: Write, H: TuiHost>(
         skills.sync(app, drained, host);
         discovery.sync(app, host, session);
         if branch.is_none()
-            && std::mem::take(&mut app.session.refresh)
-            && let Some(s) = &app.session.settings
+            && std::mem::take(&mut app.session.snapshot.refresh)
+            && let Some(s) = &app.session.snapshot.settings
         {
             let cwd = s.cwd.clone();
             branch = Some(tokio::task::spawn_blocking(move || {
@@ -423,7 +430,7 @@ async fn interact<W: Write, H: TuiHost>(
         reporter.sync(
             out,
             app.phase().working(),
-            app.decision.as_ref().map(|request| request.kind()),
+            app.session.decision.as_ref().map(|request| request.kind()),
         )?;
         match app.render_with_cursor(now, out, || tty.recover_cursor()) {
             Ok(_) => {}
@@ -443,10 +450,10 @@ async fn interact<W: Write, H: TuiHost>(
         let tick = if cfg!(unix)
             && drained
             && !app.busy()
-            && app.actions.is_empty()
-            && app.log.is_none()
-            && app.search.is_none()
-            && !app.scheduler.has_pending_frame()
+            && app.session.actions.is_empty()
+            && app.session.log.is_none()
+            && app.session.search.is_none()
+            && !app.session.scheduler.has_pending_frame()
             && !out.has_pending_output()
         {
             Duration::from_millis(50)
@@ -464,38 +471,38 @@ async fn interact<W: Write, H: TuiHost>(
             res = signal.recv(false) => return Err(TuiError::Signal(res?)),
             command = optional(registration.as_mut()) => {
                 registration = None;
-                if let Some(resume) = &mut app.program_resume {
+                if let Some(resume) = &mut app.ui.program_resume {
                     resume.set(command);
                 }
             }
             result = optional(branch.as_mut()) => {
                 branch = None;
-                if !app.session.refresh {
-                    app.session.set_branch(result.ok().flatten());
-                    app.scheduler.immediate();
+                if !app.session.snapshot.refresh {
+                    app.session.snapshot.set_branch(result.ok().flatten());
+                    app.session.scheduler.immediate();
                 }
             }
             page = optional(replay.as_mut()) => {
                 let next = replay::apply(app, page?, host);
                 replay = next.map(|snapshot| {
-                    Box::pin(replay::read(session, snapshot, app.transcript.rev()))
+                    Box::pin(replay::read(session, snapshot, app.session.transcript.rev()))
                 });
             }
             // A lag snapshot must not resolve an admission whose receipt is still pending.
-            notice = observer.recv(), if replay.is_none() && !app.pending.in_flight() => {
+            notice = observer.recv(), if replay.is_none() && !app.session.pending.in_flight() => {
                 let Some(notice) = notice else { return Err(RuntimeError::Closed.into()) };
                 let lagged = matches!(notice, Notice::Lagged { .. });
                 if lagged || matches!(notice, Notice::TurnSettled { .. }) {
-                    app.session.refresh = true;
+                    app.session.snapshot.refresh = true;
                 }
                 app.observe(notice, host)?;
                 if lagged {
                     let (next, status) = session.observe_with_status().await?;
                     observer = next;
-                    if let Some(s) = &mut app.session.settings {
+                    if let Some(s) = &mut app.session.snapshot.settings {
                         s.context_tokens = session.settings().await?.context_tokens;
                     }
-                    replay = Some(Box::pin(replay::read(session, replay::Snapshot::new(app, status), app.transcript.rev())));
+                    replay = Some(Box::pin(replay::read(session, replay::Snapshot::new(app, status), app.session.transcript.rev())));
                 }
             }
             (action, res) = optional(command.as_mut().map(|(_, result)| result)) => {
@@ -509,7 +516,7 @@ async fn interact<W: Write, H: TuiHost>(
                 }
                 app.update_complete();
             }
-            end = optional(task.as_mut()), if app.active.is_none() && command.is_none() => {
+            end = optional(task.as_mut()), if app.session.active.is_none() && command.is_none() => {
                 task = None;
                 waits.run = None;
                 reporter.joined(end.as_ref().map(|summary| &summary.outcome));
@@ -535,7 +542,7 @@ async fn interact<W: Write, H: TuiHost>(
 }
 
 fn finish_compaction(app: &mut TuiApp, out: Result<ion_agent::CompactOutcome, RuntimeError>) {
-    let state = std::mem::take(&mut app.manual_compact);
+    let state = std::mem::take(&mut app.session.manual_compact);
     // Cancellation can lose the race with commit. Report the real outcome,
     // but never treat a late success as permission to send queued prompts.
     let restore = state == ManualCompact::Cancelling
@@ -546,11 +553,11 @@ fn finish_compaction(app: &mut TuiApp, out: Result<ion_agent::CompactOutcome, Ru
         status.push_str(app.restore_queue_suffix());
     }
     if failed {
-        app.warning = Some(status);
+        app.session.warning = Some(status);
     } else {
-        app.status = Some(status);
+        app.ui.status = Some(status);
     }
-    app.scheduler.immediate();
+    app.session.scheduler.immediate();
 }
 
 pub(super) async fn suspend<W: Write>(
@@ -569,7 +576,7 @@ pub(super) fn resume<W: Write>(
     out: &mut ShadowDiff<W>,
 ) -> Result<(), TuiError> {
     out.set_inline_origin(tty.resume()?);
-    if let Some(resume) = &mut app.program_resume {
+    if let Some(resume) = &mut app.ui.program_resume {
         resume.report_again();
     }
     let (w, h) = tty.size();
@@ -590,14 +597,14 @@ async fn clear_dock<W: Write>(
     out: &mut ShadowDiff<W>,
     editor: bool,
 ) -> Result<(), TuiError> {
-    out.set_geometry(app.terminal_size);
+    out.set_geometry(app.ui.terminal_size);
     let flush = async {
         drain(out).await?;
         if editor {
             // The inline dock may be hidden underneath the alternate screen.
             out.leave_alt(None)?;
         } else {
-            if let Some(resume) = &mut app.program_resume {
+            if let Some(resume) = &mut app.ui.program_resume {
                 // Clear on explicit exit, never EOF, SIGHUP or SIGTERM.
                 resume.set(None);
                 resume.flush(out)?;

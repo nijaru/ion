@@ -13,6 +13,7 @@ impl TuiApp {
         // Bracket each change by journal result order. A command may have
         // started earlier or be unrelated; its status is not a verdict on the edit.
         let mut commands = self
+            .session
             .transcript
             .items()
             .iter()
@@ -20,8 +21,14 @@ impl TuiApp {
             .filter_map(|item| super::bash_result(item).map(|label| (item.id, label)))
             .peekable();
         let mut after = None;
-        let cwd = self.session.settings.as_ref().map(|s| s.cwd.as_path());
+        let cwd = self
+            .session
+            .snapshot
+            .settings
+            .as_ref()
+            .map(|s| s.cwd.as_path());
         let rows: Vec<_> = self
+            .session
             .transcript
             .items()
             .iter()
@@ -32,6 +39,7 @@ impl TuiApp {
                 };
                 // Keep each file searchable, even when the transcript elides the middle.
                 let path = self
+                    .session
                     .transcript
                     .change_paths(item.id)?
                     .iter()
@@ -65,15 +73,15 @@ impl TuiApp {
             })
             .collect();
         if rows.is_empty() {
-            self.status = Some("No published edits or writes recorded".into());
+            self.ui.status = Some("No published edits or writes recorded".into());
             return;
         }
         self.open_menu(MenuScreen::Changes, rows, None);
     }
 
     pub(in crate::app) fn open_change(&mut self, id: ItemId, revise: bool) {
-        self.menu = None;
-        let Some(paths) = self.transcript.change_paths(id) else {
+        self.session.menu = None;
+        let Some(paths) = self.session.transcript.change_paths(id) else {
             return;
         };
         if revise {
@@ -86,14 +94,14 @@ impl TuiApp {
                 "Revise the change to {path} (result #{}). Check the current file and preserve unrelated edits. Requested revision: ",
                 id.seq.0
             );
-            if !self.composer.suggest_prompt(prompt) {
-                self.status = Some("Finish editing the recalled prompt first".into());
+            if !self.ui.composer.suggest_prompt(prompt) {
+                self.ui.status = Some("Finish editing the recalled prompt first".into());
                 return;
             }
             self.dismiss_complete();
         } else {
             self.set_mode(Mode::Viewer);
-            self.viewport.focus_item(id);
+            self.session.viewport.focus_item(id);
         }
     }
 }

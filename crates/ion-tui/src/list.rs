@@ -28,7 +28,7 @@ pub fn navigate(
     })
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Window {
     top: usize,
 }

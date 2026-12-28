@@ -27,8 +27,8 @@ fn capture(app: &mut TuiApp, frames: &mut String, name: &str) {
 fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
     let mut app = TuiApp::new(w, h);
     app.set_mode(Mode::Fullscreen);
-    app.session.dir = "cart (main)".into();
-    app.session.settings = Some(SessionSettings {
+    app.session.snapshot.dir = "cart (main)".into();
+    app.session.snapshot.settings = Some(SessionSettings {
         model: ModelRef {
             provider: ProviderId("local".into()),
             model: ModelId("qwen4-35b-a3b".into()),
@@ -44,9 +44,9 @@ fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
         compaction_available: true,
     });
     use crate::ToolSetting::{CodeExec, FileSearch, Subagents};
-    app.catalog = session.catalog().clone();
-    app.editable_tools = vec![CodeExec, Subagents, FileSearch];
-    app.composer.remember("/settings".into()).unwrap();
+    app.ui.catalog = session.catalog().clone();
+    app.ui.editable_tools = vec![CodeExec, Subagents, FileSearch];
+    app.ui.composer.remember("/settings".into()).unwrap();
     let turn = TurnId(1);
     let mut frames = String::new();
     let commit = |app: &mut TuiApp, seq, entry| {
@@ -138,7 +138,7 @@ fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
             ..LiveTail::default()
         },
     );
-    app.composer.insert("Add a boundary test");
+    app.ui.composer.insert("Add a boundary test");
     capture(&mut app, &mut frames, "Running");
     commit(&mut app, 5, result(2, "2 tests passed"));
     commit(
@@ -163,19 +163,19 @@ fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
     key(&mut app, Key::Ctrl('r'));
     capture(&mut app, &mut frames, "Recall");
     key(&mut app, Key::Escape);
-    app.composer.take();
+    app.ui.composer.take();
     burst(&mut app, b"/settings\r");
     capture(&mut app, &mut frames, "Settings");
     if w <= 42 {
         key(&mut app, Key::Escape);
-        app.session.read_only = true;
+        app.session.snapshot.read_only = true;
         app.activate(TurnId(2));
         app.queue_prompt("Keep the tests".into(), true);
-        app.composer.insert("Check edge cases");
-        app.status = Some("Write failed: read-only".into());
-        app.usage.cost_usd = 0.25;
-        app.usage.tps = Some(110.0);
-        app.status_options.show_tps = true;
+        app.ui.composer.insert("Check edge cases");
+        app.ui.status = Some("Write failed: read-only".into());
+        app.session.usage.cost_usd = 0.25;
+        app.session.usage.tps = Some(110.0);
+        app.ui.status_options.show_tps = true;
         capture(&mut app, &mut frames, "Read-only with unsent work");
     }
     frames
@@ -227,8 +227,8 @@ async fn tool_toggles_follow_publication_not_staging_or_display_preferences() {
     // The host can change the live session without a corresponding UI action.
     // Neither restoring display preferences nor staging tools should change a toggle.
     let mut app = TuiApp::new(80, 24);
-    app.catalog = session.catalog().clone();
-    app.editable_tools.push(crate::ToolSetting::FileSearch);
+    app.ui.catalog = session.catalog().clone();
+    app.ui.editable_tools.push(crate::ToolSetting::FileSearch);
     let prefs = app.ui_prefs();
     let file_search = super::super::commands::Setting::Tool(crate::ToolSetting::FileSearch);
     session.stage_tools(ion_agent::ToolCatalog::default());

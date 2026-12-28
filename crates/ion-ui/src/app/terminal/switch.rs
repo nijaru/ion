@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 // The user typed for a destination we couldn't attach. Keep text editable,
 // but never let a buffered confirmation authorize work in the old session.
 pub(super) fn review(app: &mut TuiApp, events: &mut VecDeque<TermEvent>) -> Result<(), TuiError> {
-    let status = app.status.take();
+    let status = app.ui.status.take();
     for event in events.drain(..events.len().min(FrameScheduler::INPUT_BATCH)) {
         if matches!(
             event,
@@ -19,41 +19,87 @@ pub(super) fn review(app: &mut TuiApp, events: &mut VecDeque<TermEvent>) -> Resu
             app.step(event, None)?;
         }
     }
-    app.status = status;
+    app.ui.status = status;
     Ok(())
+}
+
+#[test]
+fn handoff_keeps_terminal_state_but_retires_the_old_conversation() {
+    use crate::{Mode, app::inline::Start};
+    use ion_session::{LiveTail, Seq, TurnId};
+
+    let mut app = TuiApp::new(80, 24);
+    app.set_mode(Mode::Fullscreen);
+    app.ui.inline_start = Start::Transcript;
+    app.ui.program_resume = ion_tui::screen::ProgramResume::new("a".repeat(32));
+    let guard = (Key::Enter, std::time::Instant::now());
+    app.ui.repeat_guard = Some(guard);
+    app.ui.thinking = true;
+    let prefs = app.ui_prefs();
+    app.activate(TurnId(7));
+    app.live(
+        TurnId(7),
+        Seq(0),
+        LiveTail {
+            text: "old reply".into(),
+            ..Default::default()
+        },
+    );
+    app.update_live(crate::Paint::Stream);
+    app.session.replay_through = Seq(4);
+    app.session.queued_confirmation = Some((Key::Enter, 1));
+    app.session.actions.push_back(Action::Exit);
+    app.session.warning = Some("old failure".into());
+    app.ui.status = Some("Cloned session".into());
+
+    app.reset_session();
+
+    assert_eq!(app.mode(), Mode::Fullscreen);
+    assert!(matches!(app.ui.inline_start, Start::LeadBlank));
+    assert!(app.ui.program_resume.is_some());
+    assert_eq!(app.ui.repeat_guard, Some(guard));
+    assert_eq!(app.ui_prefs(), prefs);
+    assert_eq!(app.ui.status.as_deref(), Some("Cloned session"));
+    assert!(app.transcript().live().text.is_empty());
+    assert_eq!(app.session.live_rows.len(), 0);
+    assert_eq!(app.session.replay_through, Seq(0));
+    assert!(!app.busy());
+    assert!(app.session.queued_confirmation.is_none());
+    assert!(app.session.warning.is_none());
+    assert_eq!(app.next_action(), None);
 }
 
 #[test]
 fn failed_switch_keeps_rejected_paste_protection() {
     for failure in [TermEvent::PasteTooLarge, TermEvent::PasteAborted] {
         let mut app = TuiApp::new(80, 24);
-        app.composer.insert("!!echo partial");
+        app.ui.composer.insert("!!echo partial");
         review(&mut app, &mut VecDeque::from([failure])).unwrap();
         app.step(TermEvent::Key(Key::Enter), None).unwrap();
         assert_eq!(app.next_action(), None);
-        assert_eq!(app.composer.text(), "!!echo partial");
+        assert_eq!(app.ui.composer.text(), "!!echo partial");
     }
 }
 
 impl TuiApp {
     pub(super) fn switch_draft(&mut self, current: &Session, next: &Session) {
         self.save_switch_draft();
-        let mut editor = std::mem::take(&mut self.composer);
+        let mut editor = std::mem::take(&mut self.ui.composer);
         if let Some(binding) = current.history_binding() {
             // Keep edits, undo and refused input, never the workspace recall list.
             // Session ID alone would let a copy of the journal inherit the draft.
             editor.park_history();
             if editor.has_draft() || editor.history().next().is_some() {
-                self.drafts.insert(binding, editor);
+                self.ui.drafts.insert(binding, editor);
             }
-            if let Some(status) = &mut self.status {
+            if let Some(status) = &mut self.ui.status {
                 status.push_str(" in previous session");
             }
         }
         if let Some(binding) = next.history_binding()
-            && let Some(draft) = self.drafts.remove(&binding)
+            && let Some(draft) = self.ui.drafts.remove(&binding)
         {
-            self.composer = draft;
+            self.ui.composer = draft;
         }
     }
 }

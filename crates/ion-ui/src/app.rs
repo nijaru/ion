@@ -140,45 +140,63 @@ struct Cursor {
 }
 
 pub struct TuiApp {
-    transcript: Transcript,
-    composer: Composer,
-    attachment: Option<attachment::Attachment>,
-    drafts: HashMap<ion_session::sqlite::HistoryBinding, Composer>,
-    decision: Option<commands::decision::Prompt>,
-    recall: Option<recall::Store>,
-    recall_through: Option<Seq>,
-    draft_window: crate::list::Window,
-    viewport: Viewport,
-    pointer_frame: Option<history::selection::PointerFrame>,
-    drag: Option<history::selection::Drag>,
-    copy_notice: Option<&'static str>,
-    scheduler: FrameScheduler,
-    queued_confirmation: Option<(crate::Key, u64)>,
+    ui: UiState,
+    session: SessionState,
+}
+
+// The terminal and workspace outlive any one attached conversation.
+struct UiState {
     size: (u16, u16),
     terminal_size: (u16, u16),
     min_size: Option<(u16, u16)>,
     mode: Mode,
     previous: Mode,
-    expanded: bool,
-    next_item: usize,
     inline_start: inline::Start,
-    publication: Option<inline::Publication>,
-    recent: inline::Recent,
-    prev_visible_group: ItemGroup,
+    program_resume: Option<ion_tui::screen::ProgramResume>,
+    repeat_guard: Option<(crate::Key, Instant)>,
+
+    composer: Composer,
+    drafts: HashMap<ion_session::sqlite::HistoryBinding, Composer>,
+    status: Option<String>,
+
     tool_display: ToolDisplay,
     status_options: StatusOptions,
+    thinking: bool,
     auto_compact: bool,
     default_fullscreen: bool,
     compaction_hints: bool,
     hints_override: Option<bool>,
+
     catalog: ion_agent::CatalogHandle,
     editable_tools: Vec<ToolSetting>,
-    pending_unit: Option<inline::PendingUnit>,
-    live_rows: LiveRows,
+    auto_compact_locked: bool,
+}
+
+// Replaced as a unit on handoff. No projection, pending action or
+// confirmation from the previous session may apply to the new one.
+#[derive(Default)]
+struct SessionState {
+    snapshot: session::Snapshot,
+    transcript: Transcript,
+    viewport: Viewport,
+    usage: usage::SessionUsage,
     observed: Cursor,
     replay_through: Seq,
+    recall: Option<recall::Store>,
+    recall_through: Option<Seq>,
+
+    scheduler: FrameScheduler,
+    live_rows: LiveRows,
     live_stamp: Option<(TurnId, Seq)>,
     live_append: bool,
+    live_dirty: bool,
+    expanded: bool,
+    next_item: usize,
+    publication: Option<inline::Publication>,
+    pending_unit: Option<inline::PendingUnit>,
+    recent: inline::Recent,
+    prev_visible_group: ItemGroup,
+
     active: Option<TurnId>,
     task_pending: bool,
     operator: bool,
@@ -187,196 +205,170 @@ pub struct TuiApp {
     stop: turns::Stop,
     compacting: bool,
     manual_compact: turns::ManualCompact,
-    thinking: bool,
     activity: activity::Activity,
     passive: bool,
-    // Actionable failures outlive ordinary command feedback.
-    warning: Option<String>,
-    status: Option<String>,
-    stalled_paste: bool,
-    repeat_guard: Option<(crate::Key, Instant)>,
-    discarded_in_overlay: bool,
-    armed: Option<controls::Confirmation>,
-    workspace_notice: Option<String>,
-    startup_notice: Option<String>,
-    auto_compact_locked: bool,
-    session: session::Snapshot,
-    usage: usage::SessionUsage,
-    menu: Option<commands::Menu>,
-    model_scope: Option<Vec<String>>,
-    menu_token: u64,
+    actions: VecDeque<Action>,
+
+    attachment: Option<attachment::Attachment>,
+    decision: Option<commands::decision::Prompt>,
+    draft_window: crate::list::Window,
     complete: complete::Complete,
+    menu: Option<commands::Menu>,
+    menu_token: u64,
+    model_scope: Option<Vec<String>>,
+    queued_confirmation: Option<(crate::Key, u64)>,
+    armed: Option<controls::Confirmation>,
+    stalled_paste: bool,
+    discarded_in_overlay: bool,
+
+    pointer_frame: Option<history::selection::PointerFrame>,
+    drag: Option<history::selection::Drag>,
+    copy_notice: Option<&'static str>,
+    copy: Option<String>,
     search: Option<history::Search>,
     /// Detached read-only journal snapshot for full-content transcript Find.
     history: Option<history::Reader>,
     log: Option<history::log::Log>,
-    copy: Option<String>,
-    program_resume: Option<ion_tui::screen::ProgramResume>,
-    live_dirty: bool,
-    actions: VecDeque<Action>,
+
+    // Actionable failures outlive ordinary command feedback.
+    warning: Option<String>,
+    workspace_notice: Option<String>,
+    startup_notice: Option<String>,
 }
 
-impl TuiApp {
-    pub fn new(w: u16, h: u16) -> Self {
-        let mut app = Self {
-            transcript: Transcript::new(),
-            composer: Composer::default(),
-            attachment: None,
-            drafts: HashMap::new(),
-            decision: None,
-            recall: None,
-            recall_through: None,
-            draft_window: crate::list::Window::default(),
-            viewport: Viewport::default(),
-            pointer_frame: None,
-            drag: None,
-            copy_notice: None,
-            scheduler: FrameScheduler::default(),
-            queued_confirmation: None,
+impl UiState {
+    fn new(w: u16, h: u16) -> Self {
+        let mut ui = Self {
             size: geometry(w, h),
             terminal_size: terminal_size(w, h),
             min_size: None,
             mode: Mode::Inline,
             previous: Mode::Inline,
-            expanded: false,
-            next_item: 0,
             inline_start: inline::Start::Header,
-            publication: None,
-            recent: inline::Recent::default(),
-            prev_visible_group: ItemGroup::Other,
+            program_resume: None,
+            repeat_guard: None,
+            composer: Composer::default(),
+            drafts: HashMap::new(),
+            status: None,
             tool_display: ToolDisplay::default(),
             status_options: StatusOptions::default(),
+            thinking: false,
             auto_compact: UiPrefs::default().auto_compact,
             default_fullscreen: false,
             compaction_hints: false,
             hints_override: None,
             catalog: Default::default(),
             editable_tools: Vec::new(),
-            pending_unit: None,
-            live_rows: LiveRows::default(),
-            observed: Cursor::default(),
-            replay_through: Seq(0),
-            live_stamp: None,
-            live_append: false,
-            active: None,
-            task_pending: false,
-            operator: false,
-            settled: None,
-            pending: turns::Pending::default(),
-            stop: turns::Stop::Idle,
-            compacting: false,
-            manual_compact: turns::ManualCompact::Idle,
-            thinking: false,
-            activity: activity::Activity::default(),
-            passive: false,
-            warning: None,
-            status: None,
-            stalled_paste: false,
-            repeat_guard: None,
-            discarded_in_overlay: false,
-            armed: None,
-            workspace_notice: None,
-            startup_notice: None,
             auto_compact_locked: false,
-            session: session::Snapshot::default(),
-            usage: usage::SessionUsage::default(),
-            menu: None,
-            model_scope: None,
-            menu_token: 0,
-            complete: complete::Complete::default(),
-            search: None,
-            history: None,
-            log: None,
-            copy: None,
-            program_resume: None,
-            live_dirty: false,
-            actions: VecDeque::new(),
         };
-        app.resize(w, h);
-        app
+        ui.wrap_draft();
+        ui
+    }
+
+    fn wrap_draft(&mut self) {
+        let w = self.size.0;
+        // Leave one cell for the caret even after a full row or wide glyph.
+        self.composer
+            .set_wrap_width(w.saturating_sub(crate::display::margin(w) + 1).max(1));
+    }
+}
+
+impl TuiApp {
+    pub fn new(w: u16, h: u16) -> Self {
+        Self {
+            ui: UiState::new(w, h),
+            session: SessionState::default(),
+        }
+    }
+
+    fn reset_session(&mut self) {
+        self.session = SessionState::default();
+        self.ui.inline_start = self.ui.inline_start.next_session();
+        // The terminal may have resized while this draft was parked.
+        self.ui.wrap_draft();
     }
 
     fn ui_prefs(&self) -> UiPrefs {
         UiPrefs {
-            group_tools: self.tool_display.grouped,
-            inline_diffs: self.tool_display.inline_diffs,
-            show_tokens: self.status_options.show_tokens,
-            show_cache_hit: self.status_options.show_cache_hit,
-            show_ttft: self.status_options.show_ttft,
-            show_tps: self.status_options.show_tps,
-            show_thinking: self.thinking,
-            auto_compact: self.auto_compact,
-            default_fullscreen: self.default_fullscreen,
-            compaction_hints: self.compaction_hints,
-            hints_override: self.hints_override,
+            group_tools: self.ui.tool_display.grouped,
+            inline_diffs: self.ui.tool_display.inline_diffs,
+            show_tokens: self.ui.status_options.show_tokens,
+            show_cache_hit: self.ui.status_options.show_cache_hit,
+            show_ttft: self.ui.status_options.show_ttft,
+            show_tps: self.ui.status_options.show_tps,
+            show_thinking: self.ui.thinking,
+            auto_compact: self.ui.auto_compact,
+            default_fullscreen: self.ui.default_fullscreen,
+            compaction_hints: self.ui.compaction_hints,
+            hints_override: self.ui.hints_override,
         }
     }
 
     fn apply_ui_prefs(&mut self, prefs: UiPrefs) {
-        self.live_dirty |= self.tool_display.grouped != prefs.group_tools;
-        self.tool_display = ToolDisplay {
+        self.session.live_dirty |= self.ui.tool_display.grouped != prefs.group_tools;
+        self.ui.tool_display = ToolDisplay {
             grouped: prefs.group_tools,
             inline_diffs: prefs.inline_diffs,
         };
-        self.status_options = StatusOptions {
+        self.ui.status_options = StatusOptions {
             show_tokens: prefs.show_tokens,
             show_cache_hit: prefs.show_cache_hit,
             show_ttft: prefs.show_ttft,
             show_tps: prefs.show_tps,
         };
-        self.thinking = prefs.show_thinking;
-        self.auto_compact = prefs.auto_compact;
-        self.default_fullscreen = prefs.default_fullscreen;
-        self.compaction_hints = prefs.compaction_hints;
-        self.hints_override = prefs.hints_override;
-        self.scheduler.immediate();
+        self.ui.thinking = prefs.show_thinking;
+        self.ui.auto_compact = prefs.auto_compact;
+        self.ui.default_fullscreen = prefs.default_fullscreen;
+        self.ui.compaction_hints = prefs.compaction_hints;
+        self.ui.hints_override = prefs.hints_override;
+        self.session.scheduler.immediate();
     }
 
     // Disclosure changes the transcript, never who owns scrolling. Only
     // explicit menus and viewers park a primary-screen conversation.
     fn inline(&self) -> bool {
-        self.mode == Mode::Inline && self.menu.is_none()
+        self.ui.mode == Mode::Inline && self.session.menu.is_none()
     }
 
     fn expanded(&self) -> bool {
-        self.expanded || self.mode == Mode::Viewer
+        self.session.expanded || self.ui.mode == Mode::Viewer
     }
 
     pub fn mode(&self) -> Mode {
-        self.mode
+        self.ui.mode
     }
 
     pub fn composer(&self) -> &Composer {
-        &self.composer
+        &self.ui.composer
     }
 
     pub fn transcript(&self) -> &Transcript {
-        &self.transcript
+        &self.session.transcript
     }
 
     pub fn viewport(&self) -> &Viewport {
-        &self.viewport
+        &self.session.viewport
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
-        self.drag = None;
-        self.copy_notice = None;
-        if mode != self.mode {
+        self.session.drag = None;
+        self.session.copy_notice = None;
+        if mode != self.ui.mode {
             self.disarm();
             self.invalidate_selection();
-            self.search = None;
-            self.log = None;
-            self.viewport.leave_hit();
+            self.session.search = None;
+            self.session.log = None;
+            self.session.viewport.leave_hit();
             if mode == Mode::Viewer {
-                self.previous = self.mode;
-                self.viewport.enter_history();
-                self.live_dirty = true;
-            } else if self.mode == Mode::Viewer {
-                self.viewport.leave_history();
-                self.live_dirty = true;
+                self.ui.previous = self.ui.mode;
+                self.session.viewport.enter_history();
+                self.session.live_dirty = true;
+            } else if self.ui.mode == Mode::Viewer {
+                self.session.viewport.leave_history();
+                self.session.live_dirty = true;
             }
-            self.mode = mode;
-            self.scheduler.immediate();
+            self.ui.mode = mode;
+            self.session.scheduler.immediate();
         }
     }
 
@@ -387,13 +379,13 @@ impl TuiApp {
     fn observe(&mut self, notice: Notice, host: &impl TuiHost) -> Result<(), TuiError> {
         match notice {
             Notice::Committed(rec) => {
-                if rec.seq.0 > self.transcript.rev().0.saturating_add(1) {
+                if rec.seq.0 > self.session.transcript.rev().0.saturating_add(1) {
                     return Err(
                         std::io::Error::other("committed history has a revision gap").into(),
                     );
                 }
-                self.observed.record(&rec);
-                if let Some(turn) = self.observed.turn {
+                self.session.observed.record(&rec);
+                if let Some(turn) = self.session.observed.turn {
                     self.activate(turn);
                 }
                 self.committed(&rec, false, host);
@@ -402,15 +394,15 @@ impl TuiApp {
                 rev,
                 turn: Some(turn),
                 tail,
-            } if self.observed.turn == Some(turn) && rev == self.observed.rev => {
+            } if self.session.observed.turn == Some(turn) && rev == self.session.observed.rev => {
                 self.live(turn, rev, tail);
             }
             Notice::Live { .. } => {}
             Notice::TurnSettled {
                 turn, continuation, ..
             } => {
-                if self.observed.turn == Some(turn) {
-                    self.observed.turn = None;
+                if self.session.observed.turn == Some(turn) {
+                    self.session.observed.turn = None;
                 }
                 self.settle(turn);
                 if let Some(next) = continuation {
@@ -419,28 +411,28 @@ impl TuiApp {
             }
             Notice::Compacting(active) => self.set_compacting(active),
             Notice::CompactionFailed(reason) => {
-                self.warning = Some(format!("Compaction failed: {reason}"));
-                self.scheduler.immediate();
+                self.session.warning = Some(format!("Compaction failed: {reason}"));
+                self.session.scheduler.immediate();
             }
             Notice::StreamTiming {
                 turn,
                 first,
                 generation,
             } => {
-                if self.observed.turn == Some(turn) {
-                    self.usage.pending_timing = Some((first, generation));
+                if self.session.observed.turn == Some(turn) {
+                    self.session.usage.pending_timing = Some((first, generation));
                 }
             }
             Notice::ContextTokens(tokens) => {
-                if let Some(settings) = &mut self.session.settings {
+                if let Some(settings) = &mut self.session.snapshot.settings {
                     settings.context_tokens = Some(tokens);
-                    self.scheduler.immediate();
+                    self.session.scheduler.immediate();
                 }
             }
             Notice::Lagged { .. } => {
-                self.observed.turn = None;
-                self.warning = Some("Some session updates were missed".into());
-                self.scheduler.immediate();
+                self.session.observed.turn = None;
+                self.session.warning = Some("Some session updates were missed".into());
+                self.session.scheduler.immediate();
             }
         }
         Ok(())
@@ -449,17 +441,14 @@ impl TuiApp {
     fn resize(&mut self, w: u16, h: u16) {
         self.invalidate_selection();
         let size = terminal_size(w, h);
-        if self.terminal_size != size {
-            let (w, h) = self.min_size.unwrap_or(size);
-            self.min_size = Some((w.min(size.0), h.min(size.1)));
+        if self.ui.terminal_size != size {
+            let (w, h) = self.ui.min_size.unwrap_or(size);
+            self.ui.min_size = Some((w.min(size.0), h.min(size.1)));
         }
-        self.terminal_size = size;
-        self.size = geometry(w, h);
+        self.ui.terminal_size = size;
+        self.ui.size = geometry(w, h);
         self.reflow_request();
-        let w = self.size.0;
-        // Leave one cell for the caret even after a full row or wide glyph.
-        self.composer
-            .set_wrap_width(w.saturating_sub(crate::display::margin(w) + 1).max(1));
+        self.ui.wrap_draft();
     }
 
     pub fn pump<W: Write>(
@@ -487,8 +476,8 @@ impl TuiApp {
         cursor: impl FnOnce() -> Option<(u16, u16)>,
     ) -> Result<Option<Paint>, TuiError> {
         out.begin_tick();
-        out.set_geometry(self.terminal_size);
-        if let Some(size) = self.min_size.take() {
+        out.set_geometry(self.ui.terminal_size);
+        if let Some(size) = self.ui.min_size.take() {
             out.invalidate_geometry(size);
         }
         let painting = out.writing_frame();
@@ -501,35 +490,42 @@ impl TuiApp {
         let mut cursor = Some(cursor);
         let mut probe = || cursor.take()?();
         if out.needs_rollback() && out.clear_resized_dock(&mut probe)? == WriteStatus::Accepted {
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
             return Ok(None);
         }
         self.finish_publication(out);
-        if let Some(resume) = &mut self.program_resume
+        if let Some(resume) = &mut self.ui.program_resume
             && resume.flush(out)? == WriteStatus::Accepted
         {
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
             return Ok(None);
         }
-        if let Some(text) = self
-            .copy
-            .take()
-            .or_else(|| self.log.as_mut().and_then(history::log::Log::take_copy))
-            && out.request_clipboard(&text)? == WriteStatus::Accepted
+        if let Some(text) = self.session.copy.take().or_else(|| {
+            self.session
+                .log
+                .as_mut()
+                .and_then(history::log::Log::take_copy)
+        }) && out.request_clipboard(&text)? == WriteStatus::Accepted
         {
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
             return Ok(None);
         }
         self.acknowledge_selection(out);
         self.expire_quit(now);
-        if self.activity.update(now, self.phase()) {
-            self.scheduler.immediate();
+        if self.session.activity.update(now, self.phase()) {
+            self.session.scheduler.immediate();
         }
-        let searching = self.surface() == Surface::Viewer && self.search.is_some();
-        if searching && self.search.as_mut().is_some_and(history::Search::ready) {
-            self.scheduler.immediate();
+        let searching = self.surface() == Surface::Viewer && self.session.search.is_some();
+        if searching
+            && self
+                .session
+                .search
+                .as_mut()
+                .is_some_and(history::Search::ready)
+        {
+            self.session.scheduler.immediate();
         }
-        let Some(paint) = self.scheduler.take(now) else {
+        let Some(paint) = self.session.scheduler.take(now) else {
             return Ok(None);
         };
         self.update_live(paint);
@@ -540,7 +536,7 @@ impl TuiApp {
         // A drained transition is not a presented frame. Resume any blocked
         // step next tick and acknowledge only the paint that closes the update.
         let surface = if self.inline() {
-            let rows = self.size.1 - layout.live.start;
+            let rows = self.ui.size.1 - layout.live.start;
             match out.enter_inline(rows)? {
                 WriteStatus::Drained => out.clear_resized_dock(probe)?,
                 status => status,
@@ -549,20 +545,24 @@ impl TuiApp {
             out.enter_alt(probe)?
         };
         if surface == WriteStatus::Accepted {
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
             return Ok(None);
         }
         if self.inline() && self.refresh_inline(out) {
             layout = self.dock_layout();
-            out.enter_inline(self.size.1 - layout.live.start)?;
+            out.enter_inline(self.ui.size.1 - layout.live.start)?;
+        }
+        // Only the chosen preview may request artifacts, never an input or reflow probe.
+        for request in layout.preview.requests.drain(..) {
+            self.session.viewport.artifacts.request(request);
         }
         if !self.publish(out, layout.preview.hold)? {
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
             return Ok(None);
         }
-        let frame = out.frame(self.size.0, self.size.1);
+        let frame = out.frame(self.ui.size.0, self.ui.size.1);
         let mut frame = self.frame_into(&layout, frame);
-        if self.stalled_paste && self.surface() != Surface::Draft {
+        if self.session.stalled_paste && self.surface() != Surface::Draft {
             frame.put_str(0, 0, Self::PASTE_HINT, crate::view::style::WARN);
         }
         self.stage_pointer(layout.live);
@@ -572,22 +572,29 @@ impl TuiApp {
         }
         self.acknowledge_selection(out);
         if status == WriteStatus::Drained && out.shadow().is_none() {
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
             return Ok(None);
         }
         Ok(Some(paint))
     }
 
     fn committed(&mut self, rec: &Record, replaying: bool, host: &impl TuiHost) {
-        if rec.seq <= self.transcript.rev() {
+        if rec.seq <= self.session.transcript.rev() {
             return;
         }
-        let n = self.transcript.items().len();
-        let cwd = self.session.settings.as_ref().map(|s| s.cwd.as_path());
-        if !self.transcript.apply_in(rec, cwd) {
+        let n = self.session.transcript.items().len();
+        let cwd = self
+            .session
+            .snapshot
+            .settings
+            .as_ref()
+            .map(|s| s.cwd.as_path());
+        if !self.session.transcript.apply_in(rec, cwd) {
             return;
         }
-        self.viewport.observe_batch(&self.transcript);
+        self.session
+            .viewport
+            .observe_batch(&self.session.transcript);
         if matches!(
             rec.entry,
             Entry::AssistantCommitted { .. }
@@ -596,40 +603,45 @@ impl TuiApp {
                 | Entry::OperatorStarted { .. }
                 | Entry::TurnResumed { .. }
         ) {
-            self.viewport.commit_live(
-                self.transcript
+            self.session.viewport.commit_live(
+                self.session
+                    .transcript
                     .items()
                     .get(n)
-                    .or_else(|| self.transcript.items().last()),
-                &self.live_rows,
+                    .or_else(|| self.session.transcript.items().last()),
+                &self.session.live_rows,
             );
             self.clear_live();
         }
         if let Entry::ToolResult { occ, .. } = rec.entry {
             // This revision can also flush accepted steers. Only its primary
             // item replaces the live occurrence, even before the next frame.
-            if let Some(result) = self.transcript.items().get(n) {
-                self.viewport.commit_tool(occ, result.id, &self.live_rows);
+            if let Some(result) = self.session.transcript.items().get(n) {
+                self.session
+                    .viewport
+                    .commit_tool(occ, result.id, &self.session.live_rows);
             }
-            self.live_dirty = true;
+            self.session.live_dirty = true;
         }
-        self.usage.record(&rec.entry, host);
+        self.session.usage.record(&rec.entry, host);
         match &rec.entry {
-            Entry::OperatorStarted { turn, .. } if !replaying && self.active == Some(*turn) => {
-                self.operator = true;
+            Entry::OperatorStarted { turn, .. }
+                if !replaying && self.session.active == Some(*turn) =>
+            {
+                self.session.operator = true;
             }
             Entry::Compaction { .. } if !replaying => {
-                if let Some(s) = &mut self.session.settings {
+                if let Some(s) = &mut self.session.snapshot.settings {
                     s.context_tokens = None;
                 }
             }
             Entry::TurnStopRequested { turn, .. }
                 if !replaying
-                    && self.active == Some(*turn)
-                    && !self.passive
+                    && self.session.active == Some(*turn)
+                    && !self.session.passive
                     && !self.stopping() =>
             {
-                self.stop = turns::Stop::Observed;
+                self.session.stop = turns::Stop::Observed;
                 self.restore_on_stop();
             }
             _ => {}
@@ -637,8 +649,10 @@ impl TuiApp {
         // The terminal remembers accepted input before expansion. Journal
         // replay can seed older history, but must not duplicate live admissions
         // or turn a skill invocation into a stale copy of its body.
-        if self.recall.is_some() || self.recall_through.is_some_and(|end| rec.seq > end) {
-            self.scheduler.immediate();
+        if self.session.recall.is_some()
+            || self.session.recall_through.is_some_and(|end| rec.seq > end)
+        {
+            self.session.scheduler.immediate();
             return;
         }
         match &rec.entry {
@@ -649,20 +663,24 @@ impl TuiApp {
             }
             | Entry::SteerAdmitted { input: msg, .. } => {
                 if replaying {
-                    self.composer.replay_input(msg.text(), true);
+                    self.ui.composer.replay_input(msg.text(), true);
                 } else {
                     self.remember_input(msg.text(), true);
                 }
             }
             Entry::OperatorStarted { call, .. } => {
                 // SDK operators need not be shell calls. Only recall a lossless shell draft.
-                if let Some(ItemKind::Operator(text)) =
-                    self.transcript.items().get(n).map(|item| &item.kind)
+                if let Some(ItemKind::Operator(text)) = self
+                    .session
+                    .transcript
+                    .items()
+                    .get(n)
+                    .map(|item| &item.kind)
                     && let Some((command, include)) = shell::parse(text)
                     && host.shell_call(command, include).as_ref() == Some(call)
                 {
                     if replaying {
-                        self.composer.replay_input(text.clone(), false);
+                        self.ui.composer.replay_input(text.clone(), false);
                     } else {
                         self.remember_input(text.clone(), false);
                     }
@@ -670,14 +688,14 @@ impl TuiApp {
             }
             _ => {}
         }
-        self.scheduler.immediate();
+        self.session.scheduler.immediate();
     }
 
     fn set_compacting(&mut self, active: bool) {
-        if self.compacting != active {
-            self.compacting = active;
+        if self.session.compacting != active {
+            self.session.compacting = active;
             self.disarm();
-            self.scheduler.immediate();
+            self.session.scheduler.immediate();
         }
     }
 }

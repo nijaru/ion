@@ -41,7 +41,7 @@ impl TuiHost for Host {
 
 fn app() -> TuiApp {
     let mut app = TuiApp::new(80, 24);
-    app.session.settings = Some(SessionSettings {
+    app.session.snapshot.settings = Some(SessionSettings {
         model: ion_ai::ModelRef {
             model: ion_ai::ModelId("model".into()),
             provider: ion_ai::ProviderId("test".into()),
@@ -65,7 +65,9 @@ fn key(app: &mut TuiApp, key: Key) {
 }
 
 fn draft(app: &mut TuiApp, text: &str) {
-    app.composer.replace(0..app.composer.text().len(), text);
+    app.ui
+        .composer
+        .replace(0..app.ui.composer.text().len(), text);
     app.update_complete();
 }
 
@@ -130,16 +132,16 @@ fn tab_completes_indented_commands_arguments_and_skill_names_in_place() {
     let mut app = app();
     draft(&mut app, "  /th");
     key(&mut app, Key::Tab);
-    assert_eq!(app.composer.text(), "  /thinking ");
+    assert_eq!(app.ui.composer.text(), "  /thinking ");
     app.sync_arguments(&Host::default());
     key(&mut app, Key::Char('h'));
     key(&mut app, Key::Tab);
-    assert_eq!(app.composer.text(), "  /thinking high ");
+    assert_eq!(app.ui.composer.text(), "  /thinking high ");
 
     draft(&mut app, "  /sk");
     key(&mut app, Key::Tab);
-    assert_eq!(app.composer.text(), "  /skill:");
-    let (id, _) = app.complete.skill_scan(false).unwrap();
+    assert_eq!(app.ui.composer.text(), "  /skill:");
+    let (id, _) = app.session.complete.skill_scan(false).unwrap();
     app.skills_loaded(
         id,
         Ok(vec![SkillCommand {
@@ -148,7 +150,7 @@ fn tab_completes_indented_commands_arguments_and_skill_names_in_place() {
         }]),
     );
     key(&mut app, Key::Tab);
-    assert_eq!(app.composer.text(), "  /skill:review ");
+    assert_eq!(app.ui.composer.text(), "  /skill:review ");
     assert_eq!(app.next_action(), None);
 }
 
@@ -164,14 +166,14 @@ async fn enter_uses_the_typed_name_and_keeps_failed_drafts() {
     let (id, rows) = jobs.wait().now_or_never().unwrap().unwrap();
     app.skills_loaded(id, rows);
     jobs.sync(&mut app, true, &host);
-    assert_eq!(app.composer.text(), "/skill:rev");
-    assert!(app.status.as_deref().unwrap().contains("Unknown skill"));
+    assert_eq!(app.ui.composer.text(), "/skill:rev");
+    assert!(app.ui.status.as_deref().unwrap().contains("Unknown skill"));
     assert_eq!(app.next_action(), None);
 
     draft(&mut app, "/skill:review");
     key(&mut app, Key::Down);
     key(&mut app, Key::Tab);
-    assert_eq!(app.composer.text(), "/skill:review-more ");
+    assert_eq!(app.ui.composer.text(), "/skill:review-more ");
     key(&mut app, Key::Enter);
     jobs.sync(&mut app, true, &host);
     host.read.notify_one();
@@ -180,8 +182,14 @@ async fn enter_uses_the_typed_name_and_keeps_failed_drafts() {
         Some(true)
     );
     jobs.sync(&mut app, true, &host);
-    assert_eq!(app.composer.text(), "/skill:review-more ");
-    assert!(app.status.as_deref().unwrap().contains("manifest removed"));
+    assert_eq!(app.ui.composer.text(), "/skill:review-more ");
+    assert!(
+        app.ui
+            .status
+            .as_deref()
+            .unwrap()
+            .contains("manifest removed")
+    );
     assert_eq!(app.next_action(), None);
 
     draft(&mut app, "/skill:review");
@@ -237,7 +245,7 @@ async fn escape_and_resize_work_while_enter_waits_for_discovery_or_read() {
         host.read.notify_one();
         assert!(jobs.wait().now_or_never().is_none());
         assert_eq!(app.next_action(), None);
-        assert_eq!(app.composer.text(), "/skill:review task");
+        assert_eq!(app.ui.composer.text(), "/skill:review task");
     }
 }
 
@@ -263,13 +271,13 @@ async fn a_newer_edit_and_enter_discard_pending_or_ready_expansion() {
                 Some(true)
             );
             jobs.sync(&mut app, false, &host);
-            assert_eq!(app.composer.text(), "/skill:review old");
+            assert_eq!(app.ui.composer.text(), "/skill:review old");
             assert_eq!(app.next_action(), None);
         }
         key(&mut app, Key::Char('!'));
         key(&mut app, Key::Ctrl('-'));
         jobs.sync(&mut app, true, &host);
-        assert_eq!(app.composer.text(), "/skill:review old");
+        assert_eq!(app.ui.composer.text(), "/skill:review old");
         assert_eq!(app.next_action(), None);
 
         draft(&mut app, "new prompt");
@@ -299,18 +307,24 @@ async fn changing_cwd_invalidates_cached_skills_and_old_scan_results() {
     let (old, rows) = jobs.wait().now_or_never().unwrap().unwrap();
     app.skills_loaded(old, rows.clone());
     assert_eq!(
-        app.complete.skill("review").unwrap().unwrap().unwrap().path,
+        app.session
+            .complete
+            .skill("review")
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .path,
         Path::new("first/review")
     );
     key(&mut app, Key::Enter);
     jobs.sync(&mut app, true, &host);
     assert!(jobs.wait().now_or_never().is_none());
 
-    app.session.settings.as_mut().unwrap().cwd = "second".into();
+    app.session.snapshot.settings.as_mut().unwrap().cwd = "second".into();
     app.update_complete();
-    assert!(app.complete.skill("review").is_none());
+    assert!(app.session.complete.skill("review").is_none());
     app.skills_loaded(old, rows);
-    assert!(app.complete.skill("review").is_none());
+    assert!(app.session.complete.skill("review").is_none());
     jobs.sync(&mut app, true, &host);
     host.load.notify_one();
     host.read.notify_one();
@@ -321,7 +335,13 @@ async fn changing_cwd_invalidates_cached_skills_and_old_scan_results() {
     assert!(jobs.wait().now_or_never().is_none());
     assert_eq!(app.next_action(), None);
     assert_eq!(
-        app.complete.skill("review").unwrap().unwrap().unwrap().path,
+        app.session
+            .complete
+            .skill("review")
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .path,
         Path::new("second/review")
     );
 }
