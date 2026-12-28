@@ -54,7 +54,24 @@ pub struct Model {
     pub(super) origin: Arc<Origin>,
     pub(super) response: Response,
     pub(super) rejected: Vec<RejectedCall>,
+    pub(super) facts: Vec<ion_session::ToolFacts>,
     pub(super) room: Room,
+}
+
+impl Model {
+    /// Describe the exact post-preflight arguments, including rejected calls.
+    pub fn describe(mut self, describe: impl Fn(&str, &Value) -> ion_session::ToolFacts) -> Self {
+        self.facts = self
+            .response
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                ContentPart::ToolCall { name, args, .. } => Some(describe(name, args)),
+                _ => None,
+            })
+            .collect();
+        self
+    }
 }
 
 /// Only successful transport releases the matching preflight snapshot.
@@ -219,6 +236,7 @@ impl Delivered {
             origin: self.origin,
             room: self.room,
             response: resp,
+            facts: Vec::new(),
             rejected,
         })
     }

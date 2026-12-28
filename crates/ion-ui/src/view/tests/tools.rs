@@ -722,6 +722,7 @@ fn nested_code_mode_calls_stay_bounded_keep_failures_and_expand_in_history() {
         records.push(Record {
             seq: Seq(seq),
             entry: Entry::ChildToolIntent {
+                facts: None,
                 turn: TurnId(1),
                 generation: 1,
                 parent,

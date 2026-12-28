@@ -35,7 +35,7 @@ mod native {
         AgentGroup, CommandIo, CommandState, Decision, DecisionInbox, Delegation, Human,
         HumanRequest, ManagedCommand, MessageReceipt, Peer, ReplyWait, RequestKind,
     };
-    pub use ion_session::MailKind;
+    pub use ion_session::{MailKind, ToolFacts};
 
     pub use crate::actor::{Feed, Replay};
     pub use crate::clock::SystemClock;

@@ -97,6 +97,12 @@ async fn recorded_paths_survive_reopen_and_fallback_without_trusting_summary_lis
             model_view: "Stopped before second publication".into(),
             ..Default::default()
         })
+    })
+    .with_facts(|args| {
+        ToolFacts::Change(vec![
+            args["path"].as_str().unwrap().into(),
+            "unpublished.rs".into(),
+        ])
     });
     let rt = Runtime::builder(task.clone(), model())
         .tools(vec![Arc::new(edit)])
@@ -194,7 +200,8 @@ async fn repeated_cuts(first_model: bool) {
                 })
             }
         }
-    });
+    })
+    .with_facts(|_| ToolFacts::Change(vec!["parser.rs".into()]));
     let bash = fn_tool(spec("bash"), {
         let runs = bash_runs.clone();
         move |_: Value, _| {

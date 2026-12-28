@@ -345,6 +345,7 @@ fn tool_projection_keeps_targets_and_image_metadata_from_committed_records() {
     log.apply(&Record {
         seq: Seq(1),
         entry: Entry::AssistantCommitted {
+            facts: vec![],
             turn: TurnId(1),
             attempt: AttemptId(1),
             input_rev: Seq(0),

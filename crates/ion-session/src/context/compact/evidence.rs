@@ -6,10 +6,9 @@ use serde_json::json;
 
 use super::{EXCERPT_BYTES, Record, ToolStatus, excerpt, project, size};
 use crate::{
-    Entry, ExecutionNote, OccurrenceId,
+    Entry, ExecutionNote, OccurrenceId, ToolFacts,
     context::{Destination, Part, View},
     journal::tool_calls,
-    transcript::{call_paths, tool_target},
 };
 
 const MODEL_BYTES: usize = 2_000;
@@ -72,7 +71,8 @@ impl ExecutionNote {
 pub(super) struct Observation<'a> {
     seq: crate::Seq,
     pub tool: &'a str,
-    pub args: &'a serde_json::Value,
+    pub facts: Cow<'a, ToolFacts>,
+    parent: Option<&'a str>,
     pub status: ToolStatus,
     pub evidence: &'a crate::ToolEvidence,
     view: Option<&'a str>,
@@ -82,19 +82,22 @@ pub(super) struct Observation<'a> {
 // can handle a failed check and still return success. Keep its verdict, not
 // intermediate output or computed shell commands the script didn't return.
 pub(super) fn observed(records: &[Record]) -> impl Iterator<Item = Observation<'_>> {
-    fn assistant(occ: OccurrenceId, entry: &Entry) -> Option<(&str, &serde_json::Value)> {
-        let Entry::AssistantCommitted { msg, .. } = entry else {
+    fn assistant(occ: OccurrenceId, entry: &Entry) -> Option<(&str, Cow<'_, ToolFacts>)> {
+        let Entry::AssistantCommitted { msg, facts, .. } = entry else {
             return None;
         };
         let (_, _, name, args) = tool_calls(occ.seq, msg).nth(usize::from(occ.idx))?;
-        Some((name, args))
+        Some((
+            name,
+            ToolFacts::observation(facts.get(usize::from(occ.idx)), name, args, false),
+        ))
     }
     let source = |occ: OccurrenceId| {
         let i = records.binary_search_by_key(&occ.seq, |r| r.seq).ok()?;
         Some(&records[i].entry)
     };
     records.iter().rev().filter_map(move |rec| {
-        let (tool, args, status, evidence, view) = match &rec.entry {
+        let (tool, facts, status, evidence, view, parent) = match &rec.entry {
             Entry::ToolResult {
                 occ,
                 tool,
@@ -103,16 +106,24 @@ pub(super) fn observed(records: &[Record]) -> impl Iterator<Item = Observation<'
                 model_view,
                 ..
             } => {
-                let (name, args) = match source(*occ)? {
-                    Entry::OperatorStarted { call, .. } if call.include_in_context => {
-                        (call.tool.as_str(), &call.args)
-                    }
+                let (name, facts) = match source(*occ)? {
+                    Entry::OperatorStarted { call, facts, .. } if call.include_in_context => (
+                        call.tool.as_str(),
+                        ToolFacts::observation(facts.as_deref(), &call.tool, &call.args, false),
+                    ),
                     entry => assistant(*occ, entry)?,
                 };
                 if name != tool {
                     return None;
                 }
-                (tool, args, status, evidence, Some(model_view.as_str()))
+                (
+                    tool,
+                    facts,
+                    status,
+                    evidence,
+                    Some(model_view.as_str()),
+                    None,
+                )
             }
             Entry::ChildToolObserved {
                 occ,
@@ -121,22 +132,35 @@ pub(super) fn observed(records: &[Record]) -> impl Iterator<Item = Observation<'
                 ..
             } => {
                 let Entry::ChildToolIntent {
-                    parent, tool, args, ..
+                    parent,
+                    tool,
+                    args,
+                    facts,
+                    ..
                 } = source(*occ)?
                 else {
                     return None;
                 };
-                if assistant(*parent, source(*parent)?)?.0 != "codemode" {
+                let (name, wrapper) = assistant(*parent, source(*parent)?)?;
+                if !matches!(wrapper.as_ref(), ToolFacts::Group) {
                     return None;
                 }
-                (tool, args, status, evidence, None)
+                (
+                    tool,
+                    ToolFacts::observation(facts.as_deref(), tool, args, true),
+                    status,
+                    evidence,
+                    None,
+                    Some(name),
+                )
             }
             _ => return None,
         };
         Some(Observation {
             seq: rec.seq,
             tool,
-            args,
+            facts,
+            parent,
             status: *status,
             evidence,
             view,
@@ -151,22 +175,17 @@ pub(super) fn recent(records: &[Record], previous: Option<&Record>) -> Vec<Execu
         _ => &[],
     };
     let new = observed(records).filter_map(|call| {
-        let target = match call.tool {
-            "bash" if call.view.is_none() => "codemode",
-            "bash" => call
-                .args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .or_else(|| call.args.get("command_id")?.as_str())?,
-            "write" | "edit" => call.args.get("path")?.as_str()?,
+        let target = match call.facts.as_ref() {
+            ToolFacts::Command(command) | ToolFacts::Control { id: command, .. } => {
+                preview(call.parent.unwrap_or(command), EXCERPT_BYTES).into_owned()
+            }
+            // Successful changes already list published paths. Share the verdict
+            // budget on failure so a long primary path can't hide the rest.
+            ToolFacts::Change(paths) if call.status != ToolStatus::Ok && !paths.is_empty() => {
+                change_targets(paths)
+            }
+            ToolFacts::Change(paths) => preview(paths.first()?, EXCERPT_BYTES).into_owned(),
             _ => return None,
-        };
-        // Successful edits already list modified files. For a failed batch
-        // share the verdict budget so a long primary path can't hide the rest.
-        let target = if call.tool == "edit" && call.status != ToolStatus::Ok {
-            edit_targets(call.args)
-        } else {
-            preview(target, EXCERPT_BYTES).into_owned()
         };
         Some(ExecutionNote {
             seq: call.seq,
@@ -204,8 +223,8 @@ fn execution_excerpt(call: &Observation<'_>) -> String {
     preview(view.trim(), EXCERPT_BYTES).into_owned()
 }
 
-fn edit_targets(args: &serde_json::Value) -> String {
-    let mut paths = call_paths("edit", args).peekable();
+fn change_targets(paths: &[String]) -> String {
+    let mut paths = paths.iter().filter(|p| !p.is_empty()).peekable();
     let mut target = String::new();
     while let Some(path) = paths.next() {
         let remaining = EXCERPT_BYTES - target.len();
@@ -228,11 +247,9 @@ fn edit_targets(args: &serde_json::Value) -> String {
 
 #[test]
 fn failed_edit_targets_share_the_excerpt_budget() {
-    let args = json!({"path":"長".repeat(100), "additional_files":[{"path":"usage.txt"}]});
-    let target = edit_targets(&args);
+    let target = change_targets(&["長".repeat(100), "usage.txt".into()]);
     assert!(target.len() <= EXCERPT_BYTES && target.ends_with("usage.txt"));
-    let args = json!({"path":"a", "additional_files":vec![json!({"path":"長".repeat(100)}); 16]});
-    let target = edit_targets(&args);
+    let target = change_targets(&vec!["長".repeat(100); 16]);
     assert!(target.len() <= EXCERPT_BYTES && target.ends_with('…'));
 }
 
@@ -271,9 +288,10 @@ impl Output<'_> {
         let tool = excerpt(tool);
         if let Self::Checkpoint(_) = self
             && let Ok(i) = records.binary_search_by_key(&occ.seq, |r| r.seq)
-            && let crate::Entry::AssistantCommitted { msg, .. } = &records[i].entry
+            && let crate::Entry::AssistantCommitted { msg, facts, .. } = &records[i].entry
             && let Some((_, _, name, args)) = tool_calls(occ.seq, msg).nth(usize::from(occ.idx))
-            && let Some(target) = tool_target(name, args, None)
+            && let Some(target) =
+                ToolFacts::resolve(facts.get(usize::from(occ.idx)), name, args).target(None)
         {
             return format!("{tool} ({target})").into();
         }
@@ -349,12 +367,17 @@ fn part(part: Part<'_>) -> ContentPart {
         }
         // This transcript is serialized as data, never dispatched. Preserve
         // identity and target without cloning entire write bodies or patches.
-        Part::View(View::ToolCall { id, name, args }) => {
+        Part::View(View::ToolCall {
+            id,
+            name,
+            args,
+            facts,
+        }) => {
             let bytes = size(args);
             let args = if bytes <= MODEL_BYTES {
                 args.clone()
             } else {
-                json!({"omitted_argument_bytes": bytes, "target": tool_target(name, args, None)})
+                json!({"omitted_argument_bytes": bytes, "target": ToolFacts::resolve(facts, name, args).target(None)})
             };
             ContentPart::ToolCall {
                 id: id.into(),

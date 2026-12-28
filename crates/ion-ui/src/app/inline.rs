@@ -334,6 +334,7 @@ pub(super) fn batch_record(turn: ion_session::TurnId, names: &[&str]) -> ion_ses
     Record {
         seq: Seq(1),
         entry: Entry::AssistantCommitted {
+            facts: vec![],
             turn,
             attempt: AttemptId(1),
             input_rev: Seq(0),

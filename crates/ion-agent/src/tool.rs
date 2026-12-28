@@ -286,6 +286,17 @@ pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput, ToolErr
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
 
+    /// Pure, bounded description for history and compaction. Arguments can be
+    /// invalid (including rejected proposals). Never grants execution authority.
+    fn facts(&self, _args: &Value) -> ion_session::ToolFacts {
+        Default::default()
+    }
+
+    /// Can this direct tool collect the session's managed commands?
+    fn command_controls(&self) -> bool {
+        false
+    }
+
     /// Canonicalize fresh model arguments before schema validation and approval.
     /// Must be pure and idempotent. Never applied to recorded or operator calls.
     fn prepare_args(&self, _args: &mut Value) {}
@@ -336,6 +347,8 @@ pub struct TypedTool<A, F> {
     identity: String,
     policy: Option<crate::Policy>,
     exec: F,
+    facts: fn(&Value) -> ion_session::ToolFacts,
+    command_controls: bool,
     args: PhantomData<fn(A)>,
 }
 
@@ -348,6 +361,8 @@ where
     TypedTool {
         spec,
         exec,
+        facts: |_| Default::default(),
+        command_controls: false,
         replay: ReplayPolicy::Unsafe,
         identity: format!("{:?}", TypeId::of::<F>()),
         policy: None,
@@ -356,6 +371,16 @@ where
 }
 
 impl<A, F> TypedTool<A, F> {
+    pub fn with_facts(mut self, facts: fn(&Value) -> ion_session::ToolFacts) -> Self {
+        self.facts = facts;
+        self
+    }
+
+    pub fn with_command_controls(mut self) -> Self {
+        self.command_controls = true;
+        self
+    }
+
     /// Bind a trusted implementation that enforces exactly this launch policy.
     pub fn with_execution_policy(mut self, policy: crate::Policy) -> Self {
         self.policy = Some(policy);
@@ -384,6 +409,14 @@ where
             Some(bound) => bound == policy,
             None => policy.permissions == crate::HostPermissions::Unsandboxed,
         }
+    }
+
+    fn facts(&self, args: &Value) -> ion_session::ToolFacts {
+        (self.facts)(args)
+    }
+
+    fn command_controls(&self) -> bool {
+        self.command_controls
     }
 
     fn spec(&self) -> ToolSpec {

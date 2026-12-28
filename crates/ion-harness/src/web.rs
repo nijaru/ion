@@ -96,6 +96,10 @@ fn continuation(next: usize) -> String {
 }
 
 impl Tool for WebTool {
+    fn facts(&self, args: &Value) -> ion_session::ToolFacts {
+        crate::facts::label(args, &["query", "url"])
+    }
+
     fn spec(&self) -> ToolSpec {
         match self {
             Self::Search => spec(

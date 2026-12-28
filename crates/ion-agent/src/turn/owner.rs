@@ -284,7 +284,7 @@ impl Update {
                     wall_ms,
                 };
                 return Ok(Prepared {
-                    value: TurnMachine::step(head, None, event)?,
+                    value: TurnMachine::step(head, None, event)?.with_tool_facts(model.facts),
                     room: Some(model.room),
                 });
             }

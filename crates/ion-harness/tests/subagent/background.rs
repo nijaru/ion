@@ -138,11 +138,12 @@ async fn parent_overlaps_child_and_gets_one_report_after_observer_and_waiter_lea
         entries
             .iter()
             .filter(|r| matches!(
-                r.entry,
+                &r.entry,
                 Entry::AgentReport {
                     status: ToolStatus::Ok,
+                    report: Some(info),
                     ..
-                }
+                } if info.tool == "subagent" && info.preview.as_deref() == Some("findings\ncompleted")
             ))
             .count(),
         1

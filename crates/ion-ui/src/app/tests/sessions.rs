@@ -38,6 +38,7 @@ fn copy_uses_committed_reply_boundaries_not_live_or_tool_only_output() {
         assert!(app.session.transcript.apply(&Record {
             seq: Seq(rev.0 + 1),
             entry: Entry::AssistantCommitted {
+                facts: vec![],
                 turn: TurnId(1),
                 attempt: AttemptId(rev.0 + 1),
                 input_rev: rev,

@@ -52,8 +52,13 @@ impl Context<'_> {
                     context_window: cfg.compaction.context_window,
                     input_tokens: cfg.compaction.input_tokens(),
                 };
-                if env.req.tools.iter().any(|t| t.name == "bash") {
-                    hint.reminder = commands.reminder(s.context(), &cfg.policy);
+                if let Some(tool) = env
+                    .req
+                    .tools
+                    .iter()
+                    .find(|t| cfg.tools.command_controls(&t.name))
+                {
+                    hint.reminder = commands.reminder(s.context(), &cfg.policy, &tool.name);
                 }
                 let usage_since = s.usage_since(&env);
                 let Some((projection, pruning)) =

@@ -33,6 +33,10 @@ struct Args {
 }
 
 impl Tool for FindTool {
+    fn facts(&self, args: &Value) -> ion_session::ToolFacts {
+        crate::facts::search(args)
+    }
+
     fn supports_policy(&self, _: &ion_agent::Policy) -> bool {
         true
     }

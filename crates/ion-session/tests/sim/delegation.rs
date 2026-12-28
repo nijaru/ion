@@ -65,6 +65,7 @@ fn launch(j: &mut impl Journal) -> DispatchedCall {
 
 fn report() -> Event {
     Event::AgentReport {
+        preview: None,
         turn: TurnId(1),
         run: "one".into(),
         status: ToolStatus::Ok,
@@ -135,8 +136,11 @@ pub(super) fn cuts<J: Journal>(mut j: J, reopen: impl Fn(J) -> J, ack: bool) {
     let records = j.all_records().unwrap();
     let statuses: Vec<_> = records
         .iter()
-        .filter_map(|r| match r.entry {
-            Entry::AgentReport { status, .. } => Some(status),
+        .filter_map(|r| match &r.entry {
+            Entry::AgentReport { status, report, .. } => {
+                assert_eq!(report.as_ref().unwrap().tool, "tool");
+                Some(*status)
+            }
             _ => None,
         })
         .collect();

@@ -7,6 +7,7 @@ mod child_env;
 pub mod code_mode;
 pub mod config;
 mod edit;
+mod facts;
 mod file;
 pub mod find;
 pub mod grep;

@@ -28,6 +28,10 @@ struct Args {
 }
 
 impl Tool for WriteTool {
+    fn facts(&self, args: &Value) -> ion_session::ToolFacts {
+        ion_session::ToolFacts::Change(crate::facts::paths([args]))
+    }
+
     fn supports_policy(&self, _: &ion_agent::Policy) -> bool {
         true
     }

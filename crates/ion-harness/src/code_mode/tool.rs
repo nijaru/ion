@@ -151,6 +151,10 @@ struct Args {
 }
 
 impl Tool for CodeExecTool {
+    fn facts(&self, _: &Value) -> ion_session::ToolFacts {
+        ion_session::ToolFacts::Group
+    }
+
     fn supports_policy(&self, _: &ion_agent::Policy) -> bool {
         true
     }

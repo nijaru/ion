@@ -78,6 +78,7 @@ mod tests {
                 &Record {
                     seq: Seq(n),
                     entry: Entry::OperatorStarted {
+                        facts: None,
                         turn: TurnId(n),
                         call,
                         wall_ms: WallMs(1),

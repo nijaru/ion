@@ -127,6 +127,8 @@ pub enum Entry {
     OperatorStarted {
         turn: TurnId,
         call: OperatorCall,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        facts: Option<Box<crate::ToolFacts>>,
         wall_ms: WallMs,
     },
     SteerAdmitted {
@@ -162,6 +164,8 @@ pub enum Entry {
         run: String,
         session: SessionId,
         status: ToolStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<crate::ReportInfo>,
         input: Message,
     },
     /// A failed or interrupted turn must join outstanding work before settling.
@@ -179,6 +183,9 @@ pub enum Entry {
         attempt: AttemptId,
         input_rev: Seq,
         msg: Message,
+        /// In occurrence order, including rejected calls. Empty in older journals.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        facts: Vec<crate::ToolFacts>,
         stop: StopReason,
         usage: Option<Usage>,
         response_id: Option<String>,
@@ -217,6 +224,8 @@ pub enum Entry {
         generation: u64,
         parent: OccurrenceId,
         tool: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        facts: Option<Box<crate::ToolFacts>>,
         args: Value,
         replay: ReplayPolicy,
     },
@@ -518,11 +527,19 @@ pub struct PendingIntent {
     pub replay: ReplayPolicy,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChildIntent {
+    pub(crate) tool: String,
     pub(crate) parent: OccurrenceId,
     pub(crate) root: OccurrenceId,
     pub(crate) generation: u64,
+}
+
+/// The initiating tool can settle before the run reports or its owner is lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegationSource {
+    pub session: SessionId,
+    pub tool: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -535,10 +552,11 @@ pub struct ActiveTurnSummary {
     pub stopping: bool,
     pub generation: u64,
     pub pending_intents: BTreeMap<OccurrenceId, Arc<PendingIntent>>,
+    pub(crate) facts: Arc<[crate::ToolFacts]>,
     pub(crate) children: BTreeMap<OccurrenceId, ChildIntent>,
     pub(crate) nested_roots: std::collections::BTreeSet<OccurrenceId>,
     pub unstarted_calls: BTreeMap<OccurrenceId, QueuedCall>,
-    pub delegations: BTreeMap<String, SessionId>,
+    pub delegations: BTreeMap<String, DelegationSource>,
     pub(crate) joining: Option<TurnOutcome>,
     pub(crate) mail: crate::mail::Exchange,
     pub quiet_pending: bool,

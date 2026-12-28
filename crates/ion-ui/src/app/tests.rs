@@ -49,6 +49,7 @@ fn review_uses_the_successful_occurrence_and_full_path_not_the_display_target() 
     app.session.transcript.apply(&Record {
         seq: Seq(1),
         entry: Entry::AssistantCommitted {
+            facts: vec![],
             turn,
             attempt: AttemptId(1),
             input_rev: Seq(0),
@@ -229,6 +230,7 @@ fn live_scroll_anchor_survives_commit_and_ctrl_end_resumes_following() {
         app.notice(Notice::Committed(Record {
             seq: Seq(2),
             entry: Entry::AssistantCommitted {
+                facts: vec![],
                 turn,
                 attempt: AttemptId(1),
                 input_rev: Seq(1),

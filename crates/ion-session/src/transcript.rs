@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::{ArtifactRef, Entry, OccurrenceId, OperatorCall, Record, Seq, ToolStatus};
+use crate::{ArtifactRef, Entry, OccurrenceId, Record, Seq, ToolFacts, ToolStatus, facts::legacy};
 
 mod output;
 pub use output::OutputText;
@@ -89,107 +89,9 @@ impl From<&ImageData> for ImageInfo {
     }
 }
 
-pub(crate) fn operator_label(call: &OperatorCall) -> String {
-    let prefix = if call.include_in_context { "!" } else { "!!" };
-    // Job control is not a replayable shell draft. Keep stdin out of
-    // history/search labels, even though the journal records the exact intent.
-    if call.tool == "bash"
-        && let Some(id) = call.args.get("command_id").and_then(Value::as_str)
-    {
-        let verb = match call.args.get("stdin").and_then(Value::as_str) {
-            Some("") => "close input",
-            Some(_) => "send input",
-            None if call.args["stop"] == true => "request stop",
-            None => "collect",
-        };
-        return format!("Command {id} · {verb}");
-    }
-    if call.tool == "bash"
-        && let Some(command) = call.args.get("command").and_then(Value::as_str)
-    {
-        // A leading bang in a shared command must not become the local-only !! prefix.
-        let space = if call.include_in_context && command.starts_with('!') {
-            " "
-        } else {
-            ""
-        };
-        format!("{prefix}{space}{command}")
-    } else {
-        format!("{prefix}{} {}", call.tool, call.args)
-    }
-}
-
-pub(crate) fn call_paths<'a>(tool: &str, args: &'a Value) -> impl Iterator<Item = &'a str> {
-    let extra = (tool == "edit")
-        .then(|| args.get("additional_files")?.as_array())
-        .flatten();
-    std::iter::once(args)
-        .chain(extra.into_iter().flatten())
-        .filter_map(|a| a.get("path")?.as_str())
-        .filter(|s| !s.is_empty())
-}
-
+/// Target for a historical call without recorded facts.
 pub fn tool_target(tool: &str, args: &Value, cwd: Option<&std::path::Path>) -> Option<String> {
-    let keys: &[&str] = match tool {
-        "bash" if args.get("command").and_then(Value::as_str).is_none() => {
-            let id = args.get("command_id")?.as_str()?.trim();
-            let action = if args.get("stop").and_then(Value::as_bool) == Some(true) {
-                "stop"
-            } else if args.get("stdin").is_some_and(Value::is_string) {
-                "send input"
-            } else if args.get("yield_ms").and_then(Value::as_u64) == Some(0) {
-                "poll"
-            } else {
-                "wait for"
-            };
-            return Some(format!(
-                "{action} {}",
-                bounded_target(id).replace(['\r', '\n'], "↵")
-            ));
-        }
-        "grep" | "find" => {
-            let pattern = args.get("pattern")?.as_str()?;
-            return Some(match args.get("path").and_then(Value::as_str) {
-                None | Some("" | ".") => single_line_target(pattern),
-                Some(path) => single_line_target(&format!(
-                    "{} in {}",
-                    bounded_target(pattern),
-                    bounded_target(path)
-                )),
-            });
-        }
-        "bash" => &["command"],
-        "read" | "edit" | "write" | "ls" => {
-            let mut paths = call_paths(tool, args).map(|path| path_target(path, cwd));
-            let mut names = paths.next()?;
-            let mut count = 1;
-            for path in paths {
-                count += 1;
-                names.push_str(", ");
-                names.push_str(&path);
-                names = bounded_target(&names);
-            }
-            // Put the scope first so it survives clipping even on narrow screens.
-            return Some(if count == 1 {
-                names
-            } else {
-                bounded_target(&format!("{count} files: {names}"))
-            });
-        }
-        "subagent" => &["action", "label", "prompt", "resume"],
-        _ => &["path", "file_path", "command", "query", "url", "name"],
-    };
-    let text = keys
-        .iter()
-        .filter_map(|key| args.get(*key)?.as_str())
-        .map(str::trim)
-        .find(|s| !s.is_empty())?;
-    // Shell scripts often begin with identical setup lines. Keep the final
-    // command visible in both transcript rows and live reminders.
-    if tool == "bash" {
-        return Some(single_line_target(text));
-    }
-    Some(bounded_target(text.lines().next()?))
+    legacy::facts(tool, args).target(cwd)
 }
 
 /// Display one path without using its shortened form for a later edit.
@@ -201,7 +103,7 @@ pub fn path_target(path: &str, cwd: Option<&std::path::Path>) -> String {
     single_line_target(if relative.is_empty() { "." } else { relative })
 }
 
-fn single_line_target(text: &str) -> String {
+pub fn single_line_target(text: &str) -> String {
     let target = bounded_target(text);
     if target.contains(['\r', '\n']) {
         target.replace("\r\n", "\n").replace(['\r', '\n'], "↵")
@@ -211,7 +113,7 @@ fn single_line_target(text: &str) -> String {
 }
 
 // Scan from both ends before flattening even a very large script.
-fn bounded_target(text: &str) -> String {
+pub fn bounded_target(text: &str) -> String {
     let Some((head, _)) = text.char_indices().nth(96) else {
         return text.to_owned();
     };
@@ -220,25 +122,6 @@ fn bounded_target(text: &str) -> String {
     };
     let tail = head + last + ch.len_utf8();
     format!("{}…{}", &text[..head], &text[tail..])
-}
-
-fn tool_preview(tool: &str, view: &str) -> String {
-    if tool == "subagent"
-        && let Ok(out) = serde_json::from_str::<Value>(view)
-        && let Some(text) = out.get("text").and_then(Value::as_str)
-    {
-        return [
-            out.get("error").and_then(Value::as_str),
-            Some(text),
-            out.get("outcome").and_then(Value::as_str),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    }
-    view.to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +193,7 @@ pub struct Transcript {
     rev: Seq,
     steers: Vec<(Seq, Message)>,
     outstanding: usize,
+    pending_facts: Vec<ToolFacts>,
     operator_sources: BTreeMap<ItemId, Seq>,
     pending_children: BTreeMap<OccurrenceId, Vec<ChildTool>>,
 }
@@ -411,6 +295,7 @@ impl Transcript {
         ) {
             self.pending_children.clear();
             self.outstanding = 0;
+            self.pending_facts.clear();
         }
 
         // A deferred steer can share this revision, but never the result's evidence.
@@ -424,12 +309,21 @@ impl Transcript {
                 ..
             } => Some(ItemKind::Notice("Automatic task continuation".into())),
             Entry::TurnStarted { input, .. } => Some(ItemKind::User(input.clone())),
-            Entry::OperatorStarted { call, .. } => Some(ItemKind::Operator(operator_label(call))),
+            Entry::OperatorStarted { call, facts, .. } => {
+                self.pending_facts = facts.as_deref().into_iter().cloned().collect();
+                Some(ItemKind::Operator(ToolFacts::operator_label(
+                    call,
+                    facts.as_deref(),
+                )))
+            }
             Entry::SteerAdmitted { input, .. } => {
                 self.steers.push((rec.seq, input.clone()));
                 None
             }
-            Entry::AssistantCommitted { msg, stop, .. } => {
+            Entry::AssistantCommitted {
+                msg, stop, facts, ..
+            } => {
+                self.pending_facts.clone_from(facts);
                 self.outstanding = crate::journal::tool_calls(rec.seq, msg).count();
                 self.live = Arc::default();
                 // An empty final reply supersedes the previous answer; a tool-only step does not.
@@ -467,10 +361,13 @@ impl Transcript {
                     )
                     .ok()
                     .map(|i| &self.items[i].kind);
+                let facts = self.pending_facts.get(usize::from(occ.idx));
                 let target = match source {
                     Some(ItemKind::Assistant(msg)) => crate::journal::tool_calls(occ.seq, msg)
                         .nth(usize::from(occ.idx))
-                        .and_then(|(_, _, _, args)| tool_target(tool, args, cwd)),
+                        .and_then(|(_, _, _, args)| {
+                            ToolFacts::resolve(facts, tool, args).target(cwd)
+                        }),
                     _ => None,
                 };
                 let operator = matches!(source, Some(ItemKind::Operator(_)));
@@ -485,7 +382,13 @@ impl Transcript {
                     operator,
                     target,
                     status: *status,
-                    preview: tool_preview(tool, model_view),
+                    preview: match evidence.preview() {
+                        Some(text) => text.to_owned(),
+                        None if facts.is_none() => {
+                            legacy::preview(tool, model_view).unwrap_or_else(|| model_view.clone())
+                        }
+                        None => model_view.clone(),
+                    },
                     artifact: artifact.clone(),
                     images: images.iter().map(ImageInfo::from).collect(),
                     children,
@@ -525,7 +428,11 @@ impl Transcript {
                 None
             }
             Entry::ChildToolIntent {
-                parent, tool, args, ..
+                parent,
+                tool,
+                args,
+                facts,
+                ..
             } => {
                 let root = self
                     .pending_child(*parent)
@@ -538,7 +445,7 @@ impl Transcript {
                             idx: 0,
                         },
                         tool: tool.clone(),
-                        target: tool_target(tool, args, cwd),
+                        target: ToolFacts::resolve(facts.as_deref(), tool, args).target(cwd),
                         status: ToolStatus::Unknown,
                         preview: String::new(),
                     });
@@ -555,7 +462,7 @@ impl Transcript {
             } => {
                 self.pending_child(*occ).and_then(|(_, call)| {
                     call.status = *status;
-                    call.preview = bounded_preview(model_view);
+                    call.preview = bounded_preview(evidence.preview().unwrap_or(model_view));
                     // A child publication owns a separate artifact and result
                     // revision. A wrapper can fail, omit it, or never return.
                     (!evidence.published().is_empty()).then(|| ItemKind::Tool {
@@ -585,6 +492,7 @@ impl Transcript {
                 run,
                 session,
                 status,
+                report,
                 input,
                 ..
             } => {
@@ -596,7 +504,10 @@ impl Transcript {
                 Some(ItemKind::Tool {
                     call_id: run.clone(),
                     evidence: Default::default(),
-                    tool: "subagent".into(),
+                    tool: report
+                        .as_ref()
+                        .map_or(legacy::REPORT_TOOL, |r| &r.tool)
+                        .into(),
                     operator: false,
                     target: Some(format!(
                         "Report · run {} · session {}",
@@ -604,7 +515,11 @@ impl Transcript {
                         session.short()
                     )),
                     status: *status,
-                    preview: tool_preview("subagent", view),
+                    preview: match report {
+                        Some(info) => info.preview.clone(),
+                        None => legacy::preview(legacy::REPORT_TOOL, view),
+                    }
+                    .unwrap_or_else(|| view.to_owned()),
                     artifact: None,
                     images: Vec::new(),
                     children: Vec::new(),

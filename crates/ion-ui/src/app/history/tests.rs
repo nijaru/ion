@@ -954,6 +954,7 @@ fn search_does_not_cross_paragraphs_hard_breaks_or_live_parts() {
     app.notice(Notice::Committed(Record {
         seq: Seq(1),
         entry: Entry::AssistantCommitted {
+            facts: vec![],
             turn,
             attempt: AttemptId(1),
             input_rev: Seq(0),
@@ -1317,6 +1318,7 @@ fn live_hit_counts_once_and_stays_selected_when_its_item_commits() {
     app.notice(Notice::Committed(Record {
         seq: Seq(2),
         entry: Entry::AssistantCommitted {
+            facts: vec![],
             turn: TurnId(1),
             attempt: ion_session::AttemptId(1),
             input_rev: Seq(0),

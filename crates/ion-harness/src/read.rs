@@ -44,6 +44,10 @@ struct Args {
 }
 
 impl Tool for ReadTool {
+    fn facts(&self, args: &Value) -> ion_session::ToolFacts {
+        crate::facts::read(args)
+    }
+
     fn supports_policy(&self, _: &ion_agent::Policy) -> bool {
         true
     }

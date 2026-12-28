@@ -471,10 +471,10 @@ fn observations(
                 origin: crate::PromptOrigin::Continuation,
                 ..
             } => note("Continuation", input),
-            Entry::OperatorStarted { call, .. } if call.include_in_context => {
+            Entry::OperatorStarted { call, facts, .. } if call.include_in_context => {
                 format!(
                     "\nOperator {}",
-                    excerpt(&crate::transcript::operator_label(call))
+                    excerpt(&crate::ToolFacts::operator_label(call, facts.as_deref()))
                 )
             }
             Entry::AssistantCommitted { msg, .. } => note("Assistant", msg),

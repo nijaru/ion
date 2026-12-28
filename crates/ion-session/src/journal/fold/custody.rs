@@ -185,6 +185,7 @@ pub(super) fn apply(
             active.children.insert(
                 OccurrenceId { seq, idx: 0 },
                 ChildIntent {
+                    tool: tool.clone(),
                     parent: *parent,
                     root,
                     generation: *generation,

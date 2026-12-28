@@ -437,6 +437,7 @@ mod tests {
         };
         assert_eq!(
             output.push(&record(Entry::AssistantCommitted {
+                facts: vec![],
                 turn: TurnId(7),
                 attempt: ion_session::AttemptId(1),
                 input_rev: Seq(0),

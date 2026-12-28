@@ -88,6 +88,7 @@ pub(super) fn done(
             turn,
             attempt,
             input_rev: active.last_attempt_input_rev,
+            facts: Vec::new(),
             msg,
             stop: resp.stop.clone(),
             usage: resp.usage,

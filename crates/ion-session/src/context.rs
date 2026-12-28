@@ -17,7 +17,7 @@ use ion_ai::{ContentPart, ImageData, Message, ReplaySource, Role};
 use serde::Serialize;
 
 use crate::journal::tool_calls;
-use crate::{ArtifactRef, AttemptId, Entry, Record, Seq, TurnId};
+use crate::{ArtifactRef, AttemptId, Entry, Record, Seq, ToolFacts, TurnId};
 
 /// Incremental working context. Feed the complete committed stream in sequence,
 /// including private turns and entries that do not appear in `records()`.
@@ -100,23 +100,28 @@ fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
             parent,
             tool,
             args,
+            facts,
             replay,
         } => {
-            let mut paths = crate::transcript::call_paths(tool, args);
-            let mut targets = serde_json::json!({});
-            if let Some(path) = paths.next() {
-                targets["path"] = path.into();
-                if tool == "edit" {
-                    targets["additional_files"] =
-                        paths.map(|p| serde_json::json!({"path": p})).collect();
+            // Derived commands, labels and bodies are private to the wrapper.
+            let facts = match ToolFacts::observation(facts.as_deref(), tool, args, true).as_ref() {
+                ToolFacts::Read { paths, .. } => ToolFacts::Read {
+                    paths: paths.clone(),
+                    label: None,
+                },
+                ToolFacts::Change(paths) => ToolFacts::Change(paths.clone()),
+                ToolFacts::Command(_) | ToolFacts::Control { .. } => {
+                    ToolFacts::Command(String::new())
                 }
-            }
+                _ => ToolFacts::Other,
+            };
             Entry::ChildToolIntent {
                 turn: *turn,
                 generation: *generation,
                 parent: *parent,
                 tool: tool.clone(),
-                args: targets,
+                facts: Some(Box::new(facts)),
+                args: serde_json::Value::Null,
                 replay: *replay,
             }
         }
@@ -478,7 +483,7 @@ fn project<'a>(
                 );
                 out.messages.push(MessageView::for_target(input, target));
             }
-            Entry::OperatorStarted { call, .. } if call.include_in_context => {
+            Entry::OperatorStarted { call, facts, .. } if call.include_in_context => {
                 let occ = crate::OccurrenceId {
                     seq: rec.seq,
                     idx: 0,
@@ -492,7 +497,7 @@ fn project<'a>(
                             .drain(..)
                             .map(|(_, input)| MessageView::for_target(input, target)),
                     );
-                    let command = crate::transcript::operator_label(call);
+                    let command = ToolFacts::operator_label(call, facts.as_deref());
                     let output = status.result_text(model_view.as_str().into());
                     let text = match target {
                         Destination::Replay(_) => {
@@ -525,6 +530,7 @@ fn project<'a>(
                 turn,
                 input_rev,
                 msg,
+                facts,
                 stop,
                 usage,
                 ..
@@ -545,7 +551,10 @@ fn project<'a>(
                     out.microcompacted += tool_calls(rec.seq, msg).count();
                     continue;
                 }
-                let view = MessageView::for_target(msg, target);
+                let view = MessageView {
+                    role: msg.role,
+                    parts: MessageView::parts(msg, target, facts).collect(),
+                };
                 if !view.parts.is_empty() || msg.parts.is_empty() {
                     out.messages.push(view);
                 }
@@ -646,6 +655,8 @@ enum View<'a> {
         id: &'a str,
         name: &'a str,
         args: &'a serde_json::Value,
+        #[serde(skip)]
+        facts: Option<&'a ToolFacts>,
     },
     ToolResult {
         call_id: &'a str,
@@ -659,7 +670,7 @@ enum View<'a> {
 /// Whether a committed assistant message earns a position in this replay.
 pub fn projects_answer(msg: &Message, target: &ReplaySource) -> bool {
     msg.parts.is_empty()
-        || MessageView::parts(msg, Destination::Replay(target))
+        || MessageView::parts(msg, Destination::Replay(target), &[])
             .next()
             .is_some()
 }
@@ -668,12 +679,22 @@ impl<'a> MessageView<'a> {
     fn for_target(msg: &'a Message, target: Destination<'_>) -> Self {
         Self {
             role: msg.role,
-            parts: Self::parts(msg, target).collect(),
+            parts: Self::parts(msg, target, &[]).collect(),
         }
     }
 
-    fn parts(msg: &'a Message, target: Destination<'_>) -> impl Iterator<Item = Part<'a>> {
+    fn parts(
+        msg: &'a Message,
+        target: Destination<'_>,
+        facts: &'a [ToolFacts],
+    ) -> impl Iterator<Item = Part<'a>> {
+        let mut facts = facts.iter();
         msg.parts.iter().filter_map(move |part| {
+            let description = if matches!(part, ContentPart::ToolCall { .. }) {
+                facts.next()
+            } else {
+                None
+            };
             let replay = msg.role == Role::Assistant
                 && matches!(target, Destination::Replay(t) if t.accepts(part));
             Some(match part {
@@ -682,7 +703,12 @@ impl<'a> MessageView<'a> {
                     Part::View(View::Text(text.into()))
                 }
                 ContentPart::ToolCall { id, name, args, .. } if !replay => {
-                    Part::View(View::ToolCall { id, name, args })
+                    Part::View(View::ToolCall {
+                        id,
+                        name,
+                        args,
+                        facts: description,
+                    })
                 }
                 _ => Part::Borrowed(part),
             })
@@ -702,7 +728,7 @@ impl Part<'_> {
         match self {
             Part::Borrowed(part) => part.clone(),
             Part::View(View::Text(text)) => ContentPart::Text(text.into_owned()),
-            Part::View(View::ToolCall { id, name, args }) => ContentPart::ToolCall {
+            Part::View(View::ToolCall { id, name, args, .. }) => ContentPart::ToolCall {
                 id: id.into(),
                 name: name.into(),
                 args: args.clone(),

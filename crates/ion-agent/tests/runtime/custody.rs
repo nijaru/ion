@@ -252,6 +252,13 @@ async fn interrupt_joins_active_tool_and_skips_remaining_calls() {
                 Err(ToolError::Cancelled)
             }
         })
+        .with_facts(|args| {
+            args["path"]
+                .as_str()
+                .map_or(ion_session::ToolFacts::Other, |s| {
+                    ion_session::ToolFacts::Label(s.into())
+                })
+        })
     };
     let script = Arc::new(ScriptedProvider::new([
         calls(vec![

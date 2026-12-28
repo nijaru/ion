@@ -101,7 +101,7 @@ tokio::task_local! {
 #[derive(Clone)]
 pub(crate) struct Scope {
     pub(super) commands: super::commands::Commands,
-    pub(super) model_bash: Option<String>,
+    pub(super) command: Option<String>,
     pub(super) tracker: EffectTracker,
     pub(super) port: Port,
     pub(super) profile: Arc<RuntimeProfile>,
@@ -226,6 +226,7 @@ impl Scope {
         let generation = self.generation;
         let parent = self.occ;
         let entry = Entry::ChildToolIntent {
+            facts: Some(Box::new(self.profile.tools.facts(&tool, &args))),
             turn,
             generation,
             parent,

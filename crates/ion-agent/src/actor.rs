@@ -354,7 +354,13 @@ impl SessionActor {
             _ => None,
         };
         let (head, rec) = self.admission_state(key).await?;
-        let (turn, step) = self.owner.admit(
+        let facts = match (&ev, &next) {
+            (Event::Operator { call, .. }, Some(next)) => {
+                Some(next.tools.facts(&call.tool, &call.args))
+            }
+            _ => None,
+        };
+        let (turn, mut step) = self.owner.admit(
             &head,
             rec.as_ref(),
             ev,
@@ -362,6 +368,9 @@ impl SessionActor {
             self.work.compacting(),
             || self.profile.provider.available(),
         )?;
+        if let Some(facts) = facts {
+            step = step.with_tool_facts(vec![facts]);
+        }
         // A known receipt requires neither a writer round trip nor capacity.
         let disposition = if let ion_session::Step::Existing(rec) = step {
             Disposition::Existing(rec)

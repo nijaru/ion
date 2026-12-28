@@ -13,6 +13,22 @@ fn operator(include_in_context: bool) -> Event {
 }
 
 #[test]
+fn legacy_operator_control_keeps_raw_input_out_of_the_label() {
+    let old = json!({
+        "kind": "operator_started", "turn": 1, "wall_ms": 100,
+        "call": {"tool":"bash", "args":{"command_id":"job", "stdin":"private"}, "include_in_context":true}
+    });
+    let entry: Entry = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&entry).unwrap(), old);
+    let mut view = Transcript::new();
+    assert!(view.apply(&Record { seq: Seq(1), entry }));
+    assert_eq!(
+        view.items()[0].kind,
+        ItemKind::Operator("Command job · send input".into())
+    );
+}
+
+#[test]
 fn operator_admission_requires_a_committed_unsafe_intent() {
     let mut j = MemJournal::new(sid());
     let step = plan(&j, operator(true)).unwrap();

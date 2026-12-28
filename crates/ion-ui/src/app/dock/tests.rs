@@ -1858,6 +1858,7 @@ fn streaming_reply_keeps_its_separator_when_committed() {
         app.notice(Notice::Committed(Record {
             seq: Seq(2),
             entry: Entry::AssistantCommitted {
+                facts: vec![],
                 turn,
                 attempt: AttemptId(1),
                 input_rev: Seq(1),

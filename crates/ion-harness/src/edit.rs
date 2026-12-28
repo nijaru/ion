@@ -41,6 +41,13 @@ struct Args {
 }
 
 impl Tool for EditTool {
+    fn facts(&self, args: &Value) -> ion_session::ToolFacts {
+        let extra = args.get("additional_files").and_then(Value::as_array);
+        ion_session::ToolFacts::Change(crate::facts::paths(
+            std::iter::once(args).chain(extra.into_iter().flatten()),
+        ))
+    }
+
     fn supports_policy(&self, _: &ion_agent::Policy) -> bool {
         true
     }

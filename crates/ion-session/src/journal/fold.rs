@@ -90,17 +90,19 @@ pub(crate) fn apply_entry(
             if head.active.is_some() || *turn != head.next_turn {
                 return Err(transition("invalid turn start"));
             }
-            let (prompt, operator) = match &rec.entry {
+            let (prompt, operator, facts) = match &rec.entry {
                 Entry::TurnStarted {
                     input, origin, key, ..
                 } if input.role == Role::User
                     && (*origin == crate::PromptOrigin::User || key.is_none()) =>
                 {
-                    (Some(*origin), None)
+                    (Some(*origin), None, Arc::default())
                 }
-                Entry::OperatorStarted { call, .. } if call.args.is_object() => {
-                    (None, Some(call.queued(seq)))
-                }
+                Entry::OperatorStarted { call, facts, .. } if call.args.is_object() => (
+                    None,
+                    Some(call.queued(seq)),
+                    facts.as_deref().into_iter().cloned().collect(),
+                ),
                 _ => return Err(transition("invalid turn input")),
             };
             head.next_turn = TurnId(
@@ -117,6 +119,7 @@ pub(crate) fn apply_entry(
                 stopping: false,
                 generation: 0,
                 pending_intents: Default::default(),
+                facts,
                 children: Default::default(),
                 nested_roots: Default::default(),
                 unstarted_calls: operator.into_iter().map(|call| (call.occ, call)).collect(),
@@ -264,19 +267,22 @@ pub(crate) fn apply_entry(
                 Entry::Delegated {
                     occ, run, session, ..
                 } => {
-                    let root = active.children.get(occ).map_or(*occ, |c| c.root);
+                    let child = active.children.get(occ);
+                    let root = child.map_or(*occ, |c| c.root);
+                    let intent = active
+                        .pending_intents
+                        .get(&root)
+                        .ok_or_else(|| transition("delegation requires an active tool"))?;
+                    let source = super::DelegationSource {
+                        session: session.clone(),
+                        tool: child.map_or(&intent.tool, |c| &c.tool).clone(),
+                    };
                     if active.is_operator()
                         || active.stopping
-                        || active
-                            .pending_intents
-                            .get(&root)
-                            .is_none_or(|p| p.generation != active.generation)
+                        || intent.generation != active.generation
                         || run.is_empty()
                         || session.0.is_empty()
-                        || active
-                            .delegations
-                            .insert(run.clone(), session.clone())
-                            .is_some()
+                        || active.delegations.insert(run.clone(), source).is_some()
                     {
                         return Err(transition("delegation requires an active tool"));
                     }
@@ -288,11 +294,14 @@ pub(crate) fn apply_entry(
                     run,
                     session,
                     status,
+                    report,
                     input,
                     ..
                 } => {
-                    if active.delegations.remove(run).as_ref() != Some(session)
-                        || input.role != Role::User
+                    if active.delegations.remove(run).is_none_or(|source| {
+                        source.session != *session
+                            || report.as_ref().is_some_and(|r| r.tool != source.tool)
+                    }) || input.role != Role::User
                         || !matches!(
                             status,
                             ToolStatus::Ok
@@ -333,6 +342,7 @@ pub(crate) fn apply_entry(
                     attempt,
                     input_rev,
                     msg,
+                    facts,
                     stop,
                     ..
                 } => {
@@ -346,7 +356,11 @@ pub(crate) fn apply_entry(
                     }
                     active.unknown_tools.clear();
                     active.unknown_report = false;
-                    validate_tool_batch(&msg.parts).map_err(transition)?;
+                    let count = validate_tool_batch(&msg.parts).map_err(transition)?;
+                    if !facts.is_empty() && count != facts.len() {
+                        return Err(transition("tool facts do not match the batch"));
+                    }
+                    active.facts = Arc::from(facts.as_slice());
                     for call in calls(seq, msg) {
                         if active.stopping
                             || !matches!(stop, StopReason::ToolUse | StopReason::EndTurn)
@@ -465,6 +479,19 @@ pub(crate) fn apply_entry(
 }
 
 impl ActiveTurnSummary {
+    /// Read the same occurrence's committed description on launch and retry.
+    pub fn tool_facts(
+        &self,
+        occ: crate::OccurrenceId,
+    ) -> Option<std::borrow::Cow<'_, crate::ToolFacts>> {
+        let intent = self.pending_intents.get(&occ)?;
+        Some(crate::ToolFacts::resolve(
+            self.facts.get(usize::from(occ.idx)),
+            &intent.tool,
+            &intent.args,
+        ))
+    }
+
     pub fn check_message(&self, mail: &crate::Mail) -> Result<(), &'static str> {
         self.mail.check(mail)
     }

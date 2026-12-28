@@ -344,6 +344,7 @@ mod tests {
                 &Record {
                     seq: Seq(1),
                     entry: Entry::AssistantCommitted {
+                        facts: vec![],
                         turn: TurnId(1),
                         attempt: AttemptId(1),
                         input_rev: Seq(0),

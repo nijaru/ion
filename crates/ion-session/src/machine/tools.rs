@@ -28,6 +28,7 @@ pub(super) fn operator(
         head,
         vec![
             Entry::OperatorStarted {
+                facts: None,
                 turn,
                 call,
                 wall_ms,
@@ -69,9 +70,9 @@ pub(super) fn resume(
     let mut step = Proposal::new(head, Vec::new());
     // We cannot prove a dead host joined the child, even when the child's
     // final assistant output is present. Never replay a launch to fill the gap.
-    for (run, session) in &active.delegations {
-        step.report(turn, run, session, ToolStatus::Unknown,
-            "Owner lost before settlement. Inspect effects and saved child history before retrying.");
+    for (run, source) in &active.delegations {
+        step.report(turn, run, source, ToolStatus::Unknown,
+            "Owner lost before settlement. Inspect effects and saved child history before retrying.", None);
     }
     step.push(Entry::TurnResumed {
         turn,

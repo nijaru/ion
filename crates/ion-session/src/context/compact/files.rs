@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::{CheckpointFiles, Entry, Record, ToolStatus, transcript::call_paths};
+use crate::{CheckpointFiles, Entry, Record, ToolFacts, ToolStatus};
 
 use super::size;
 
@@ -24,32 +24,40 @@ pub(super) fn collect(
         (false, READ, &mut files.read),
     ] {
         let mut seen = BTreeSet::new();
-        let current = super::evidence::observed(records).flat_map(|call| {
-            let writes = call
-                .evidence
-                .published()
-                .iter()
-                .filter(move |_| modified)
-                .map(String::as_str);
-            let read = !modified
-                && call.status == ToolStatus::Ok
-                && matches!(call.tool, "read" | "grep" | "find" | "ls");
-            writes.chain(call_paths(call.tool, call.args).filter(move |_| read))
-        });
-        let older = prior
-            .into_iter()
-            .flat_map(|p| if modified { &p.modified } else { &p.read });
-        for path in current.chain(older.map(String::as_str)) {
+        let mut add = |path: &str| {
             if path.len() > room || seen.contains(path) {
-                continue;
+                return;
             }
             // Charge escaped JSON bytes, including the heading only once.
             let header = if paths.is_empty() { heading } else { "" };
             let cost = size(&format!("{header}{}", bullet(path))).saturating_sub(2);
             if cost <= room {
                 room -= cost;
-                seen.insert(path);
+                seen.insert(path.to_owned());
                 paths.push(path.to_owned());
+            }
+        };
+        for call in super::evidence::observed(records) {
+            let scope = if modified {
+                call.evidence.published()
+            } else if call.status == ToolStatus::Ok
+                && let ToolFacts::Read { paths, .. } = call.facts.as_ref()
+            {
+                paths
+            } else {
+                continue;
+            };
+            for path in scope {
+                add(path);
+            }
+        }
+        if let Some(prior) = prior {
+            for path in if modified {
+                &prior.modified
+            } else {
+                &prior.read
+            } {
+                add(path);
             }
         }
     }

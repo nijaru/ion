@@ -204,6 +204,10 @@ impl SubagentTool {
 }
 
 impl Tool for SubagentTool {
+    fn facts(&self, args: &Value) -> ion_session::ToolFacts {
+        crate::facts::label(args, &["action", "label", "prompt", "resume"])
+    }
+
     fn child_restriction(&self) -> Option<&'static str> {
         Some("children cannot delegate; omit subagent from tools")
     }
@@ -520,7 +524,19 @@ fn output(out: &ChildOutcome, budget: usize) -> ToolOutput {
     } else {
         (n < text.len()).then(|| text.as_bytes().to_vec())
     };
+    let evidence = if !omitted && view["text"].is_string() {
+        let summary = ["error", "text", "outcome"]
+            .into_iter()
+            .filter_map(|key| view[key].as_str())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        ion_session::ToolEvidence::summary(summary)
+    } else {
+        Default::default()
+    };
     ToolOutput {
+        evidence,
         model_view,
         truncated: truncated || omitted,
         raw,

@@ -92,13 +92,13 @@ impl SessionActor {
             .iter()
             .map(|job| {
                 let call = job.info();
-                let args = job.args();
-                let label =
-                    ion_session::transcript::tool_target(&call.tool, args, Some(&self.profile.cwd))
-                        .map_or_else(
-                            || call.tool.clone(),
-                            |target| format!("{}: {target}", call.tool),
-                        );
+                let target = active
+                    .tool_facts(call.occ)
+                    .and_then(|f| f.target(Some(&self.profile.cwd)));
+                let label = target.map_or_else(
+                    || call.tool.clone(),
+                    |target| format!("{}: {target}", call.tool),
+                );
                 ActiveTool {
                     occ: Some(call.occ),
                     ..ActiveTool::new(label)
@@ -157,10 +157,12 @@ impl SessionActor {
         let tracker = EffectTracker::new(port.clone(), ctx.cancel.clone());
         ctx.scope = Some(super::Scope {
             commands: self.commands.clone(),
-            model_bash: (!active.is_operator() && call.tool == "bash").then(|| {
-                ion_session::transcript::tool_target(&call.tool, job.args(), None)
-                    .unwrap_or_else(|| call.tool.clone())
-            }),
+            command: active
+                .tool_facts(call.occ)
+                .and_then(|facts| match facts.as_ref() {
+                    ion_session::ToolFacts::Command(_) => facts.target(None),
+                    _ => None,
+                }),
             port,
             profile: self.profile.clone(),
             catalog: self

@@ -183,8 +183,16 @@ A journal revision can produce more than one displayed item. For example, a queu
 
 ## Execution evidence and interactive cost
 
+Tools describe requested work with `Tool::facts`. The journal stores these
+`ToolFacts` alongside the assistant's calls in occurrence order, or on the
+operator or nested call itself. They describe targets and scope, not authority
+or success. Replay uses the recorded descriptions, not the current catalog.
+Only [records without facts](../crates/ion-session/src/facts/legacy.rs) use
+historical name and argument conventions.
+
 An observation carries model text, optional captured output and bounded
-`ToolEvidence`. Only a publication receipt adds paths to the changes list.
+`ToolEvidence`. A display summary never replaces the model text. Only a
+publication receipt adds paths to the changes list.
 A failed batch can publish a prefix, and a script can fail after its child
 published an edit. The child's result owns its diff. Only the published prefix
 counts toward the retained diff and its truncation marker. A process receipt can

@@ -84,6 +84,45 @@ fn yield_wait_caps_only_long_waits() {
 }
 
 impl Tool for BashTool {
+    fn command_controls(&self) -> bool {
+        true
+    }
+
+    fn facts(&self, args: &Value) -> ion_session::ToolFacts {
+        use ion_session::{ToolFacts, transcript::bounded_target};
+        let Some(id) = args.get("command_id").and_then(Value::as_str) else {
+            return args
+                .get("command")
+                .and_then(Value::as_str)
+                .map_or(ToolFacts::Other, |cmd| ToolFacts::Command(cmd.into()));
+        };
+        // Job control isn't a replayable draft. Keep stdin out of history and search labels.
+        let (action, verb) = if args["stop"] == true {
+            ("stop", "request stop")
+        } else if let Some(input) = args["stdin"].as_str() {
+            (
+                "send input",
+                if input.is_empty() {
+                    "close input"
+                } else {
+                    "send input"
+                },
+            )
+        } else if args["yield_ms"].as_u64() == Some(0) {
+            ("poll", "collect")
+        } else {
+            ("wait for", "collect")
+        };
+        ToolFacts::Control {
+            id: id.into(),
+            target: format!(
+                "{action} {}",
+                bounded_target(id.trim()).replace(['\r', '\n'], "↵")
+            ),
+            operator_label: format!("Command {id} · {verb}"),
+        }
+    }
+
     // Every spawn goes through the sandbox launch seam, which enforces
     // the requested policy or hard-refuses; never a silent downgrade.
     fn supports_policy(&self, _: &Policy) -> bool {

@@ -195,7 +195,7 @@ impl Origin {
         if scope.operator {
             Self::Operator
         } else if scope.tool_depth == 0
-            && let Some(label) = &scope.model_bash
+            && let Some(label) = &scope.command
         {
             Self::Direct {
                 at: scope.occ.seq,
@@ -351,6 +351,7 @@ impl Commands {
         &self,
         records: &[ion_session::Record],
         policy: &Policy,
+        tool: &str,
     ) -> Option<[String; 2]> {
         // The index evicts only a covered prefix. A launch before the
         // first retained record no longer has its original tool exchange.
@@ -377,7 +378,7 @@ impl Commands {
         launches.sort_unstable();
         // Treat command previews as quoted data, never as new instructions.
         let mut labeled =
-            String::from("[Uncollected bash commands (command_id: preview). Poll before retrying.");
+            format!("[Uncollected {tool} commands (command_id: preview). Poll before retrying.");
         let mut ids = Vec::new();
         for (id, label) in launches {
             labeled.push_str(&format!("\n{id}: {}", serde_json::json!(label)));
@@ -387,7 +388,7 @@ impl Commands {
         Some([
             labeled,
             format!(
-                "[Uncollected bash command IDs in this session: {}. Poll with command_id before retrying.]",
+                "[Uncollected {tool} command IDs in this session: {}. Poll with command_id before retrying.]",
                 ids.join(", ")
             ),
         ])

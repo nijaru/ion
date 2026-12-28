@@ -3,7 +3,9 @@
 pub mod clock;
 pub mod context;
 mod evidence;
+mod facts;
 pub use evidence::{CommandReceipt, ToolEvidence};
+pub use facts::{ReportInfo, ToolFacts};
 pub mod ids;
 pub mod journal;
 pub mod machine;

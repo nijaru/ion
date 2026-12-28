@@ -23,6 +23,7 @@ struct Registered {
     fp: ToolFingerprint,
     identity: String,
     validator: Validator,
+    command_controls: bool,
 }
 
 impl Registered {
@@ -47,6 +48,7 @@ impl Registered {
         let validator = jsonschema::validator_for(&spec.schema)
             .map_err(|err| RuntimeError::InvalidConfig(format!("{} schema: {err}", spec.name)))?;
         Ok(Self {
+            command_controls: tool.command_controls(),
             tool,
             spec,
             fp,
@@ -192,6 +194,19 @@ impl ToolCatalog {
 
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
         self.0.get(name).map(|e| e.tool.as_ref())
+    }
+
+    pub(crate) fn command_controls(&self, name: &str) -> bool {
+        self.0.get(name).is_some_and(|t| t.command_controls)
+    }
+
+    pub(crate) fn facts(&self, name: &str, args: &Value) -> ion_session::ToolFacts {
+        let Some(tool) = self.get(name) else {
+            return Default::default();
+        };
+        // Presentation must not abort admission, even for malformed proposals.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tool.facts(args)))
+            .unwrap_or_default()
     }
 
     pub fn validate(&self, name: &str, args: &Value) -> Result<(), ToolError> {

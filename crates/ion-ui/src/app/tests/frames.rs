@@ -82,6 +82,7 @@ fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
         ("bash", serde_json::json!({"command":"python -m unittest"})),
     ];
     let assistant = |attempt, parts, stop| Entry::AssistantCommitted {
+        facts: vec![],
         turn,
         attempt: AttemptId(attempt),
         input_rev: Seq(1),

@@ -52,7 +52,10 @@ pub(super) async fn attempt(
                 })
         })
         .await?;
-    Ok((model, timing.into_inner()))
+    Ok((
+        model.describe(|name, args| p.tools.facts(name, args)),
+        timing.into_inner(),
+    ))
 }
 
 pub(super) async fn check_request(

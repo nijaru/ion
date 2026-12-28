@@ -135,10 +135,115 @@ fn compare(
 }
 
 #[tokio::test]
+async fn saved_facts_override_names_and_json_without_rewriting_model_history() {
+    use ion_session::{ItemKind, ToolEvidence, Transcript, prepare_compaction_prefix};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("custom.db");
+    let args = json!({"path":"decoy", "payload":"x".repeat(3000)});
+    let raw = r#"{"text":"not a report","outcome":"ok"}"#;
+    let parts = vec![
+        call("a", "read", json!({"path":"never-published"})),
+        call("b", "edit", args.clone()),
+        call("c", "scan", json!({"scope":17})),
+        call("d", "subagent", json!({"prompt":"decoy"})),
+    ];
+    let provider = ScriptedProvider::new([calls(parts.clone()), say("done")]);
+    let inert = |name| {
+        fn_tool(spec(name), move |_: Value, _| async move {
+            Ok(ToolOutput {
+                model_view: raw.into(),
+                ..Default::default()
+            })
+        })
+    };
+    let runtime = Runtime::builder(provider, model())
+        .tools(vec![
+            Arc::new(inert("read").with_facts(|_| ToolFacts::Change(vec!["requested".into()]))),
+            Arc::new(inert("edit").with_facts(|_| ToolFacts::Read {
+                paths: vec!["real".into()],
+                label: Some("custom target".into()),
+            })),
+            Arc::new(
+                fn_tool(spec("scan"), move |_: Value, _| async move {
+                    Ok(ToolOutput {
+                        model_view: raw.into(),
+                        evidence: ToolEvidence::summary("reviewed".into()),
+                        ..Default::default()
+                    })
+                })
+                .with_facts(|_| ToolFacts::Read {
+                    paths: vec!["other".into()],
+                    label: None,
+                }),
+            ),
+            Arc::new(inert("subagent")),
+        ])
+        .build()
+        .unwrap();
+    let s = runtime.open_or_create(&path).await.unwrap();
+    s.prompt("inspect").await.unwrap();
+    s.close().await.unwrap();
+    let records = SqliteHistory::open(&path)
+        .unwrap()
+        .page(Seq(0), 64)
+        .unwrap();
+    let mut transcript = Transcript::new();
+    for record in &records {
+        assert!(transcript.apply(record));
+    }
+    let tools: Vec<_> = transcript
+        .items()
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::Tool {
+                tool,
+                target,
+                preview,
+                ..
+            } => Some((tool.as_str(), target.as_deref(), preview.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            ("read", Some("requested"), raw),
+            ("edit", Some("custom target"), raw),
+            ("scan", Some("other"), "reviewed"),
+            ("subagent", None, raw)
+        ]
+    );
+    let cfg = ContextConfig {
+        keep_recent_turns: 0,
+        max_input_bytes: 32768,
+        reply_reserve_bytes: 256,
+    };
+    let plan = prepare_compaction_prefix(&records, &cfg, None).unwrap();
+    assert_eq!(plan.files.read, ["other", "real"]);
+    assert!(plan.files.modified.is_empty());
+    assert_eq!(plan.recent.len(), 1);
+    assert_eq!(plan.recent[0].target, "requested");
+    assert!(plan.messages_to_summarize.iter().flat_map(|m| &m.parts).any(|part| matches!(part, ContentPart::ToolCall { name, args, .. } if name == "edit" && args["target"] == "custom target")));
+    let source = ReplaySource {
+        model: model(),
+        scope: None,
+        api: None,
+    };
+    let view = project_messages(&records, &source, &cfg);
+    assert_eq!(view.messages[1].parts, parts);
+    assert!(
+        view.messages[2..6]
+            .iter()
+            .all(|m| matches!(&m.parts[..], [ContentPart::ToolResult {text, ..}] if text == raw))
+    );
+    assert!(records.iter().any(|r| matches!(&r.entry, Entry::ToolIntent {tool, args: stored, ..} if tool == "edit" && *stored == args)));
+}
+
+#[tokio::test]
 async fn command_reminders_exclude_private_launches_and_expire_on_close() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("commands.db");
-    let bash = fn_tool(spec("bash"), |_: Value, ctx| async move {
+    let shell = fn_tool(spec("runner"), |_: Value, ctx| async move {
         ctx.start_command(Duration::ZERO, |io| async move {
             let stop = io.stop.clone();
             let _pipes = io.started();
@@ -146,11 +251,13 @@ async fn command_reminders_exclude_private_launches_and_expire_on_close() {
             Ok(ToolOutput::default())
         })
         .await
-    });
+    })
+    .with_facts(|args| ToolFacts::Command(args["command"].as_str().unwrap().into()))
+    .with_command_controls();
     let provider = Arc::new(ScriptedProvider::new([
         calls(vec![call(
             "start",
-            "bash",
+            "runner",
             json!({"command":"set -e\nreader"}),
         )]),
         say("ready"),
@@ -159,12 +266,12 @@ async fn command_reminders_exclude_private_launches_and_expire_on_close() {
         say("reopened"),
     ]));
     let rt = Runtime::builder(provider.clone(), model())
-        .tools(vec![Arc::new(bash)])
+        .tools(vec![Arc::new(shell)])
         .build()
         .unwrap();
     let s = rt.open_or_create(&path).await.unwrap();
     s.run_tool(OperatorCall {
-        tool: "bash".into(),
+        tool: "runner".into(),
         args: json!({"command":PRIVATE}),
         include_in_context: false,
     })
@@ -195,7 +302,7 @@ async fn command_reminders_exclude_private_launches_and_expire_on_close() {
     assert!(!serde_json::to_string(messages).unwrap().contains(ids[0]));
     let note = messages.last().unwrap().text();
     assert!(
-        note.contains("Uncollected bash")
+        note.contains("Uncollected runner")
             && note.contains(ids[1])
             && note.contains("reader")
             && !note.contains(PRIVATE),
@@ -207,7 +314,7 @@ async fn command_reminders_exclude_private_launches_and_expire_on_close() {
     s.prompt("after reopen").await.unwrap();
     let requests = provider.requests();
     let messages = serde_json::to_string(&requests.last().unwrap().messages).unwrap();
-    assert!(!messages.contains("Uncollected bash"), "{messages}");
+    assert!(!messages.contains("Uncollected runner"), "{messages}");
     assert!(!messages.contains(ids[0]));
     s.close().await.unwrap();
 }
@@ -215,31 +322,38 @@ async fn command_reminders_exclude_private_launches_and_expire_on_close() {
 #[tokio::test]
 async fn script_evidence_matches_the_full_journal_without_revealing_private_calls() {
     let script = fn_tool(
-        spec("codemode"),
+        spec("wrapper"),
         |args: Value, ctx: ToolContext| async move {
             ctx.invoke_tool(
                 "edit",
                 json!({
-                    "path":args["path"], "additional_files":[{"path":"extra","edits":[RAW]}]
+                    "destination":args["path"], "body":RAW
                 }),
             )
             .await?;
             Ok(ToolOutput::default())
         },
-    );
+    )
+    .with_facts(|_| ToolFacts::Group);
     let edit = fn_tool(spec("edit"), |args: Value, _| async move {
         Ok(ToolOutput {
             evidence: ion_session::ToolEvidence::publication(vec![
-                args["path"].as_str().unwrap().into(),
+                args["destination"].as_str().unwrap().into(),
                 "extra".into(),
             ]),
             model_view: RAW.into(),
             ..Default::default()
         })
+    })
+    .with_facts(|args| {
+        ToolFacts::Change(vec![
+            args["destination"].as_str().unwrap().into(),
+            "extra".into(),
+        ])
     });
     let rt = Runtime::builder(
         ScriptedProvider::new([
-            calls(vec![call("batch", "codemode", json!({"path":"main"}))]),
+            calls(vec![call("batch", "wrapper", json!({"path":"main"}))]),
             say("finished"),
             say("summary"),
         ]),
@@ -250,7 +364,7 @@ async fn script_evidence_matches_the_full_journal_without_revealing_private_call
     .unwrap();
     let s = rt.open_memory().await.unwrap();
     s.run_tool(OperatorCall {
-        tool: "codemode".into(),
+        tool: "wrapper".into(),
         args: json!({"path":PRIVATE}),
         include_in_context: false,
     })
@@ -317,7 +431,8 @@ async fn evidence_at_two_cuts_is_historical_scoped_and_read_only() {
             model_view: EDIT.into(),
             ..Default::default()
         })
-    });
+    })
+    .with_facts(|_| ToolFacts::Change(vec!["source".into()]));
     let send = fn_tool(spec("send"), |_: Value, ctx: ToolContext| async move {
         use std::io::Write;
         fs::OpenOptions::new()

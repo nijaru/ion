@@ -139,7 +139,7 @@ pub(super) struct Launch {
 pub(super) struct Finished {
     id: Uuid,
     turn: TurnId,
-    report: Option<(ToolStatus, String)>,
+    report: Option<(ToolStatus, String, Option<String>)>,
     result: Result<Arc<ChildOutcome>, RuntimeError>,
     joined: Joined,
     cleanup: Option<String>,
@@ -148,8 +148,9 @@ pub(super) struct Finished {
 fn report(
     render: Render,
     result: &Result<Arc<ChildOutcome>, RuntimeError>,
-) -> (ToolStatus, String) {
+) -> (ToolStatus, String, Option<String>) {
     const LIMIT: usize = 8192;
+    let mut preview = None;
     let (status, mut text) = match result {
         Ok(out) => {
             let output = render(out, LIMIT);
@@ -157,6 +158,7 @@ fn report(
                 ToolStatus::Yielded | ToolStatus::StopRequested => ToolStatus::Unknown,
                 status => status,
             };
+            preview = output.evidence.preview().map(str::to_owned);
             (status, output.model_view)
         }
         Err(err) if uncertain(err) => (ToolStatus::Unknown, err.to_string()),
@@ -166,7 +168,7 @@ fn report(
         Err(err) => (ToolStatus::Error, err.to_string()),
     };
     text.truncate(text.floor_char_boundary(LIMIT));
-    (status, text)
+    (status, text, preview)
 }
 
 pub(super) struct Delegations {
@@ -282,7 +284,7 @@ impl SessionActor {
                         let message =
                             "child report renderer panicked; inspect effects before retrying";
                         result = Err(ToolError::Unknown(message.into()).into());
-                        (ToolStatus::Unknown, message.into())
+                        (ToolStatus::Unknown, message.into(), None)
                     })
             });
             let mut cleanup =
@@ -318,10 +320,11 @@ impl SessionActor {
     ) -> Result<(), RuntimeError> {
         let done = result.map_err(join_error)?;
         self.report.cleanup_errors.extend(done.cleanup);
-        if let Some((status, text)) = done.report
+        if let Some((status, text, preview)) = done.report
             && let Err(err) = self
                 .advance(
                     Event::AgentReport {
+                        preview,
                         turn: done.turn,
                         run: done.id.to_string(),
                         status,

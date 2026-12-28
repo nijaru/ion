@@ -146,6 +146,7 @@ fn resize_resumes_a_blocked_styled_list_at_the_acknowledged_source_byte() {
                 turn: TurnId(1),
                 attempt: ion_session::AttemptId(1),
                 input_rev: Seq(0),
+                facts: vec![],
                 msg: Message {
                     role: Role::Assistant,
                     parts: vec![ContentPart::Text(
@@ -370,6 +371,7 @@ fn resizing_a_budget_split_paragraph_retries_the_whole_unit_or_skips_it() {
                 turn: TurnId(1),
                 attempt: ion_session::AttemptId(1),
                 input_rev: Seq(0),
+                facts: vec![],
                 msg: Message {
                     role: Role::Assistant,
                     parts: vec![ContentPart::Text(format!(

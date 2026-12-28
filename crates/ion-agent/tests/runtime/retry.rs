@@ -727,7 +727,8 @@ async fn overflow_prune_cannot_spend_the_savings_on_a_command_reminder() {
                 model_view: "x".repeat(260),
                 ..ToolOutput::default()
             })
-        });
+        })
+        .with_command_controls();
         let launch = fn_tool(spec("launch"), |_: Value, ctx| async move {
             ctx.start_command(Duration::ZERO, |io| async move {
                 let stop = io.stop.clone();

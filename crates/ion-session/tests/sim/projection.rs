@@ -8,6 +8,105 @@ pub(super) fn config(max_input_bytes: usize) -> ContextConfig {
     }
 }
 
+#[cfg(feature = "sqlite")]
+#[test]
+fn historical_calls_reopen_without_facts_and_keep_their_original_projections() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("legacy.db");
+    let mut journal = SqliteJournal::open_new(&db, sid()).unwrap();
+    let proposals = [
+        (
+            "edit",
+            json!({"path":"a", "additional_files":[{"path":"b"}]}),
+        ),
+        ("grep", json!({"pattern":"needle", "path":"src"})),
+        ("bash", json!({"command_id":"job", "stdin":"private input"})),
+        ("subagent", json!({"label":"review"})),
+    ];
+    let authority = Authority::new(
+        auth("model").model().clone(),
+        proposals
+            .iter()
+            .map(|(name, _)| ToolFingerprint {
+                name: (*name).into(),
+                schema_hash: [0; 32],
+                implementation_hash: [0; 32],
+                replay: ReplayPolicy::Unsafe,
+            })
+            .collect(),
+        [0; 32],
+    );
+    let start = run(
+        &mut journal,
+        Event::Submit {
+            key: None,
+            input: msg("start"),
+            authority,
+            wall_ms: WallMs(1),
+        },
+    );
+    let parts = proposals
+        .into_iter()
+        .map(|(tool, args)| ContentPart::ToolCall {
+            id: tool.into(),
+            name: tool.into(),
+            args,
+            replay: None,
+        })
+        .collect();
+    let batch = run(
+        &mut journal,
+        done(model(&start), StopReason::ToolUse, parts),
+    );
+    let raw = r#"{"text":"findings","outcome":"completed"}"#;
+    let mut last = None;
+    for call in calls(&batch).iter().rev() {
+        last = Some(run(&mut journal, observe(call, raw, None)));
+    }
+    finish(&mut journal, model(&last.unwrap()));
+    let original = journal.all_records().unwrap();
+    let bytes = serde_json::to_string(&original).unwrap();
+    assert!(!bytes.contains("\"facts\""));
+    drop(journal);
+    let records = SqliteJournal::open_existing(&db)
+        .unwrap()
+        .all_records()
+        .unwrap();
+    assert_eq!(serde_json::to_string(&records).unwrap(), bytes);
+    let mut transcript = Transcript::new();
+    for record in &records {
+        assert!(transcript.apply(record));
+    }
+    let rows: Vec<_> = transcript
+        .items()
+        .iter()
+        .filter_map(|row| match &row.kind {
+            ItemKind::Tool {
+                target, preview, ..
+            } => Some((target.as_deref().unwrap(), preview.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("review", "findings\ncompleted"),
+            ("send input job", raw),
+            ("needle in src", raw),
+            ("2 files: a, b", raw)
+        ]
+    );
+    let plan = prepare_compaction_prefix(&records, &super::compaction::tight(32768), None).unwrap();
+    assert_eq!(plan.files.read, ["src"]);
+    assert_eq!(
+        plan.recent
+            .iter()
+            .map(|n| n.target.as_str())
+            .collect::<Vec<_>>(),
+        ["job", "a"]
+    );
+}
+
 #[test]
 fn search_targets_distinguish_patterns_and_explicit_roots() {
     use ion_session::transcript::tool_target;

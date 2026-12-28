@@ -54,6 +54,7 @@ fn recovery_checks_session_and_execution_scope_and_marks_nested_custody_unknown(
         session: j.head().unwrap().session,
         expected_rev: rev,
         entries: vec![Entry::ChildToolIntent {
+            facts: None,
             turn: TurnId(1),
             generation: 1,
             parent: root,

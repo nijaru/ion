@@ -13,6 +13,7 @@ enum Fact {
     Published(Vec<String>),
     Command(CommandReceipt),
     FinalReply(serde_json::Value),
+    Summary(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +29,7 @@ impl ToolEvidence {
     pub const MAX_FILES: usize = 16;
     pub const MAX_PATH: usize = 4096;
     pub const MAX_DIAGNOSTIC: usize = 1024;
+    const MAX_SUMMARY: usize = 16 * 1024;
 
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
@@ -69,6 +71,19 @@ impl ToolEvidence {
         }
     }
 
+    /// A display summary, independent of the exact model-facing result.
+    pub fn summary(mut text: String) -> Self {
+        text.truncate(text.floor_char_boundary(Self::MAX_SUMMARY));
+        Self(Some(Box::new(Fact::Summary(text))))
+    }
+
+    pub fn preview(&self) -> Option<&str> {
+        match self.0.as_deref()? {
+            Fact::Summary(text) => Some(text),
+            _ => None,
+        }
+    }
+
     pub fn identify_command(&mut self, id: String) {
         match self.0.as_deref_mut() {
             Some(Fact::Command(command)) => command.id = Some(id),
@@ -78,7 +93,7 @@ impl ToolEvidence {
                     ..Default::default()
                 })
             }
-            Some(Fact::Published(_) | Fact::FinalReply(_)) => {}
+            Some(Fact::Published(_) | Fact::FinalReply(_) | Fact::Summary(_)) => {}
         }
     }
 
@@ -86,6 +101,7 @@ impl ToolEvidence {
         match self.0.as_deref() {
             None => true,
             Some(Fact::FinalReply(args)) => args.is_object(),
+            Some(Fact::Summary(text)) => text.len() <= Self::MAX_SUMMARY,
             Some(Fact::Published(paths)) => {
                 (1..=Self::MAX_FILES).contains(&paths.len())
                     && paths
