@@ -25,20 +25,55 @@ struct Model<'a, T> {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+enum CatalogModel<'a> {
+    Endpoint(Model<'a, Route>),
+    Acp {
+        backend: &'static str,
+        provider: &'a str,
+        model: &'a str,
+        name: &'a str,
+        model_option: Option<&'a str>,
+        enabled_efforts: &'a [ion_ai::Effort],
+    },
+}
+
+#[derive(Serialize)]
 struct Models<'a> {
     providers: Vec<Model<'a, Provider>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    acp_providers: Vec<&'a str>,
     routes: Vec<Model<'a, Route>>,
-    models: Vec<Model<'a, Route>>,
+    models: Vec<CatalogModel<'a>>,
     codex_auth: AuthStatus,
 }
 
-pub fn models(json: bool) -> Result<()> {
+pub async fn models(json: bool, refresh_acp: bool) -> Result<()> {
     let home = IonHome::resolve()?;
     let cfg = home.load()?;
     home.validate_endpoints(&cfg)?;
     let saved: Vec<_> = cfg.routes().collect();
     let catalog: Vec<_> = cfg.catalog().collect();
+    let peers = setup::acp_catalogs(&home, &cfg, refresh_acp).await;
+    let mut models = Vec::new();
+    for route in &catalog {
+        models.push(CatalogModel::Endpoint(Model {
+            item: route,
+            credential: home.route_credential(route)?,
+        }));
+    }
+    for peer in &peers {
+        models.extend(peer.routes().map(|r| CatalogModel::Acp {
+            backend: "acp",
+            provider: &r.provider.id,
+            model: r.model,
+            name: r.name,
+            model_option: r.model_option,
+            enabled_efforts: r.enabled_efforts,
+        }));
+    }
     let list = Models {
+        acp_providers: peers.iter().map(|p| p.provider.id.as_str()).collect(),
         providers: PROVIDERS
             .iter()
             .map(|p| {
@@ -57,15 +92,7 @@ pub fn models(json: bool) -> Result<()> {
                 })
             })
             .collect::<Result<_>>()?,
-        models: catalog
-            .iter()
-            .map(|r| {
-                Ok(Model {
-                    item: r,
-                    credential: home.route_credential(r)?,
-                })
-            })
-            .collect::<Result<_>>()?,
+        models,
         codex_auth: AuthStore::new(home).status(),
     };
     let mut out = io::stdout().lock();
@@ -80,15 +107,32 @@ pub fn models(json: bool) -> Result<()> {
             };
             writeln!(out, "{} ({kind}, {:?})  {auth}", p.item.id, p.item.wire)?;
         }
-        for r in list.models {
-            writeln!(
-                out,
-                "{}/{} ({:?})  {}",
-                r.item.provider,
-                r.item.model,
-                r.item.wire,
-                route_source(r.item, r.credential.as_ref(), &list.codex_auth)
-            )?;
+        for peer in list.acp_providers {
+            writeln!(out, "{peer} (ACP, discovery only)")?;
+        }
+        for row in list.models {
+            match row {
+                CatalogModel::Endpoint(r) => writeln!(
+                    out,
+                    "{}/{} ({:?})  {}",
+                    r.item.provider,
+                    r.item.model,
+                    r.item.wire,
+                    route_source(r.item, r.credential.as_ref(), &list.codex_auth)
+                )?,
+                CatalogModel::Acp {
+                    provider,
+                    model,
+                    enabled_efforts,
+                    ..
+                } => {
+                    write!(out, "{provider}/{model} (ACP)")?;
+                    for level in enabled_efforts {
+                        write!(out, " {}", level.label())?;
+                    }
+                    writeln!(out)?;
+                }
+            }
         }
     }
     Ok(out.flush()?)

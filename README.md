@@ -275,6 +275,34 @@ instructions, skills, and MCP definitions but doesn't merge project settings.
 While idle, `/reload` rereads
 configuration and those resources without changing the model or working directory.
 
+**ACP model discovery.** `ion models --refresh-acp` refreshes the local catalog
+for trusted ACP agents. With `agy` on `PATH`, Ion detects `antigravity`, runs
+`agy models`, and groups variants such as `gemini-4-neon-high` under
+`antigravity/gemini-4-neon` with the advertised thinking levels. The peer
+manages authentication. Plain `ion models` reads the cache without starting
+agents. `--json` lists the provider IDs in `acp_providers` and marks their
+model rows with `"backend":"acp"`.
+
+To configure a peer explicitly, add an `acp` array to `config.json`:
+
+```json
+{
+  "acp": [
+    { "id": "antigravity", "command": ["agy", "acp"], "models_command": ["agy", "models"] },
+    { "id": "lab-agent", "command": ["lab-agent", "--stdio"] }
+  ]
+}
+```
+
+Commands are argument arrays, not shell strings. An explicit `antigravity`
+entry overrides detection; `{"id":"antigravity"}` uses the commands above.
+A `models_command` prints one model ID and display name per line, separated
+by a tab. For other peers without a listing command, refresh starts the agent
+and opens an ACP session in a temporary directory to read its model select
+from `configOptions`. It sends no prompt. Only configure programs you trust.
+ACP models are discovery-only: `ion use`, `/model` and `/providers` don't
+run these agents yet. Use `ion acp connect` to prompt a peer directly.
+
 **Custom models.** For an OpenAI-compatible server, use the API base URL
 without `/chat/completions` and the exact model ID the server advertises:
 
@@ -753,8 +781,8 @@ thinking.
   already allows. Launch only trusted agents: they inherit the process environment.
   `--json` emits `initialized`, `session`, `update`, and `done` events as JSONL.
 
-For example, use the official Antigravity CLI as a separate agent, not a
-model provider. Sign in with the CLI first. Replace the values below with
+For example, to prompt Antigravity directly, sign in with the official CLI
+first. Replace the values below with
 IDs returned by your peer; `thought_level` depends on the selected model.
 
 ```sh

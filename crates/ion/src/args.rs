@@ -406,8 +406,12 @@ pub enum Command {
         #[arg(long)]
         children: bool,
     },
-    /// List providers and available models offline.
-    Models,
+    /// List providers and available models (offline by default).
+    Models {
+        /// Run ACP model discovery commands or open discovery sessions without prompting.
+        #[arg(long)]
+        refresh_acp: bool,
+    },
     /// Save a provider and model as the default.
     Use(RouteArgs),
     /// Show or save default tool access for future launches.

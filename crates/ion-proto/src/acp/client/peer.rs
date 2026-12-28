@@ -18,8 +18,11 @@ pub(super) const GRACE: Duration = Duration::from_millis(250);
 pub(super) fn spawn(
     cfg: ClientConfig,
 ) -> Result<(ChildStdout, ChildStdin, Peer, TransportConfig), ProtoError> {
-    let secrets = Secrets::new(&cfg.env);
+    let secrets = Secrets::new(&cfg.env, &cfg.mcp_servers);
     let mut cmd = Command::new(cfg.program);
+    for key in cfg.env_remove {
+        cmd.env_remove(key);
+    }
     cmd.args(cfg.args)
         .envs(cfg.env)
         .stdin(Stdio::piped())
@@ -46,6 +49,7 @@ pub(super) fn spawn(
             secrets,
         },
         TransportConfig {
+            mcp_servers: cfg.mcp_servers,
             client_name: cfg.client_name,
             client_version: cfg.client_version,
             request_timeout: cfg.request_timeout,

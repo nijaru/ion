@@ -1,12 +1,15 @@
 //! ACP v1 client over NDJSON, with optional custody of a spawned agent.
 
 mod options;
-pub use options::PeerSession;
+pub use options::{ModelSelect, PeerSession};
 mod peer;
 mod transport;
 mod wire;
 
-pub use wire::{AgentInfo, AuthMethod, PromptBlock, PromptOutcome, SessionUpdate};
+pub use wire::{
+    AgentInfo, AuthMethod, PermissionOption, PermissionRequest, PromptBlock, PromptOutcome,
+    SessionUpdate, ToolEvent, ToolPhase,
+};
 
 use std::{
     path::{Path, PathBuf},
@@ -35,6 +38,10 @@ pub struct ClientConfig {
     pub args: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// Remove inherited variables before applying `env`.
+    pub env_remove: Vec<std::ffi::OsString>,
+    /// ACP MCP server descriptors, forwarded unchanged on new and load.
+    pub mcp_servers: Vec<Value>,
     pub client_name: String,
     pub client_version: String,
     pub request_timeout: Duration,
@@ -50,6 +57,8 @@ impl ClientConfig {
             args: Vec::new(),
             cwd: None,
             env: Vec::new(),
+            env_remove: Vec::new(),
+            mcp_servers: cfg.mcp_servers,
             client_name: cfg.client_name,
             client_version: cfg.client_version,
             request_timeout: cfg.request_timeout,
@@ -59,8 +68,9 @@ impl ClientConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TransportConfig {
+    pub mcp_servers: Vec<Value>,
     pub client_name: String,
     pub client_version: String,
     pub request_timeout: Duration,
@@ -71,6 +81,7 @@ pub struct TransportConfig {
 impl Default for TransportConfig {
     fn default() -> Self {
         Self {
+            mcp_servers: Vec::new(),
             client_name: "ion".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
             request_timeout: Duration::from_secs(30),
@@ -80,13 +91,15 @@ impl Default for TransportConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub enum PermissionPolicy {
     #[default]
     Cancel,
     Reject,
     AllowOnce,
     AllowAlways,
+    /// Only active prompts reach the host. A full or closed channel cancels the request.
+    Review(mpsc::Sender<PermissionRequest>),
 }
 
 /// A client running on the current Tokio runtime. Call [`Self::close`] to join
@@ -136,10 +149,14 @@ impl AcpClient {
     fn start(
         reader: impl AsyncRead + Unpin + Send + 'static,
         writer: impl AsyncWrite + Unpin + Send + 'static,
-        cfg: TransportConfig,
+        mut cfg: TransportConfig,
         peer: Option<peer::Peer>,
     ) -> Self {
-        let shared = Arc::new(Shared::new(peer.as_ref().map(|p| p.secrets.clone())));
+        let secrets = peer.as_ref().map_or_else(
+            || peer::diagnostics::Secrets::with_servers(Vec::new(), &cfg.mcp_servers),
+            |p| p.secrets.clone(),
+        );
+        let shared = Arc::new(Shared::new(secrets));
         let (tx, rx) = mpsc::channel(QUEUE);
         let task = tokio::spawn(transport::run(
             reader,
@@ -147,7 +164,7 @@ impl AcpClient {
             rx,
             tx.clone(),
             shared.clone(),
-            cfg.permission_policy,
+            std::mem::take(&mut cfg.permission_policy),
             peer,
         ));
         Self {
@@ -177,7 +194,7 @@ impl AcpClient {
         let res = self
             .control(
                 "session/new",
-                json!({"cwd":wire::path(cwd)?,"mcpServers":[]}),
+                json!({"cwd":wire::path(cwd)?,"mcpServers":self.cfg.mcp_servers}),
             )
             .await?;
         PeerSession::open(wire::required(&res, "sessionId")?, res)
@@ -191,7 +208,7 @@ impl AcpClient {
         on_update: impl FnMut(SessionUpdate),
     ) -> Result<PeerSession, ProtoError> {
         let method = "session/load";
-        let params = json!({"sessionId": session_id, "cwd":wire::path(cwd)?, "mcpServers": []});
+        let params = json!({"sessionId": session_id, "cwd":wire::path(cwd)?, "mcpServers": self.cfg.mcp_servers});
         let res = timeout(self.cfg.request_timeout, async {
             self.call(method, &params, Some((session_id, false)))
                 .await?

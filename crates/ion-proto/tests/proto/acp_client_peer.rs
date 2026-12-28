@@ -1,10 +1,161 @@
-use ion_proto::acp::client::PermissionPolicy::*;
+use ion_proto::acp::client::{PermissionPolicy::*, ToolPhase};
 
 use super::*;
 
 async fn reply(peer: &mut Client, id: &Value, result: Value) {
     peer.send(json!({"jsonrpc":"2.0", "id":id, "result":result}))
         .await;
+}
+
+#[tokio::test]
+async fn mcp_servers_and_grouped_model_options_on_new_and_load() {
+    let servers = vec![json!({"name":"workspace","command":"bridge","args":["stdio"],"env":[]})];
+    let (client, mut peer) = connect(
+        TransportConfig {
+            mcp_servers: servers.clone(),
+            ..Default::default()
+        },
+        128,
+    );
+    let task = tokio::spawn(async move {
+        for method in ["session/new", "session/load"] {
+            let req = peer.recv().await.0;
+            assert_eq!(req["method"], method);
+            assert_eq!(req["params"]["mcpServers"], json!(servers));
+            reply(
+                &mut peer,
+                &req["id"],
+                json!({"sessionId":"s","configOptions":[{
+                    "id":"engine", "type":"select", "category":"model", "options":[
+                        {"group":"g", "options":[{"value":"v/1", "name":"One"}]},
+                        {"value":"v/2", "name":"Two"}
+                    ]
+                }]}),
+            )
+            .await;
+        }
+    });
+    let cwd = std::path::Path::new("/");
+    let session = client.new_session(cwd).await.unwrap();
+    let loaded = client.load_session(&session.id, cwd, |_| {}).await.unwrap();
+    for snapshot in [session, loaded] {
+        let select = snapshot.model_select().unwrap();
+        assert_eq!(select.id, "engine");
+        assert_eq!(select.choices, [("v/1", "One"), ("v/2", "Two")]);
+    }
+    task.await.unwrap();
+    client.close().await.unwrap();
+}
+
+fn permission(id: u64) -> Value {
+    json!({"jsonrpc":"2.0", "id":id, "method":"session/request_permission","params":{
+        "sessionId":"s", "toolCall":{"toolCallId":"t", "rawInput":{"path":"a"}},
+        "options":[{"kind":"allow_once", "optionId":"ok", "name":"Allow once"}]
+    }})
+}
+
+#[tokio::test]
+async fn review_does_not_block_stream_and_only_offered_options_are_selected() {
+    let (host, mut reviews) = tokio::sync::mpsc::channel(1);
+    let (client, mut peer) = connect(
+        TransportConfig {
+            permission_policy: Review(host),
+            ..Default::default()
+        },
+        128,
+    );
+    let (tx, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let prompt = client.prompt("s", text("go"), CancellationToken::new(), |u| {
+        tx.send(u).unwrap()
+    });
+    let exchange = async {
+        let prompt = peer.recv().await.0;
+        peer.send(permission(1)).await;
+        let request = reviews.recv().await.unwrap();
+        assert_eq!(request.session_id, "s");
+        assert_eq!(request.tool_call["rawInput"]["path"], "a");
+        assert_eq!(request.options()[0].kind, "allow_once");
+        assert_eq!(request.options()[0].name, "Allow once");
+        for update in [
+            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"think"}}),
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"read","rawInput":{"path":"a"}}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"in_progress"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","rawOutput":42}),
+        ] {
+            peer.send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":update}})).await;
+        }
+        assert_eq!(
+            updates.recv().await.unwrap(),
+            SessionUpdate::AgentThoughtChunk("think".into())
+        );
+        assert_eq!(
+            updates.recv().await.unwrap(),
+            SessionUpdate::AgentMessageChunk("answer".into())
+        );
+        for phase in [
+            ToolPhase::Started,
+            ToolPhase::Progress,
+            ToolPhase::Completed,
+        ] {
+            let update = updates.recv().await.unwrap();
+            let event = update.tool().unwrap();
+            assert_eq!(event.id, "t");
+            assert_eq!(event.phase, phase);
+            if phase == ToolPhase::Completed {
+                assert_eq!(event.output, Some(&json!(42)));
+            }
+        }
+        assert!(request.select("ok"));
+        assert_eq!(peer.recv().await.0["result"]["outcome"]["optionId"], "ok");
+        peer.send(permission(2)).await;
+        assert!(!reviews.recv().await.unwrap().select("not-offered"));
+        assert_eq!(
+            peer.recv().await.0["result"]["outcome"]["outcome"],
+            "cancelled"
+        );
+        reply(&mut peer, &prompt["id"], json!({"stopReason":"end_turn"})).await;
+    };
+    timeout(DEADLINE, async {
+        tokio::join!(prompt, exchange).0.unwrap()
+    })
+    .await
+    .unwrap();
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancel_withdraws_pending_review_without_waiting_for_host() {
+    let (host, mut reviews) = tokio::sync::mpsc::channel(1);
+    let (client, mut peer) = connect(
+        TransportConfig {
+            permission_policy: Review(host),
+            ..Default::default()
+        },
+        128,
+    );
+    let cancel = CancellationToken::new();
+    let prompt = client.prompt("s", text("go"), cancel.clone(), |_| {});
+    let exchange = async {
+        let req = peer.recv().await.0;
+        peer.send(permission(8)).await;
+        let mut request = reviews.recv().await.unwrap();
+        cancel.cancel();
+        assert_eq!(peer.recv().await.0["method"], "session/cancel");
+        request.closed().await;
+        assert!(!request.select("ok"));
+        assert_eq!(
+            peer.recv().await.0["result"]["outcome"]["outcome"],
+            "cancelled"
+        );
+        reply(&mut peer, &req["id"], json!({"stopReason":"cancelled"})).await;
+    };
+    timeout(DEADLINE, async {
+        tokio::join!(prompt, exchange).0.unwrap()
+    })
+    .await
+    .unwrap();
+    client.close().await.unwrap();
 }
 
 #[tokio::test]

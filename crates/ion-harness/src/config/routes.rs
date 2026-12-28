@@ -153,6 +153,7 @@ impl Config {
     pub(super) fn check_lists(&self) -> io::Result<()> {
         let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
         crate::selection::check_defaults(&self.default_tools)?;
+        self.check_acp()?;
         if let Some(i) = self.enabled_models.iter().position(|p| p.trim().is_empty()) {
             return Err(invalid(format!(
                 "enabled_models[{i}]: expected a non-empty model pattern"

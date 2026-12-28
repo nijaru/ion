@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
@@ -47,19 +48,15 @@ type Reply = Result<Value, ProtoError>;
 struct Pending {
     reply: oneshot::Sender<Reply>,
     updates: Option<mpsc::Sender<SessionUpdate>>,
-}
-
-struct SessionSlot {
-    call_id: u64,
-    prompt: bool,
-    cancelling: bool,
+    // Only an active prompt owns a permission lifetime.
+    review: Option<CancellationToken>,
 }
 
 #[derive(Default)]
 struct Registry {
     next: u64,
     calls: HashMap<u64, Pending>,
-    sessions: HashMap<String, SessionSlot>,
+    sessions: HashMap<String, u64>,
     failure: Option<Failure>,
 }
 
@@ -72,13 +69,13 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    pub(super) fn new(secrets: Option<Secrets>) -> Self {
+    pub(super) fn new(secrets: Secrets) -> Self {
         Self {
             registry: Mutex::default(),
             send_gate: tokio::sync::Mutex::new(()),
             stop: CancellationToken::new(),
             done: CancellationToken::new(),
-            secrets: secrets.unwrap_or_default(),
+            secrets,
         }
     }
 
@@ -102,22 +99,23 @@ impl Shared {
             .checked_add(1)
             .ok_or(ProtoError::InvalidRequest("ACP request IDs exhausted"))?;
         let (tx, reply) = oneshot::channel();
+        let review = session.and_then(|(_, prompt)| prompt.then(CancellationToken::new));
         let (updates, rx, slot) = match session {
-            Some((session, prompt)) => {
+            Some((session, _)) => {
                 let (tx, rx) = mpsc::channel(QUEUE);
-                reg.sessions.insert(
-                    session.to_owned(),
-                    SessionSlot {
-                        call_id: id,
-                        prompt,
-                        cancelling: false,
-                    },
-                );
+                reg.sessions.insert(session.to_owned(), id);
                 (Some(tx), Some(rx), Some(session.to_owned()))
             }
             None => (None, None, None),
         };
-        reg.calls.insert(id, Pending { reply: tx, updates });
+        reg.calls.insert(
+            id,
+            Pending {
+                reply: tx,
+                updates,
+                review,
+            },
+        );
         Ok(Call {
             shared: self,
             id,
@@ -130,13 +128,10 @@ impl Shared {
 
     pub(super) fn begin_cancel(&self, session: &str, call_id: u64) -> bool {
         let mut reg = self.lock();
-        if !reg.calls.contains_key(&call_id) {
-            return false;
-        }
-        if let Some(slot) = reg.sessions.get_mut(session)
-            && slot.call_id == call_id
+        if reg.sessions.get(session) == Some(&call_id)
+            && let Some(token) = reg.calls.get_mut(&call_id).and_then(|p| p.review.take())
         {
-            slot.cancelling = true;
+            token.cancel();
             return true;
         }
         false
@@ -213,16 +208,17 @@ impl Call<'_> {
 impl Drop for Call<'_> {
     fn drop(&mut self) {
         let mut reg = self.shared.lock();
-        let unsettled = reg.calls.remove(&self.id).is_some();
+        let unsettled = reg.calls.remove(&self.id);
         if let Some(session) = self.session.take() {
-            if reg
-                .sessions
-                .get(&session)
-                .is_some_and(|slot| slot.call_id == self.id)
-            {
+            if reg.sessions.get(&session) == Some(&self.id) {
                 reg.sessions.remove(&session);
             }
-            if unsettled && self.sent {
+            if let Some(call) = unsettled
+                && self.sent
+            {
+                if let Some(token) = call.review {
+                    token.cancel();
+                }
                 // Updates have no request ID: a late update could otherwise reach the next prompt.
                 self.shared.stop.cancel();
             }
@@ -287,6 +283,22 @@ pub(super) async fn run(
     }
 }
 
+struct Decision {
+    id: Value,
+    lifetime: CancellationToken,
+    selected: Option<String>,
+}
+
+type Reviews = FuturesUnordered<BoxFuture<'static, Decision>>;
+
+async fn respond(tx: &mpsc::Sender<Vec<u8>>, reply: Value) -> Result<(), Failure> {
+    let buf = encode(&reply, MAX_LINE_BYTES).map_err(|_| Failure::FrameTooLarge)?;
+    timeout(OUTPUT_TIMEOUT, tx.send(buf))
+        .await
+        .map_err(|_| Failure::Backpressure)?
+        .map_err(|_| Failure::Disconnected("writer closed".into()))
+}
+
 async fn read(
     reader: impl AsyncRead + Unpin,
     tx: &mpsc::Sender<Vec<u8>>,
@@ -295,8 +307,29 @@ async fn read(
 ) -> Failure {
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
+    let mut reviews = Reviews::new();
     loop {
-        match read_peer_line(&mut reader, &mut buf).await {
+        // Keep the same read alive across decisions: dropping it loses partial frames.
+        let line = {
+            let next = read_peer_line(&mut reader, &mut buf);
+            tokio::pin!(next);
+            loop {
+                tokio::select! {
+                    line = &mut next => break line,
+                    Some(decision) = reviews.next(), if !reviews.is_empty() => {
+                        let _gate = shared.send_gate.lock().await;
+                        let outcome = decision.selected.as_deref()
+                            .filter(|_| !decision.lifetime.is_cancelled())
+                            .map_or_else(wire::cancelled, wire::selected);
+                        let reply = json!({"jsonrpc":"2.0", "id":decision.id, "result":outcome});
+                        if let Err(err) = respond(tx, reply).await {
+                            return err;
+                        }
+                    }
+                }
+            }
+        };
+        match line {
             Ok(Some(_)) => {}
             Ok(None) => return Failure::Disconnected("stdout closed".into()),
             Err(err) if err.kind() == io::ErrorKind::InvalidData => return Failure::FrameTooLarge,
@@ -308,17 +341,65 @@ async fn read(
         let Ok(msg) = serde_json::from_slice::<Value>(&buf) else {
             return Failure::Protocol("invalid JSON from peer");
         };
-        if let Err(err) = dispatch(msg, tx, shared, policy).await {
+        if let Err(err) = dispatch(msg, tx, shared, &policy, &mut reviews).await {
             return err;
         }
     }
+}
+
+// Return an immediate JSON-RPC response unless the host accepted the review.
+// Never wait for host input on the reader or while holding the send gate.
+fn permission(
+    id: &Value,
+    params: &Value,
+    shared: &Shared,
+    policy: &PermissionPolicy,
+    reviews: &mut Reviews,
+) -> Option<Value> {
+    let (req, rx) = match wire::permission_request(params) {
+        Ok(pair) => pair,
+        Err(msg) => {
+            return Some(json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32602,"message":msg}}));
+        }
+    };
+    let active = {
+        let reg = shared.lock();
+        reg.sessions
+            .get(&req.session_id)
+            .and_then(|id| reg.calls.get(id))
+            .and_then(|call| call.review.clone())
+    };
+    let outcome = match (active, policy) {
+        (None, _) => wire::cancelled(),
+        (Some(lifetime), PermissionPolicy::Review(host)) => {
+            if reviews.len() < QUEUE && host.try_send(req).is_ok() {
+                let id = id.clone();
+                reviews.push(Box::pin(async move {
+                    let selected = tokio::select! {
+                        () = lifetime.cancelled() => None,
+                        reply = rx => reply.ok(),
+                    };
+                    Decision {
+                        id,
+                        lifetime,
+                        selected,
+                    }
+                }));
+                return None;
+            }
+            wire::cancelled()
+        }
+        (Some(_), _) => req.choose(policy),
+    };
+    Some(json!({"jsonrpc":"2.0", "id":id, "result":outcome}))
 }
 
 async fn dispatch(
     mut msg: Value,
     tx: &mpsc::Sender<Vec<u8>>,
     shared: &Shared,
-    policy: PermissionPolicy,
+    policy: &PermissionPolicy,
+    reviews: &mut Reviews,
 ) -> Result<(), Failure> {
     if msg["jsonrpc"] != "2.0" {
         return Err(Failure::Protocol("expected a JSON-RPC 2.0 message"));
@@ -331,42 +412,15 @@ async fn dispatch(
             if !id.is_string() && !id.is_number() && !id.is_null() {
                 return Err(Failure::Protocol("invalid peer request ID"));
             }
-            let _gate = if method == "session/request_permission" {
-                Some(shared.send_gate.lock().await)
-            } else {
-                None
-            };
-            let reply = if method == "session/request_permission" {
-                match wire::permission_request(&msg["params"]) {
-                    Ok(req) => {
-                        let active = {
-                            let reg = shared.lock();
-                            reg.sessions.get(&req.session_id).is_some_and(|slot| {
-                                slot.prompt
-                                    && !slot.cancelling
-                                    && reg.calls.contains_key(&slot.call_id)
-                            })
-                        };
-                        let outcome = if active {
-                            req.choose(policy)
-                        } else {
-                            wire::cancelled()
-                        };
-                        json!({"jsonrpc":"2.0", "id":id, "result":outcome})
-                    }
-                    Err(msg) => {
-                        json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32602,"message":msg}})
-                    }
+            if method == "session/request_permission" {
+                let _gate = shared.send_gate.lock().await;
+                if let Some(reply) = permission(id, &msg["params"], shared, policy, reviews) {
+                    respond(tx, reply).await?;
                 }
             } else {
-                json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32601,"message":"Method not found"}})
-            };
-            let buf = encode(&reply, MAX_LINE_BYTES).map_err(|_| Failure::FrameTooLarge)?;
-            timeout(OUTPUT_TIMEOUT, tx.send(buf))
-                .await
-                .map_err(|_| Failure::Backpressure)?
-                .map_err(|_| Failure::Disconnected("writer closed".into()))?;
-            drop(_gate);
+                let reply = json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32601,"message":"Method not found"}});
+                respond(tx, reply).await?;
+            }
         } else if method == "session/update"
             && let Some(id) = msg["params"]["sessionId"].as_str()
         {
@@ -374,7 +428,7 @@ async fn dispatch(
                 let reg = shared.lock();
                 reg.sessions
                     .get(id)
-                    .and_then(|slot| reg.calls.get(&slot.call_id))
+                    .and_then(|id| reg.calls.get(id))
                     .and_then(|p| p.updates.clone())
             };
             if let Some(tx) = tx {
@@ -417,6 +471,9 @@ async fn dispatch(
     if let Some(id) = id
         && let Some(call) = shared.lock().calls.remove(&id)
     {
+        if let Some(token) = call.review {
+            token.cancel();
+        }
         let _ = call.reply.send(reply);
     }
     Ok(())

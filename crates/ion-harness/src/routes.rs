@@ -1,5 +1,8 @@
 //! Model identities and provider bindings shared by coding clients.
 
+mod acp;
+pub use acp::{AcpCatalog, AcpRoute};
+
 use std::{io, sync::Arc};
 
 use ion_agent::{ModelProvider, ResolvedModel, StreamFuture, SubagentModelInfo, SubagentRoutes};

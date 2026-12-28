@@ -6,6 +6,59 @@ use ion_harness::config::{
 };
 
 #[test]
+fn acp_providers_round_trip_as_argv_without_http_settings() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().into());
+    let path = dir.path().join("config.json");
+    let peer = json!({"id":"peer","command":["/path with spaces/agent","--stdio"],"models_command":["list","--tsv"]});
+    let cfg = json!({"acp":[peer,{"id":"antigravity"},{"id":"other","command":["agent"]}]});
+    std::fs::write(&path, cfg.to_string()).unwrap();
+    let before = home.load().unwrap();
+    assert_eq!(before.acp_providers(), before.acp);
+    assert_eq!(before.acp[1].command, ["agy", "acp"]);
+    assert_eq!(
+        before.acp[1].models_command.as_ref().unwrap(),
+        &["agy", "models"]
+    );
+    assert!(before.acp[2].models_command.is_none());
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.select_route(Route::new("local", "m", "http://localhost/v1"));
+        Ok(())
+    })
+    .unwrap();
+    let after = home.load().unwrap();
+    assert_eq!(before.acp, after.acp);
+    assert_eq!(serde_json::to_value(&after).unwrap()["acp"][0], peer);
+    assert!(after.bound_route("peer", "m").is_none());
+    assert!(
+        home.update_config::<_, ConfigError>(|cfg| {
+            cfg.select_route(Route::new("peer", "m", "http://localhost/v1"));
+            Ok(())
+        })
+        .is_err()
+    );
+    for bad in [
+        json!([peer, peer]),
+        json!([{"id":"peer"}]),
+        json!([{"id":"peer","command":[]}]),
+        json!([{"id":"peer","command":["agent"],"models_command":[""]}]),
+        json!([{"id":"openai","command":["agent"]}]),
+        json!([{"id":"peer","command":["agent"],"endpoint":"http://localhost"}]),
+        json!([["peer", ["agent"], null]]),
+    ] {
+        std::fs::write(&path, json!({"acp":bad}).to_string()).unwrap();
+        assert!(home.load().is_err(), "{bad}");
+    }
+    assert!(
+        serde_json::from_str::<Config>(
+            r#"{"acp":[{"id":"peer","command":["a"],"command":["b"]}]}"#
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn enabled_efforts_are_checked_per_saved_model() {
     use ion_ai::Effort::{High, Low, Max, Medium};
     let dir = tempfile::tempdir().unwrap();

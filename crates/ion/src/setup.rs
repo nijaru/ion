@@ -3,6 +3,7 @@ mod routes;
 use routes::known_provider;
 pub use routes::set_route;
 mod discover;
+pub(crate) use discover::acp_catalogs;
 mod profile;
 mod reopen;
 mod startup;

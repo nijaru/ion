@@ -3,6 +3,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use tokio::sync::oneshot;
+
 use super::PermissionPolicy;
 use crate::ProtoError;
 
@@ -93,6 +95,52 @@ pub enum SessionUpdate {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolPhase {
+    Started,
+    Progress,
+    Completed,
+    Failed,
+}
+
+/// A borrowed view of one partial tool update. Absent fields do not clear
+/// earlier values. The original update remains available for replay and JSON.
+#[derive(Debug)]
+pub struct ToolEvent<'a> {
+    pub id: &'a str,
+    pub phase: ToolPhase,
+    pub title: Option<&'a str>,
+    pub kind: Option<&'a str>,
+    pub input: Option<&'a Value>,
+    pub output: Option<&'a Value>,
+    pub content: &'a [Value],
+}
+
+impl SessionUpdate {
+    pub fn tool(&self) -> Option<ToolEvent<'_>> {
+        let (id, raw, initial) = match self {
+            Self::ToolCall { id, raw, .. } => (id, raw, true),
+            Self::ToolCallUpdate { id, raw, .. } => (id, raw, false),
+            _ => return None,
+        };
+        let phase = match raw["status"].as_str() {
+            Some("completed") => ToolPhase::Completed,
+            Some("failed") => ToolPhase::Failed,
+            _ if initial => ToolPhase::Started,
+            _ => ToolPhase::Progress,
+        };
+        Some(ToolEvent {
+            id,
+            phase,
+            title: raw["title"].as_str(),
+            kind: raw["kind"].as_str(),
+            input: raw.get("rawInput"),
+            output: raw.get("rawOutput"),
+            content: raw["content"].as_array().map_or(&[], Vec::as_slice),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PromptOutcome {
     pub stop_reason: String,
@@ -163,32 +211,61 @@ pub(super) fn required(res: &Value, key: &'static str) -> Result<String, ProtoEr
         .ok_or_else(|| ProtoError::Protocol(format!("expected non-empty {key} in result")))
 }
 
-pub(super) struct PermissionRequest {
-    pub(super) session_id: String,
-    options: Vec<(String, String)>,
+#[derive(Debug)]
+pub struct PermissionOption {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+}
+
+/// Dropping the request without selecting an offered ID means cancellation.
+#[derive(Debug)]
+pub struct PermissionRequest {
+    pub session_id: String,
+    pub tool_call: Value,
+    options: Vec<PermissionOption>,
+    reply: oneshot::Sender<String>,
 }
 
 impl PermissionRequest {
-    pub(super) fn choose(&self, policy: PermissionPolicy) -> Value {
+    pub fn options(&self) -> &[PermissionOption] {
+        &self.options
+    }
+
+    /// Stop displaying this review if the prompt is cancelled or settles first.
+    pub async fn closed(&mut self) {
+        self.reply.closed().await;
+    }
+
+    pub fn select(self, id: &str) -> bool {
+        self.options.iter().any(|opt| opt.id == id) && self.reply.send(id.to_owned()).is_ok()
+    }
+
+    pub(super) fn choose(&self, policy: &PermissionPolicy) -> Value {
         let kind = match policy {
-            PermissionPolicy::Cancel => return cancelled(),
+            PermissionPolicy::Cancel | PermissionPolicy::Review(_) => return cancelled(),
             PermissionPolicy::Reject => "reject_once",
             PermissionPolicy::AllowOnce => "allow_once",
             PermissionPolicy::AllowAlways => "allow_always",
         };
-        if let Some((id, _)) = self.options.iter().find(|(_, k)| k == kind) {
-            json!({"outcome":{"outcome":"selected","optionId":id}})
-        } else {
-            cancelled()
-        }
+        self.options
+            .iter()
+            .find(|opt| opt.kind == kind)
+            .map_or_else(cancelled, |opt| selected(&opt.id))
     }
+}
+
+pub(super) fn selected(id: &str) -> Value {
+    json!({"outcome":{"outcome":"selected","optionId":id}})
 }
 
 pub(super) fn cancelled() -> Value {
     json!({"outcome":{"outcome":"cancelled"}})
 }
 
-pub(super) fn permission_request(params: &Value) -> Result<PermissionRequest, &'static str> {
+pub(super) fn permission_request(
+    params: &Value,
+) -> Result<(PermissionRequest, oneshot::Receiver<String>), &'static str> {
     let Some(obj) = params.as_object() else {
         return Err("expected permission params object");
     };
@@ -231,13 +308,13 @@ pub(super) fn permission_request(params: &Value) -> Result<PermissionRequest, &'
         if !seen.insert(id) {
             return Err("duplicate permission optionId");
         }
-        if opt
+        let Some(name) = opt
             .get("name")
             .and_then(Value::as_str)
-            .is_none_or(str::is_empty)
-        {
+            .filter(|s| !s.is_empty())
+        else {
             return Err("expected non-empty option name");
-        }
+        };
         let Some(kind) = opt
             .get("kind")
             .and_then(Value::as_str)
@@ -245,12 +322,22 @@ pub(super) fn permission_request(params: &Value) -> Result<PermissionRequest, &'
         else {
             return Err("expected non-empty option kind");
         };
-        options.push((id.to_owned(), kind.to_owned()));
+        options.push(PermissionOption {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+        });
     }
-    Ok(PermissionRequest {
-        session_id: session_id.to_owned(),
-        options,
-    })
+    let (reply, rx) = oneshot::channel();
+    Ok((
+        PermissionRequest {
+            session_id: session_id.to_owned(),
+            tool_call: params["toolCall"].clone(),
+            options,
+            reply,
+        },
+        rx,
+    ))
 }
 
 pub(super) fn update(raw: Value) -> SessionUpdate {

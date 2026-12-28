@@ -9,7 +9,41 @@ pub struct PeerSession {
     pub config_options: Vec<Value>,
 }
 
+/// Opaque identifiers for `session/set_config_option`, including grouped choices.
+#[derive(Debug)]
+pub struct ModelSelect<'a> {
+    pub id: &'a str,
+    pub choices: Vec<(&'a str, &'a str)>,
+}
+
 impl PeerSession {
+    /// Prefer the protocol category; older peers only set the conventional ID.
+    pub fn model_select(&self) -> Result<ModelSelect<'_>, ProtoError> {
+        let mut models = self
+            .config_options
+            .iter()
+            .filter(|opt| opt["category"] == "model");
+        let id = match (models.next(), models.next()) {
+            (None, _) => "model",
+            (Some(opt), None) => opt["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| ProtoError::Protocol("missing model option ID".into()))?,
+            _ => return Err(ProtoError::Protocol("ambiguous model options".into())),
+        };
+        let option = self.option(id)?;
+        let choices = entries(option)
+            .map(|entry| {
+                let value = entry["value"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| ProtoError::Protocol("invalid model choice".into()))?;
+                Ok((value, entry["name"].as_str().unwrap_or(value)))
+            })
+            .collect::<Result<_, ProtoError>>()?;
+        Ok(ModelSelect { id, choices })
+    }
+
     pub(super) fn open(id: String, mut result: Value) -> Result<Self, ProtoError> {
         let config_options = match result.get_mut("configOptions").map(Value::take) {
             None | Some(Value::Null) => Vec::new(),
@@ -30,15 +64,16 @@ impl PeerSession {
     }
 }
 
-fn offered(option: &Value, value: &str) -> bool {
-    option["options"].as_array().is_some_and(|options| {
-        options
-            .iter()
-            .any(|entry| match entry["options"].as_array() {
-                Some(group) => group.iter().any(|item| item["value"] == value),
-                None => entry["value"] == value,
-            })
-    })
+fn entries(option: &Value) -> impl Iterator<Item = &Value> {
+    option["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| {
+            entry["options"]
+                .as_array()
+                .map_or(std::slice::from_ref(entry), Vec::as_slice)
+        })
 }
 
 impl AcpClient {
@@ -55,7 +90,7 @@ impl AcpClient {
         }
         for (i, (id, value)) in selections.iter().enumerate() {
             let option = session.option(id)?;
-            if !offered(option, value) {
+            if !entries(option).any(|entry| entry["value"] == *value) {
                 return Err(ProtoError::Protocol(format!(
                     "peer does not offer {value:?} for {id:?}; check --list-options"
                 )));

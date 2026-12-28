@@ -46,6 +46,33 @@ async fn child_exit_fails_pending_requests_with_bounded_redacted_stderr() {
 }
 
 #[tokio::test]
+async fn spawned_peer_receives_mcp_servers_but_diagnostics_hide_values() {
+    let mut cfg = shell(
+        r#"
+        IFS= read -r req || exit 90
+        printf '%s\n' "$req" >&2
+        exit 1
+    "#,
+    );
+    cfg.mcp_servers = vec![
+        json!({"name":"bridge", "command":"mcp", "args":[], "env":[{"name":"KEY", "value":"private-env"}]}),
+        json!({"name":"web", "type":"http", "url":"https://example.org", "headers":[{"name":"Authorization", "value":"private-header"}]}),
+    ];
+    let client = AcpClient::spawn(cfg).unwrap();
+    let msg = client
+        .new_session(std::path::Path::new("/"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        msg.contains("bridge") && msg.contains("Authorization"),
+        "{msg}"
+    );
+    assert!(!msg.contains("private-"), "{msg}");
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn close_reaps_uncooperative_child() {
     let client = AcpClient::spawn(shell(
         r#"

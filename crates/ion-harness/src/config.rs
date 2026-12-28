@@ -18,9 +18,11 @@ use crate::{
     file::{nofollow, read_regular},
 };
 
+mod acp;
 mod credential;
 mod metadata;
 mod routes;
+pub use acp::{ANTIGRAVITY, AcpProvider};
 pub use credential::{Credential, Credentials};
 pub use metadata::{CatalogModel, catalog_models, default_model};
 pub use routes::{Connection, ConnectionKey, SavedModel};
@@ -108,6 +110,9 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_model: Option<String>,
     pub providers: Vec<Connection>,
+    /// Agent-backed providers have no HTTP wire format or Ion credential.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub acp: Vec<AcpProvider>,
     pub enabled_models: Vec<String>,
     pub default_tools: Vec<String>,
     pub access: crate::Access,

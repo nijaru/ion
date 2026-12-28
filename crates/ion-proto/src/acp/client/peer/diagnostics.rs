@@ -136,7 +136,7 @@ impl Default for Secrets {
 }
 
 impl Secrets {
-    pub(super) fn new(env: &[(String, String)]) -> Self {
+    pub(super) fn new(env: &[(String, String)], servers: &[serde_json::Value]) -> Self {
         let mut values: Vec<String> = env.iter().map(|(_, val)| val.clone()).collect();
         values.extend(std::env::vars_os().filter_map(|(key, val)| {
             let key = key.to_str()?.to_ascii_uppercase();
@@ -153,6 +153,25 @@ impl Secrets {
             .then(|| val.into_string().ok())
             .flatten()
         }));
+        Self::with_servers(values, servers)
+    }
+
+    pub(in crate::acp::client) fn with_servers(
+        mut values: Vec<String>,
+        servers: &[serde_json::Value],
+    ) -> Self {
+        // ACP stdio env and HTTP/SSE headers are both arrays of {name, value}.
+        for server in servers {
+            for field in ["env", "headers"] {
+                if let Some(entries) = server[field].as_array() {
+                    values.extend(
+                        entries
+                            .iter()
+                            .filter_map(|e| e["value"].as_str().map(str::to_owned)),
+                    );
+                }
+            }
+        }
         values.retain(|v| !v.is_empty());
         values.sort_unstable_by_key(|v| std::cmp::Reverse(v.len()));
         values.dedup();

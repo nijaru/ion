@@ -1,5 +1,90 @@
 use super::*;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_catalog_is_offline_until_refresh_and_keeps_last_good_choices() {
+    use std::os::unix::fs::PermissionsExt;
+    let cli = Cli::new();
+    fs::create_dir(cli.home()).unwrap();
+    let agy = cli.path().join("agy");
+    fs::write(
+        &agy,
+        r#"#!/bin/sh
+set -eu
+[ "$1" = models ] && [ -z "${LAB_API_KEY+x}" ] || exit 1
+echo models >> "$ION_HOME/agy.log"
+printf 'gemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\n'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = r#"set -eu
+[ -z "${LAB_API_KEY+x}" ] || exit 1
+while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$ION_HOME/peer.log"
+    case "$line" in
+        *initialize*) echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}';;
+        *session/new*) echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"engine","type":"select","category":"model","options":[{"value":"vendor/model-high","name":"Model"}]}]}}';;
+        *) exit 1;;
+    esac
+done"#;
+    let path = cli.home().join("config.json");
+    let mut cfg = json!({"acp":[{"id":"peer","command":["/bin/sh","-c",script]}]});
+    fs::write(&path, cfg.to_string()).unwrap();
+    let models = |refresh| {
+        let mut cmd = cli.cmd(["models", "--json"]);
+        cmd.env("PATH", cli.path()).env("LAB_API_KEY", "dummy-key");
+        if refresh {
+            cmd.arg("--refresh-acp");
+        }
+        async move { decode(&success(run(&mut cmd).await)) }
+    };
+    let before = models(false).await;
+    assert_eq!(before["acp_providers"], json!(["peer", "antigravity"]));
+    assert!(!cli.home().join("peer.log").exists());
+    assert!(!cli.home().join("agy.log").exists());
+    let listed = models(true).await;
+    let acp: Vec<_> = listed["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["backend"] == "acp")
+        .collect();
+    assert_eq!(acp.len(), 2);
+    assert_eq!(acp[0]["model"], "vendor/model-high");
+    assert_eq!(acp[0]["model_option"], "engine");
+    assert_eq!(acp[0]["enabled_efforts"], json!([]));
+    assert_eq!(acp[1]["model"], "gemini-4-neon");
+    assert_eq!(acp[1]["enabled_efforts"], json!(["Low", "High"]));
+    assert!(
+        acp.iter()
+            .all(|r| r.get("endpoint").is_none() && r.get("credential").is_none())
+    );
+    assert!(!listed.to_string().contains("peer.log"));
+    assert_eq!(models(false).await, listed);
+    assert_eq!(
+        fs::read_to_string(cli.home().join("peer.log"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(
+        fs::read_to_string(cli.home().join("agy.log")).unwrap(),
+        "models\n"
+    );
+    fs::write(&agy, "#!/bin/sh\necho invalid\n").unwrap();
+    assert_eq!(models(true).await, listed);
+    cfg["acp"][0]["command"] = json!(["different"]);
+    fs::write(path, cfg.to_string()).unwrap();
+    assert!(
+        !models(false)
+            .await
+            .to_string()
+            .contains("vendor/model-high")
+    );
+}
+
 #[tokio::test]
 async fn saved_access_is_explicit_and_invalid_values_never_fall_back() {
     let cli = Cli::new();

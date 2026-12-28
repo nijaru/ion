@@ -14,6 +14,8 @@ use reqwest::{
 };
 use serde_json::Value;
 
+mod acp;
+pub(crate) use acp::acp_catalogs;
 mod disk;
 
 const BODY_LIMIT: usize = 256 * 1024;
