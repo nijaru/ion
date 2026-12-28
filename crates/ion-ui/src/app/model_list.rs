@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, ops::Range};
 use super::commands::{Choice, Menu, MenuScreen};
 use crate::{
     Frame, PickerRow, Style,
-    display::{clip_left, clip_middle, content_width, margin, width},
+    display::{clip_left, clip_middle, margin, width},
     view::style::{BRAND, DIM, SELECT},
 };
 
@@ -16,6 +16,7 @@ pub(super) struct Models {
     name: u16,
     provider: u16,
     context: u16,
+    acp: bool,
 }
 
 pub(super) fn elide_model(name: &str, max_width: u16) -> String {
@@ -78,7 +79,9 @@ impl Models {
         self.name = 0;
         self.provider = 0;
         self.context = 0;
+        self.acp = false;
         for id in ids {
+            self.acp |= self.peer(id).is_some();
             if let Some(n) = self.facts.get(id).and_then(|f| f.context) {
                 self.context = self.context.max(super::usage::count(n).len() as u16);
             }
@@ -99,26 +102,32 @@ impl Models {
         let w = frame.size().0;
         let pad = margin(w);
         let (provider, name) = row.id.split_once('/').unwrap_or(("", row.id));
-        let mark = row.mark;
-        let prefix = 2 + width(mark, w) as u16;
-        let room = content_width(w).saturating_sub(prefix);
+        let status_x = pad + 2 + width(row.mark, w) as u16;
+        let x = status_x + width(row.status, w) as u16;
+        let room = w.saturating_sub(pad + x);
         let gap = if room >= 42 { 3 } else { 1 };
         let note_gap = if room >= 42 { 2 } else { 1 };
-        // A status belongs to the row, but its column belongs to the list.
-        // Keep room for a compact badge without shifting providers on marked rows.
-        let badge = if !mark.is_empty() && room >= 14 {
-            note_gap + 1
-        } else {
-            0
-        };
-        let acp = self.peer(row.id).is_some();
-        let columns = room.saturating_sub(badge + gap + if acp { 3 + note_gap } else { 0 });
-        let provider_budget = (room.saturating_mul(2) / 5)
-            .max(4)
+        // Budget for the whole filtered list, including peers and unknown contexts.
+        // On very small screens preserve the route identity ahead of metadata.
+        let mut columns = room.saturating_sub(gap);
+        let acp = self.acp && columns >= 8 + note_gap + 3;
+        if acp {
+            columns -= note_gap + 3;
+        }
+        let context = self.context > 0
+            && columns >= self.name.min(8) + self.provider.min(5) + note_gap + self.context;
+        if context {
+            columns -= note_gap + self.context;
+        }
+        // Five cells keep both ends of a clipped model; three identify a provider.
+        let provider_budget = columns
+            .saturating_mul(2)
+            .div_ceil(5)
+            .min(columns.saturating_sub(5))
+            .max(3)
             .max(columns.saturating_sub(self.name));
         let provider_width = self.provider.min(provider_budget).min(columns);
         let name_width = self.name.min(columns - provider_width);
-        let x = pad + prefix;
         let meta = x + name_width + gap;
         let style = if !row.available {
             DIM
@@ -130,18 +139,13 @@ impl Models {
         if row.selected {
             frame.put_str(pad, y, "›", BRAND);
         }
-        frame.put_str(pad + 2, y, mark, if row.current { BRAND } else { DIM });
+        frame.put_str(pad + 2, y, row.mark, if row.current { BRAND } else { DIM });
+        frame.put_str(status_x, y, row.status, DIM);
         let label = elide_model(name, name_width);
         frame.put_str(x, y, &label, style);
         frame.put_str(meta, y, &clip_middle(provider, provider_width), DIM);
         let mut note_x = meta + provider_width + note_gap;
-        if acp {
-            frame.put_str(note_x, y, "ACP", DIM);
-            note_x += 3 + note_gap;
-        }
-        // Reserve the same numeric column even on rows with unknown context.
-        // Drop it before clipping a name or crowding out the one-cell badges.
-        if self.context > 0 && w.saturating_sub(pad + note_x) > self.context + note_gap {
+        if context {
             let right = note_x + self.context;
             if let Some(n) = self.facts.get(row.id).and_then(|f| f.context) {
                 let text = super::usage::count(n);
@@ -149,13 +153,19 @@ impl Models {
             }
             note_x = right + note_gap;
         }
-        let tail = w.saturating_sub(pad + note_x);
-        let note = if width(row.note, w) <= usize::from(tail) {
-            row.note
+        if acp && self.peer(row.id).is_some() {
+            frame.put_str(note_x, y, "ACP", DIM);
+            note_x += 3 + note_gap;
+        }
+        if row.available {
+            return;
+        }
+        let note = if self.conflict(row.id) {
+            "conflict"
         } else {
-            row.short_note
+            "unavailable"
         };
-        if !note.is_empty() && width(note, w) <= usize::from(tail) {
+        if note.len() <= usize::from(w.saturating_sub(pad + note_x)) {
             frame.put_str(note_x, y, note, DIM);
         }
     }
@@ -164,8 +174,7 @@ impl Models {
 pub(super) struct Entry<'a> {
     pub id: &'a str,
     pub mark: &'a str,
-    pub note: &'a str,
-    pub short_note: &'a str,
+    pub status: &'a str,
     pub selected: bool,
     pub current: bool,
     pub available: bool,
@@ -189,25 +198,19 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>, ready:
             for (i, (y, row)) in area.zip(rows).enumerate() {
                 let Choice::Model(id) = &row.id else { continue };
                 let current = menu.active.as_ref() == Some(&row.id);
-                let mark = if matches!(menu.screen, MenuScreen::Scoped(_)) {
-                    &row.label
-                } else if current {
-                    "✓ "
-                } else {
-                    "  "
-                };
-                let (note, short_note) = if !row.available {
-                    if models.conflict(id) {
-                        ("conflict", "!")
+                let (mark, status) = if let Some(promoted) = promoted {
+                    let status = if !row.available {
+                        "! "
+                    } else if default == Some(&row.id) {
+                        "★ "
+                    } else if promoted.contains(id) {
+                        "• "
                     } else {
-                        ("unavailable", "!")
-                    }
-                } else if default == Some(&row.id) {
-                    ("★ default", "★")
-                } else if promoted.is_some_and(|set| set.contains(id)) {
-                    ("•", "•")
+                        "  "
+                    };
+                    (if current { "✓" } else { " " }, status)
                 } else {
-                    ("", "")
+                    (row.label.as_str(), "")
                 };
                 models.paint(
                     frame,
@@ -215,8 +218,7 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>, ready:
                     Entry {
                         id,
                         mark,
-                        note,
-                        short_note,
+                        status,
                         selected: selected == Some(i),
                         current,
                         available: row.available,

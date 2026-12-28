@@ -2125,13 +2125,10 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         let frame = out.shadow().unwrap();
         let screen = (0..h).map(|y| row(frame, y)).collect::<Vec<_>>().join("\n");
         // Current + default model keeps both active checkmark and default indicator.
-        assert!(
-            screen.contains("› ✓ gpt-") && (screen.contains("default") || screen.contains("★")),
-            "{w}x{h}:\n{screen}"
-        );
+        assert!(screen.contains("› ✓★ gpt-"), "{w}x{h}:\n{screen}");
         let current = screen
             .lines()
-            .find(|line| line.contains("› ✓ gpt-"))
+            .find(|line| line.contains("› ✓★ gpt-"))
             .unwrap();
         let other = screen.lines().find(|line| line.contains("muse-")).unwrap();
         let column = |line: &str, name: &str| width(line.split_once(name).unwrap().0, w);
@@ -2150,14 +2147,14 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
             hints.contains("Enter select") && hints.contains("Esc"),
             "{w}x{h}: {hints}"
         );
-        assert!(hints.contains("Ctrl+F unfavorite"), "{w}x{h}: {hints}");
+        assert!(hints.contains("→ options"), "{w}x{h}: {hints}");
         assert!(
             !hints.contains("Ctrl+S") && !hints.contains("Ctrl+P"),
             "{hints}"
         );
 
         if w == 55 {
-            assert!(hints.contains("Tab provider"), "{hints}");
+            assert!(hints.contains("Ctrl+F unfavorite"), "{hints}");
         }
 
         // Thinking advances to Speed; only the final confirmation persists the choice.

@@ -71,7 +71,7 @@ impl TuiApp {
         match &mut menu.screen {
             MenuScreen::Models(browser) => {
                 // Follow the highlighted model across reordering without interrupting discovery.
-                browser.navigated = true;
+                menu.navigated = true;
                 browser.restore();
                 let token = menu.token;
                 self.load_models(token, host, None).await;

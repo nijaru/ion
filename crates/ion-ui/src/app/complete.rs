@@ -255,8 +255,7 @@ impl Complete {
                     super::model_list::Entry {
                         id: &self.args.matches[i],
                         mark: "",
-                        note: "",
-                        short_note: "",
+                        status: "",
                         current: false,
                         selected: i == self.selected,
                         available: true,

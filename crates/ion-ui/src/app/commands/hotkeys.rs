@@ -58,7 +58,10 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
         "// · Send a literal leading slash".into(),
         help(FULLSCREEN, "Toggle fullscreen"),
         help(THINKING, "Show or hide thinking"),
-        help(EFFORT, "Cycle thinking effort"),
+        help(
+            EFFORT,
+            "Choose thinking effort; press again to cycle and close",
+        ),
         format!(
             "{} · Choose a model; {} again for providers",
             label(MODELS),
@@ -76,6 +79,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
     let menus = [
         "Search menus: Esc · Clear filter, then go back or close".into(),
         "Search menus: Ctrl+U · Clear filter; Ctrl+C · Go back or close immediately".into(),
+        "/model: Enter · Use saved defaults or choose available options".into(),
         "/model: → · Choose thinking effort and speed when available".into(),
         format!("/model: {} · Pin or unpin the default model", label(SAVE)),
         format!("/model: {} · Toggle favorite", label(FAVORITE)),

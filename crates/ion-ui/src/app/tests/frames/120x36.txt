@@ -109,6 +109,43 @@ Recall 120×36 cursor=Some((1, 31))
 │   /settings
 │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 │ Ctrl+R older    Enter recall    Esc close
+Model picker 120×36 cursor=Some((1, 28))
+│ ┃ Keep cart totals nonnegative after discounts.
+│
+│ • 1 read · 1 edit · 1 command
+│ ├ Read cart.py
+│ ├ Edit cart.py
+│ └ Bash python -m unittest
+│
+│ Clamped the total in cart.py. Both tests passed.
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│
+│─── Model (2/4) ────────────────────────────────────────────────────────────────────────────────────────────────────────
+│ Search models…
+│    • small           local    64k
+│ › ✓★ qwen4-35b-a3b   local   262k
+│    ! offline         remote        unavailable
+│      long-context    peer    1.0M  ACP
+│   262k context
+│────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+│ Enter select    Tab provider    Ctrl+F favorite    Ctrl+S unpin default    Esc close
 Settings 120×36 cursor=Some((1, 18))
 │ ┃ Keep cart totals nonnegative after discounts.
 │

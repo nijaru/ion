@@ -558,10 +558,16 @@ fn mandatory_thinking_never_offers_off() {
             .ends_with("Available: default, low, high")
     );
     app.key(Key::ShiftTab);
+    assert_eq!(app.session.menu.as_ref().unwrap().picker.len(), 3);
+    assert_eq!(app.next_action(), None);
+    // The shortcut is a confirmation, even when it advances the cursor.
+    app.key(Key::ShiftTab);
+    assert_eq!(app.next_action(), None);
+    app.render(Instant::now(), &mut crate::ShadowDiff::new(Vec::new()))
+        .unwrap();
+    app.key(Key::ShiftTab);
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
     assert!(app.session.menu.is_none());
-    feed(&mut app, b"/thinking\r");
-    assert_eq!(app.session.menu.as_ref().unwrap().picker.len(), 3);
 }
 
 #[test]
@@ -596,8 +602,11 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
     }
     app.ui.composer.insert("keep draft");
     app.key(Key::ShiftTab);
+    assert!(app.session.menu.is_some());
+    app.key(Key::Down);
+    app.key(Key::Escape);
     assert!(app.session.menu.is_none());
-    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Off))));
+    assert_eq!(app.next_action(), None);
     assert_eq!(app.ui.composer.text(), "keep draft");
     app.key(Key::Ctrl('u'));
     feed(&mut app, b"/thinking\r");
@@ -617,10 +626,10 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
 }
 
 #[test]
-fn explicit_thinking_picker_uses_enter_and_advertises_the_save_action() {
+fn navigated_thinking_picker_confirms_the_highlight_instead_of_cycling() {
     let mut app = TuiApp::new(52, 20);
     app.session.snapshot.meta.efforts = Some([ion_ai::Effort::High].into_iter().collect());
-    feed(&mut app, b"/thinking\r\x1b[B");
+    feed(&mut app, b"\x1b[Z\x1b[B");
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
     let layout = app.dock_layout();
@@ -633,13 +642,11 @@ fn explicit_thinking_picker_uses_enter_and_advertises_the_save_action() {
     assert!(
         screen.contains("Enter select")
             && screen.contains("Ctrl+S save default")
-            && !screen.contains("Shift+Tab"),
+            && screen.contains("Shift+Tab select"),
         "{screen}"
     );
     feed(&mut app, b"\x1b[Z");
-    assert!(app.session.menu.is_some());
-    assert_eq!(app.next_action(), None);
-    feed(&mut app, b"\r");
+    assert!(app.session.menu.is_none());
     assert_eq!(
         app.next_action(),
         Some(Action::Think(Some(ion_ai::Effort::High)))
@@ -654,7 +661,8 @@ fn help_shows_draft_aliases_and_contextual_actions() {
     for hint in [
         "Ctrl+Shift+P / Alt+P · Previous model",
         "Ctrl+L again for providers",
-        "Shift+Tab · Cycle thinking effort",
+        "Shift+Tab · Choose thinking effort; press again to cycle and close",
+        "/model: Enter · Use saved defaults or choose available options",
         "/model: → · Choose thinking effort and speed",
         "/model: Tab / Ctrl+P · Toggle provider filter menu",
         "Alt+I · Attach or remove a local image; Alt+S sends with text",

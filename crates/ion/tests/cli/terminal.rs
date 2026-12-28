@@ -641,6 +641,12 @@ fn active(home: &IonHome) -> Route {
 }
 
 impl Pty {
+    async fn cycle_thinking(&mut self) {
+        self.send("\x1b[Z").await;
+        self.until_visible("Shift+Tab cycle").await;
+        self.send("\x1b[Z").await;
+    }
+
     async fn check_model(&mut self, id: &str) {
         self.send("/session\r").await;
         self.until("Journal:").await;
@@ -693,7 +699,7 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
             .default_effort,
         Some(Effort::High)
     );
-    tty.send("\x1b[Z").await;
+    tty.cycle_thinking().await;
     tty.until_visible("Thinking level: xhigh").await;
     tty.send("\x1b").await;
     tty.until("Turn stopped").await;
@@ -852,7 +858,7 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
     tty.until_frame("refresh preserves the highlighted variant", |s| {
         s.contains("(3/3)")
             && s.lines()
-                .any(|line| line.contains("›   qwen-variant") && !line.contains("262k"))
+                .any(|line| line.contains("›    qwen-variant") && !line.contains("262k"))
             && s.lines()
                 .any(|line| model_row(line, "qwen", "local") && line.contains("262k"))
             && !s.contains("262k context")
@@ -861,7 +867,7 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
     tty.send("\x1b[H").await;
     tty.until_visible("262k context").await;
     tty.send("\x1b[F").await;
-    tty.until_visible("›   qwen-variant").await;
+    tty.until_visible("›    qwen-variant").await;
     tty.send("\r").await;
     tty.until("Model: local/qwen-variant").await;
     assert_eq!(active(&home).model, "qwen-base");
@@ -948,12 +954,14 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     assert_eq!(active(&home).model, "initial");
     tty.send("\x0cgpt-6.2-sol").await;
     tty.until_frame("ready catalog route above the offline proxy", |s| {
-        s.contains("› ✓ gpt-6.2-sol")
+        s.contains("› ✓  gpt-6.2-sol")
+            && s.contains("Enter options")
             && model_row(s, "gpt-6.2-sol", "openai-codex")
             && model_row(s, "openai/gpt-6.2-sol", "openrouter")
     })
     .await;
-    tty.send("\x1b[C").await;
+    // No saved effort yet: Enter must stage both options before switching.
+    tty.send("\r").await;
     tty.until_visible("Thinking (").await;
     assert_eq!(active(&home).model, "initial");
     tty.send("\x1b[F\r").await;
@@ -994,7 +1002,13 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
     tty.ready().await;
     tty.send("\x0c").await;
-    tty.until_model_row("gpt-6.2-sol", "openai-codex").await;
+    // With the saved effort, Enter switches immediately and Right still overrides.
+    tty.until_frame("configured model shortcuts", |s| {
+        model_row(s, "gpt-6.2-sol", "openai-codex")
+            && s.contains("Enter select")
+            && s.contains("→ options")
+    })
+    .await;
     tty.send("\r").await;
     tty.until_visible("Model: openai-codex/gpt-6.2-sol · fast")
         .await;

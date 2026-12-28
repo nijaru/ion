@@ -528,7 +528,7 @@ impl TuiApp {
             DEQUEUE => self.dequeue(),
             EDIT => self.session.actions.push_back(Action::EditDraft),
             COPY_REPLY => self.copy_answer(),
-            EFFORT => self.cycle_effort(),
+            EFFORT => self.thinking_menu(),
             BACK | CANCEL if self.busy() => self.request_stop(),
             BACK if self.ui.composer.cancel_preview() => {}
             BACK if self.session.warning.take().is_some() => {}

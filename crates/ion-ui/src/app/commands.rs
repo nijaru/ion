@@ -275,6 +275,7 @@ pub(super) struct Menu {
     pub screen: MenuScreen,
     pub parent: Option<Box<Menu>>,
     pub picker: Picker<Choice>,
+    navigated: bool,
     pub query: String,
     pub(in crate::app) all_rows: Vec<PickerRow<Choice>>,
     pub active: Option<Choice>,
@@ -573,26 +574,6 @@ impl TuiApp {
         true
     }
 
-    pub(super) fn cycle_effort(&mut self) {
-        if !self.can_think() {
-            return;
-        }
-        let active = self
-            .session
-            .snapshot
-            .settings
-            .as_ref()
-            .and_then(|s| s.effort);
-        let levels = self.session.snapshot.meta.thinking_choices();
-        let first = levels.clone().next();
-        let next = levels
-            .skip_while(|&level| level != active)
-            .nth(1)
-            .or(first)
-            .flatten();
-        self.session.actions.push_back(Action::Think(next));
-    }
-
     pub(super) fn set_model_meta(&mut self, meta: crate::ModelMeta) {
         let old = std::mem::replace(&mut self.session.snapshot.meta, meta);
         if old.efforts != meta.efforts {
@@ -606,7 +587,7 @@ impl TuiApp {
         self.session.scheduler.immediate();
     }
 
-    fn thinking_menu(&mut self) {
+    pub(super) fn thinking_menu(&mut self) {
         if !self.can_think() {
             return;
         }

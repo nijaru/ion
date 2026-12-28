@@ -77,13 +77,28 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     // Keep the model list still as the cursor moves. Drop optional actions in
     // priority order rather than growing a second line on a favorite or default.
     if matches!(menu.screen, Models(_)) && choice.is_some() {
+        let options: &str = if verb(ACCEPT) == verb(Key::Right) {
+            ""
+        } else {
+            &hint(Key::Right)
+        };
         let variants: &[&[&str]] = &[
-            &[select, provider_filter, favorite, reorder, save, exit],
-            &[select, provider_filter, favorite, reorder, exit],
-            &[select, provider_filter, favorite, exit],
-            &[select, provider_filter, favorite, esc],
-            &[select, favorite, exit],
-            &[select, favorite, esc],
+            &[
+                select,
+                options,
+                provider_filter,
+                favorite,
+                reorder,
+                save,
+                exit,
+            ],
+            &[select, options, provider_filter, favorite, reorder, exit],
+            &[select, options, provider_filter, favorite, exit],
+            &[select, options, provider_filter, favorite, esc],
+            &[select, options, favorite, exit],
+            &[select, options, favorite, esc],
+            &[select, options, exit],
+            &[select, options, esc],
             &[select, exit],
             &[select, esc],
             &[&bare(ACCEPT), esc],
@@ -136,7 +151,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             exit,
         ],
         Thinking | Speed if choice.is_none() => &[exit],
-        Thinking if level => &["↑↓ navigate", select, preference, exit],
+        Thinking if level => &[&hint(EFFORT), select, preference, exit],
         Thinking | Speed => &[select, save, exit],
         Sessions(_) => &[
             &hint(SORT),

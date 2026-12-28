@@ -57,7 +57,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
 | `Ctrl+P` | Cycle native models or the current ACP agent’s models. Use `/model` or `/agent` to switch agents. |
-| `Shift+Tab` | Cycle through the model’s supported thinking levels, wrapping to the provider default. Use `/thinking` to pick a level or save a default. |
+| `Shift+Tab`, `/thinking` | Open Thinking. Use `↑`/`↓` and `Enter` to choose a level, or `Esc` to cancel. Press `Shift+Tab` again before moving to apply the next level and close. |
 | `Ctrl+O` | Expand or collapse tool output without leaving the composer. |
 | `Ctrl+T` | Show or hide reasoning without changing the model’s effort. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
@@ -436,7 +436,8 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 ### Select a model
 
 - **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names search across providers, including unconfigured catalog entries. Try `astra openai`.
-- **Picker:** Open with `Ctrl+L`. `Enter` switches immediately using the model’s saved effort and speed unless you specify an effort. Press `→` to choose effort or speed when available. `Esc` backs out of options without switching.
+- **Picker:** Open with `Ctrl+L`. `Enter` switches immediately if the model has a usable saved thinking default or no options. Otherwise, it opens Thinking and then Speed, skipping unsupported options. Press `→` to review or override options even when a default is saved. `Esc` backs out without switching.
+- **Markers:** `✓` marks the active model, `★` the startup default, `•` a favorite or promoted model, and `!` an unavailable or conflicting route. `ACP` identifies an external agent.
 - **Provider filter:** Press `Tab` to choose a provider or **All providers**. Changing providers replaces a known `provider/` prefix and keeps the rest of your search.
 - **Startup model:** Without a pin, new sessions use your last confirmed picker choice or direct `/model` selection. `Ctrl+S` pins a model as the default; use it again on the pinned model to unpin. With a pin, `Enter` switches only the current session. `Ctrl+P` cycling never changes the startup model. Resuming uses the session's own model.
 - **Speed:** Ion remembers speed per model. On supported Codex models, `standard` uses regular service and `fast` requests priority service, which may increase usage on future runs too.

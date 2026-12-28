@@ -166,6 +166,32 @@ fn workflow(w: u16, h: u16, session: &ion_agent::Session) -> String {
     capture(&mut app, &mut frames, "Recall");
     key(&mut app, Key::Escape);
     app.ui.composer.take();
+    key(&mut app, Key::Ctrl('l'));
+    let mut catalog = crate::ModelCatalog::default();
+    catalog.agents.insert("peer".into());
+    catalog.default_model = Some("local/qwen4-35b-a3b".into());
+    catalog.saved.push("local/small".into());
+    for (id, context, available) in [
+        ("local/qwen4-35b-a3b", Some(262_144), true),
+        ("local/small", Some(64_000), true),
+        ("peer/long-context", Some(1_000_000), true),
+        ("remote/offline", None, false),
+    ] {
+        catalog.rows.push(crate::PickerRow {
+            id: id.into(),
+            label: id.into(),
+            available,
+        });
+        catalog.facts.entry(id.into()).or_default().context = context;
+    }
+    app.model_rows(
+        &(),
+        app.models_request().unwrap(),
+        Ok(catalog),
+        Some(Ok(())),
+    );
+    capture(&mut app, &mut frames, "Model picker");
+    key(&mut app, Key::Escape);
     burst(&mut app, b"/settings\r");
     capture(&mut app, &mut frames, "Settings");
     if w <= 42 {

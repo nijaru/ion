@@ -24,6 +24,7 @@ enum Binding {
 
 enum Activation {
     Select(Selection),
+    CycleEffort,
     Adjacent(ion_session::ItemId),
     Respond,
     Setting(Option<bool>),
@@ -111,7 +112,16 @@ impl Menu {
             (Models(_), EDIT_LIST) => Binding::EditList,
             (Models(_), PROVIDERS) => Binding::Providers,
             (Models(_), SCOPE | PROVIDER) => Binding::FilterProvider,
-            (Models(_), Key::Right) if choice.is_some() => Confirm(Select(Selection::Options)),
+            (Models(b), ACCEPT | Key::Right) if matches!(choice, Some(Choice::Model(id)) if b.offer_options(id, key == Key::Right)) => {
+                Confirm(Select(Selection::Options))
+            }
+            (Thinking, EFFORT) if matches!(choice, Some(Choice::Thinking(_))) => {
+                if self.navigated {
+                    Confirm(Select(Selection::Accept))
+                } else {
+                    Confirm(CycleEffort)
+                }
+            }
             (Thinking, Key::Backspace) if matches!(choice, Some(Choice::Thinking(level)) if meta.marks_default(*level)) => {
                 Confirm(Select(Selection::RemoveDefault))
             }
@@ -194,6 +204,7 @@ impl Menu {
             Session(SessionOp::Path) => "path",
             Confirm(action) => match action {
                 Respond => "confirm",
+                CycleEffort => "cycle",
                 Adjacent(_) if key == Key::Left => "bash before",
                 Adjacent(_) => "bash after",
                 Setting(Some(false)) => "off",
@@ -351,6 +362,13 @@ impl TuiApp {
                 self.change_setting(setting, requested);
             }
             (Activation::Respond, choice) => self.respond(choice),
+            (Activation::CycleEffort, _) => {
+                // The one-based position is the next row's zero-based index.
+                if let Some((position, count)) = menu.picker.position() {
+                    let next = menu.picker.rows()[position % count].id.clone();
+                    self.select_choice(next, Selection::Accept);
+                }
+            }
             (Activation::Adjacent(id), _) => self.inspect_command(id),
             (Activation::Select(select), choice) => {
                 self.select_choice(choice, select);

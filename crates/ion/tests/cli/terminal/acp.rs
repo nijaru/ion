@@ -87,7 +87,7 @@ async fn connected_cycle_uses_live_options_without_a_probe() {
     tty.ready().await;
     tty.send("live models\r").await;
     tty.until_idle("one:low finished").await;
-    tty.send("\x1b[Z").await;
+    tty.cycle_thinking().await;
     tty.until_visible("Thinking level: low").await;
     tty.send("\x10").await;
     tty.until_visible("Model: lab/three").await;
@@ -122,8 +122,10 @@ async fn picker_uses_cached_efforts_and_reviews_a_streaming_turn() {
     tty.send("\x06").await;
     tty.until_visible("Ctrl+F unfavorite").await;
     tty.send("\r").await;
+    tty.until_visible("Thinking (").await;
+    tty.send("\r").await;
     tty.until_visible("Model: antigravity/neon").await;
-    tty.send("\x1b[Z").await;
+    tty.cycle_thinking().await;
     tty.until_visible("Thinking level: low").await;
     tty.send("/thinking high\r").await;
     tty.until_visible("Thinking level: high").await;
@@ -144,7 +146,7 @@ async fn picker_uses_cached_efforts_and_reviews_a_streaming_turn() {
     tty.until_visible("› Allow once").await;
     tty.send("\r").await;
     tty.until_idle("approved").await;
-    tty.send("\x1b[Z").await;
+    tty.cycle_thinking().await;
     tty.until_visible("Thinking level: default").await;
     tty.send("reset\r").await;
     tty.until_idle("neon:low finished").await;
@@ -281,7 +283,7 @@ async fn resume_peer_after_a_different_default_and_save_effort() {
     tty.until_visible("original question").await;
     tty.send("\r").await;
     tty.until_idle("one:low finished").await;
-    tty.send("\x1b[Z").await;
+    tty.cycle_thinking().await;
     tty.until_visible("Thinking level: low").await;
     tty.send("/thinking\r").await;
     tty.until_visible("› low").await;
@@ -388,6 +390,8 @@ async fn handoff_stays_in_dirty_worktree_and_never_sends_a_draft() {
     fs::write(cwd.join("dirty.txt"), "kept").unwrap();
     tty.send("parked draft\x0cneon").await;
     tty.until_visible("External ACP agent · peer tools").await;
+    tty.send("\r").await;
+    tty.until_visible("Thinking (").await;
     tty.send("\r").await;
     tty.until_visible("Continue with recent context").await;
     tty.send("\x1b[B\r").await;

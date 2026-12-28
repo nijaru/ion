@@ -1,7 +1,10 @@
 use super::{Choice, Token};
 use crate::{
     PickerRow, TuiApp, TuiHost,
-    app::commands::{self, Choice as Item, models},
+    app::{
+        commands::{self, Choice as Item, models},
+        model_list::Models,
+    },
 };
 
 #[derive(Default)]
@@ -10,7 +13,7 @@ pub(super) struct Arguments {
     rows: Vec<PickerRow<Item>>,
     pub matches: Vec<String>,
     pub moved: bool,
-    pub models: super::super::model_list::Models,
+    pub models: Models,
 }
 
 impl Arguments {
@@ -139,17 +142,16 @@ impl TuiApp {
                     available: true,
                 })
                 .collect();
-            self.set_arguments("/agent", rows);
+            self.set_arguments("/agent", rows, Models::default());
             return;
         }
         let default = catalog.default_model.take().map(Item::Model);
-        let mut models = super::super::model_list::Models::default();
+        let mut models = Models::default();
         models.agents = std::mem::take(&mut catalog.agents);
         let (mut rows, _) =
             models::catalog(catalog, self.current_model().as_ref(), default.as_ref());
         models.prioritize(&mut rows, self.session.snapshot.peer());
-        self.set_arguments("/model", rows);
-        self.session.complete.args.models.agents = models.agents;
+        self.set_arguments("/model", rows, models);
     }
 
     // Snapshot once per argument edit session, not per keystroke. Enter on
@@ -181,13 +183,14 @@ impl TuiApp {
             "/logout" => Item::rows(host.logout_providers(), Item::Logout),
             _ => return,
         };
-        self.set_arguments(command, rows);
+        self.set_arguments(command, rows, Models::default());
     }
 
-    fn set_arguments(&mut self, command: &'static str, rows: Vec<PickerRow<Item>>) {
+    fn set_arguments(&mut self, command: &'static str, rows: Vec<PickerRow<Item>>, models: Models) {
         let mut args = Arguments {
             command: Some(command),
             rows,
+            models,
             ..Default::default()
         };
         for row in &mut args.rows {

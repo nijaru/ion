@@ -278,6 +278,96 @@ fn right_offers_the_only_explicit_level_of_a_variant_family() {
 }
 
 #[test]
+fn enter_offers_unsaved_options_but_right_always_allows_overrides() {
+    use ion_ai::Effort::{High, Low};
+    for (default_effort, key, expected) in [
+        (None, Key::Enter, "options"),
+        (Some(Low), Key::Enter, "options"), // Saved but no longer supported.
+        (Some(High), Key::Enter, "select"),
+        (Some(High), Key::Right, "options"),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("");
+        let id = "lab/test";
+        let mut catalog = crate::ModelCatalog::from(vec![row(id)]);
+        let facts = catalog.facts.entry(id.into()).or_default();
+        facts.controls = Some(crate::ModelMeta {
+            default_effort,
+            efforts: Some([High].into_iter().collect()),
+            ..Default::default()
+        });
+        facts.priority = true;
+        app.model_rows(
+            &(),
+            app.models_request().unwrap(),
+            Ok(catalog),
+            Some(Ok(())),
+        );
+        let mut out = crate::ShadowDiff::new(Vec::new());
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        assert_eq!(
+            app.session
+                .menu
+                .as_ref()
+                .unwrap()
+                .shortcut(key, Default::default()),
+            Some(expected)
+        );
+        app.key(key);
+        if expected == "select" {
+            assert!(app.session.menu.is_none());
+            assert!(matches!(
+                app.next_action(),
+                Some(crate::Action::Model {
+                    effort: None,
+                    fast: None,
+                    ..
+                })
+            ));
+            continue;
+        }
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        app.key(Key::ShiftTab);
+        assert!(matches!(
+            app.session.menu.as_ref().unwrap().screen,
+            MenuScreen::Thinking
+        ));
+        assert_eq!(app.next_action(), None);
+        app.key(Key::Enter);
+        assert!(matches!(
+            app.session.menu.as_ref().unwrap().screen,
+            MenuScreen::Speed
+        ));
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
+fn enter_stages_speed_alone_when_no_thinking_levels_are_available() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_models("");
+    let mut catalog = crate::ModelCatalog::from(vec![row("lab/fast")]);
+    catalog.facts.entry("lab/fast".into()).or_default().priority = true;
+    app.model_rows(
+        &(),
+        app.models_request().unwrap(),
+        Ok(catalog),
+        Some(Ok(())),
+    );
+    app.render(
+        std::time::Instant::now(),
+        &mut crate::ShadowDiff::new(Vec::new()),
+    )
+    .unwrap();
+    app.key(Key::Enter);
+    assert!(matches!(
+        app.session.menu.as_ref().unwrap().screen,
+        MenuScreen::Speed
+    ));
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
 fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
     let mut app = TuiApp::new(80, 24);
     app.ui.composer.insert("draft");
@@ -1330,6 +1420,8 @@ async fn model_rows_align_context_and_badges_even_when_some_facts_are_missing() 
         ..row("local/clash")
     });
     catalog.rows.push(row("local/plain"));
+    catalog.rows.push(row("agent/neon"));
+    catalog.agents.insert("agent".into());
     catalog
         .facts
         .entry("local/clash".into())
@@ -1345,35 +1437,46 @@ async fn model_rows_align_context_and_badges_even_when_some_facts_are_missing() 
         ("local/c", 400_000),
         ("local/b", 1_000_000),
         ("local/plain", 64_000),
+        ("agent/neon", 128_000),
     ] {
         catalog.facts.entry(id.into()).or_default().context = Some(n);
     }
     app.model_rows(&ScopedHost, token, Ok(catalog), Some(Ok(())));
     let menu = app.session.menu.as_mut().unwrap();
-    for w in [22, 32, 42, 60, 100] {
-        let mut frame = crate::Frame::new(w, 6);
-        crate::app::model_list::paint(&mut frame, menu, 0..6, true);
+    for w in [22, 32, 42, 48, 60, 80, 100] {
+        let mut frame = crate::Frame::new(w, 7);
+        crate::app::model_list::paint(&mut frame, menu, 0..7, true);
         let rows: Vec<_> = frame.cells().chunks(usize::from(w)).collect();
         let lines: Vec<String> = rows
             .iter()
             .map(|r| r.iter().map(|c| c.ch).collect())
             .collect();
         let column = |line: &str, text: &str| line.split_once(text).unwrap().0.chars().count();
-        assert!(lines[0].contains("› ✓ c "), "{lines:?}");
+        assert!(lines[0].contains("› ✓• c "), "{lines:?}");
         let provider = column(&lines[0], "local");
         let badge = column(&lines[0], "•");
         for (i, line) in lines.iter().enumerate() {
             assert!(!line.contains('♥'));
-            assert_eq!(column(line, "local"), provider, "{lines:?}");
+            let id = &menu.picker.rows()[i].label;
+            let (owner, name) = id.split_once('/').unwrap();
+            assert_eq!(column(line, owner), provider, "{lines:?}");
+            assert!(
+                line.chars()
+                    .skip(badge + 2)
+                    .collect::<String>()
+                    .starts_with(name),
+                "{lines:?}"
+            );
+            assert!(line.ends_with(' '), "{lines:?}");
             let cell = &rows[i][badge];
-            match menu.picker.rows()[i].label.as_str() {
+            match id.as_str() {
                 "local/a" | "local/c" => assert_eq!(cell.ch, '•'),
                 "local/b" => assert_eq!(cell.ch, '★'),
-                "local/plain" => {
+                "local/plain" | "agent/neon" => {
                     assert_eq!(cell.ch, ' ');
                     continue;
                 }
-                _ => assert!(matches!(cell.ch, '!' | 'u' | 'c'), "{lines:?}"),
+                _ => assert_eq!(cell.ch, '!', "{lines:?}"),
             }
             assert_eq!(cell.style, DIM);
         }
@@ -1381,7 +1484,9 @@ async fn model_rows_align_context_and_badges_even_when_some_facts_are_missing() 
             assert!(!lines[0].contains("400k"));
             continue;
         }
-        for text in ["400k", "1.0M", "64k"] {
+        let peer = lines.iter().find(|line| line.contains("neon")).unwrap();
+        assert!(column(peer, "ACP") > column(peer, "128k") + 4, "{lines:?}");
+        for text in ["400k", "1.0M", "64k", "128k"] {
             let i = lines.iter().position(|line| line.contains(text)).unwrap();
             let start = column(&lines[i], text);
             assert_eq!(
@@ -1396,7 +1501,7 @@ async fn model_rows_align_context_and_badges_even_when_some_facts_are_missing() 
             );
         }
         if w >= 42 {
-            for note in ["★ default", "conflict", "unavailable"] {
+            for note in ["conflict", "unavailable"] {
                 assert!(lines.iter().any(|line| line.contains(note)), "{lines:?}");
             }
         }
@@ -1409,20 +1514,20 @@ fn model_picker_aligns_providers_across_statuses_and_keeps_cursor_separate() {
     let id = "openai-codex/very-long-model-name-instruct";
     app.start_models("");
     let token = app.models_request().unwrap();
-    app.model_rows(
-        &(),
-        token,
-        Ok(vec![row(id), row("openai/gpt")].into()),
-        Some(Ok(())),
-    );
+    let peer = "agent/gpt";
+    let mut catalog = crate::ModelCatalog::from(vec![row(id), row(peer)]);
+    catalog.agents.insert("agent".into());
+    catalog.facts.entry(id.into()).or_default().context = Some(400_000);
+    catalog.facts.entry(peer.into()).or_default().context = Some(64_000);
+    app.model_rows(&(), token, Ok(catalog), Some(Ok(())));
     let menu = app.session.menu.as_mut().unwrap();
     menu.active = Some(Choice::Model(id.into()));
     let MenuScreen::Models(browser) = &mut menu.screen else {
         panic!()
     };
     browser.default_model = menu.active.clone();
-    menu.filter(Some(Choice::Model("openai/gpt".into())));
-    for w in [36, 80] {
+    menu.filter(Some(Choice::Model(peer.into())));
+    for w in [36, 42, 48, 80, 100] {
         let mut frame = crate::Frame::new(w, 2);
         crate::app::model_list::paint(&mut frame, menu, 0..2, true);
         let lines: Vec<String> = frame
@@ -1433,12 +1538,23 @@ fn model_picker_aligns_providers_across_statuses_and_keeps_cursor_separate() {
         let current = lines.iter().find(|line| line.contains('✓')).unwrap();
         let cursor = lines.iter().find(|line| line.contains('›')).unwrap();
         assert!(cursor.contains("gpt") && !cursor.contains('✓'));
-        assert!(
-            current.contains(if w == 36 { "★" } else { "default" }),
+        assert!(current.contains("✓★ very-"), "{lines:?}");
+        let column = |line: &str, text: &str| line.split_once(text).unwrap().0.chars().count();
+        assert_eq!(column(current, "very-"), column(cursor, "gpt"), "{lines:?}");
+        assert_eq!(
+            column(current, "open"),
+            column(cursor, "agent"),
             "{lines:?}"
         );
-        let column = |line: &str| line.split_once("openai").unwrap().0.chars().count();
-        assert_eq!(column(current), column(cursor), "{lines:?}");
+        assert_eq!(
+            column(current, "400k") + 4,
+            column(cursor, "64k") + 3,
+            "{lines:?}"
+        );
+        assert!(
+            cursor.trim_end().ends_with("ACP") && cursor.ends_with(' '),
+            "{lines:?}"
+        );
     }
 }
 

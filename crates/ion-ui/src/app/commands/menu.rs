@@ -63,6 +63,7 @@ impl TuiApp {
             screen,
             parent,
             picker,
+            navigated: false,
             query: String::new(),
             all_rows: rows,
             active,
@@ -358,6 +359,7 @@ impl Menu {
     }
 
     pub(super) fn query_changed(&mut self) {
+        self.navigated = false;
         let preferred = match &mut self.screen {
             Question(_) | ControlInput => {
                 self.warning = None;
@@ -365,11 +367,7 @@ impl Menu {
                 self.picker.invalidate_paint();
                 return;
             }
-            Models(browser) => {
-                browser.navigated = false;
-                None
-            }
-            Scoped(_) | Prompts | Fork | Changes | Commands => None,
+            Models(_) | Scoped(_) | Prompts | Fork | Changes | Commands => None,
             Agents | ModelProvider | Providers | Sessions(_) | Login | Logout
                 if !self.query.trim().is_empty() =>
             {
@@ -429,9 +427,7 @@ impl Menu {
     ) {
         let before = self.picker.position();
         move_picker(&mut self.picker);
-        if let Models(browser) = &mut self.screen {
-            browser.navigated |= before != self.picker.position();
-        }
+        self.navigated |= before != self.picker.position();
     }
 
     pub(super) fn input(&mut self, key: Key) {

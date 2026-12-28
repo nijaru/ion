@@ -7,7 +7,6 @@ pub(in crate::app) struct ModelBrowser {
 
     pub default_model: Option<Choice>,
     pub(super) filter: Option<String>,
-    pub(super) navigated: bool,
     pub promoted: std::collections::HashSet<String>,
     pub browse_len: usize,
     // Only literal, saved lists are safe to edit directly. Keep the displayed snapshot for CAS.
@@ -26,6 +25,16 @@ enum Discovery {
 }
 
 impl ModelBrowser {
+    pub(super) fn offer_options(&self, id: &str, explicit: bool) -> bool {
+        let Some(facts) = self.models.facts.get(id) else {
+            return false;
+        };
+        // An obsolete saved level can't supply a default for this route.
+        let thinking = facts.controls.filter(|m| m.levels().next().is_some());
+        (thinking.is_some() || facts.priority)
+            && (explicit || thinking.and_then(|m| m.effective_default()).is_none())
+    }
+
     pub(super) fn loading(&self) -> bool {
         matches!(self.discovery, Discovery::Loading | Discovery::Refreshing)
     }
@@ -579,7 +588,7 @@ impl TuiApp {
                 .selected()
                 // Don't let an automatic offline match mask a newly discovered
                 // ready model. Always preserve deliberate navigation.
-                .filter(|r| browser.navigated || (r.available && !menu.query.trim().is_empty()))
+                .filter(|r| menu.navigated || (r.available && !menu.query.trim().is_empty()))
                 .map(|row| row.id.clone());
             // Only a catalog refresh can remove a provider. Don't silently
             // fall back to unrelated models while the first results load.

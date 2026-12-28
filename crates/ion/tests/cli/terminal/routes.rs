@@ -237,7 +237,7 @@ async fn model_shortcuts_round_trip_on_a_tall_screen() {
         .find(|line| line.contains("choice-01"))
         .unwrap();
     assert!(
-        favorite.contains("400k") && favorite.trim_end().ends_with('•'),
+        favorite.trim_start().starts_with("• choice-01") && favorite.trim_end().ends_with("400k"),
         "{screen}"
     );
     let footer = screen
@@ -283,32 +283,47 @@ async fn model_shortcuts_round_trip_on_a_tall_screen() {
 }
 
 #[tokio::test]
-async fn shift_tab_cycles_without_opening_a_picker_and_wraps_to_default() {
+async fn shift_tab_opens_thinking_and_a_second_press_cycles_and_wraps() {
     let cli = Cli::new();
     save(&cli, vec![route("base", "127.0.0.1:1")]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--thinking", "high"]));
     tty.ready().await;
     tty.send("/help\rshift+tab").await;
     tty.until_frame("thinking shortcut in help", |frame| {
-        frame.contains("shift+tab") && frame.contains("Shift+Tab · Cycle thinking effort")
+        frame.contains("shift+tab")
+            && frame.contains("Shift+Tab · Choose thinking effort; press again to cycle and close")
     })
     .await;
     tty.send("\x03\x1b[Z").await;
-    tty.until_frame("cycled directly", |frame| {
+    tty.until_frame("picker opens on high", |frame| {
+        frame.contains("Shift+Tab cycle") && frame.contains("› high")
+    })
+    .await;
+    tty.send("\x1b[Z").await;
+    tty.until_frame("cycled and closed", |frame| {
         frame.contains("Thinking level: xhigh") && !frame.contains("Thinking (")
     })
     .await;
-    tty.send("/thinking\r").await;
-    tty.until_frame("explicit picker at xhigh", |frame| {
+    tty.send("\x1b[Z").await;
+    tty.until_frame("reopened at xhigh", |frame| {
         frame.contains("Enter select")
-            && !frame.contains("Shift+Tab")
+            && frame.contains("Shift+Tab cycle")
             && frame
                 .lines()
                 .any(|line| line.contains('›') && line.contains("xhigh"))
     })
     .await;
-    tty.send("\x1b[27u\x1b[Z").await;
+    tty.send("\x1b[Z").await;
     tty.until_visible("Thinking level: default").await;
+    tty.send("\x1b[Z\x1b[F").await;
+    tty.until_visible("Shift+Tab select").await;
+    tty.send("\x1b[27u\x1b[Z").await;
+    tty.until_visible("› default").await;
+    tty.send("\x1b[F\r").await;
+    tty.until_frame("accepted highlighted level", |s| {
+        s.contains("Thinking level: xhigh") && !s.contains("Thinking (")
+    })
+    .await;
     tty.send("/quit\r").await;
     tty.done().await;
 }
@@ -1492,7 +1507,7 @@ async fn model_browsing_groups_providers_and_preserves_version_order_during_sear
         "qwen4.9 local",
         "qwen4 local",
         "› ✓ qwen3 local",
-        "seed zulu ★ default",
+        "★ seed zulu",
         "other alpha",
     ] {
         rest = rest
@@ -1501,7 +1516,7 @@ async fn model_browsing_groups_providers_and_preserves_version_order_during_sear
             .1;
     }
     tty.send("local/qwen4.").await;
-    tty.until_visible("›   qwen4.10").await;
+    tty.until_visible("›    qwen4.10").await;
     tty.send("\x03/model qwen4.\t").await;
     tty.until_visible("/model local/qwen4.10").await;
     tty.send("\x15/quit\r").await;
@@ -1814,7 +1829,7 @@ async fn check_failed_refresh(wire: WireFormat, status: &str, failure: Value) {
         if cached {
             tty.until_model_row("cached", "local").await;
             tty.send("\x1b[B").await;
-            tty.until_visible("›   cached").await;
+            tty.until_visible("›    cached").await;
         }
         let body = body.to_string();
         conn.write_all(

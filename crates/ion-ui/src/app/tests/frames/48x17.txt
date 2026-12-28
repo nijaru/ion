@@ -52,6 +52,24 @@ Recall 48×17 cursor=Some((1, 12))
 │   /settings
 │────────────────────────────────────────────────
 │ Ctrl+R older    Enter recall    Esc close
+Model picker 48×17 cursor=Some((1, 9))
+│ • 1 read · 1 edit · 1 command
+│ ├ Read cart.py
+│ ├ Edit cart.py
+│ └ Bash python -m unittest
+│
+│ Clamped the total in cart.py. Both tests
+│ passed.
+│
+│─── Model (2/4) ────────────────────────────────
+│ Search models…
+│    • small         local   64k
+│ › ✓★ qwen4-35b-a3b local  262k
+│    ! offline       remote      unavailable
+│      long-context  peer   1.0M ACP
+│   262k context
+│────────────────────────────────────────────────
+│ Enter select    Ctrl+F favorite    Esc close
 Settings 48×17 cursor=Some((1, 1))
 │─── Settings (1/15) ────────────────────────────
 │ Type to filter · tools display status context
