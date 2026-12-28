@@ -157,7 +157,7 @@ async fn run_session(
         )
         .into());
     }
-    let mut prompts = tokio::select! {
+    cli.prompts = tokio::select! {
         biased;
         reason = &mut stop => return reason.exit("print mode", Ok(())),
         res = async {
@@ -170,7 +170,7 @@ async fn run_session(
     };
     let Launch {
         setup,
-        cli,
+        mut cli,
         open,
         notice,
         hold_prompt,
@@ -179,6 +179,7 @@ async fn run_session(
         reason = &mut stop => return reason.exit("print mode", Ok(())),
         res = Launch::prepare(cli, !headless) => res?,
     };
+    let mut prompts = std::mem::take(&mut cli.prompts);
     if headless {
         let out = stdio::stdout()?;
         return setup

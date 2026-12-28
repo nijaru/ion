@@ -6,7 +6,6 @@ use std::{borrow::Cow, ops::Range, time::Duration};
 use ion_agent::{CancellationToken, ToolError};
 use serde::Deserialize;
 use similar::{Algorithm, DiffTag};
-use unicode_normalization::UnicodeNormalization;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -331,10 +330,7 @@ impl Lines {
         if cached.as_ref().is_none_or(|(i, _)| *i != line) {
             *cached = Some((line, fuzzy::Map::new(&src[a..b])));
         }
-        cached
-            .as_ref()
-            .and_then(|(_, map)| map.at(at - norm))
-            .map(|i| a + i)
+        cached.as_ref().map(|(_, map)| a + map.at(at - norm))
     }
 }
 
@@ -361,7 +357,7 @@ fn normalize(s: &str) -> Cow<'_, str> {
     if s.is_ascii() {
         return Cow::Borrowed(s.trim_end());
     }
-    let text: String = s.nfkc().map(fuzzy::fold).collect();
+    let text: String = s.chars().map(fuzzy::fold).collect();
     Cow::Owned(text.trim_end().to_owned())
 }
 

@@ -81,7 +81,9 @@ impl Setup {
                 info.restriction = restriction;
                 info.controls = Some(ion_ui::ModelMeta {
                     default_effort: cfg.acp_effort(&id),
-                    efforts: Some(route.enabled_efforts.iter().copied().collect()),
+                    efforts: route
+                        .enabled_efforts
+                        .map(|levels| levels.iter().copied().collect()),
                     ..Default::default()
                 });
                 rows.push(PickerRow {

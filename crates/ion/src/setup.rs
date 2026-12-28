@@ -89,7 +89,7 @@ impl Launch {
             let operator = saved.is_some_and(|s| s.cut == ReopenCut::Operator);
             let mode = if interactive {
                 startup::Mode::Terminal
-            } else if cli.recover_turn && operator {
+            } else if cli.recover_turn && operator && cli.prompts.is_empty() {
                 startup::Mode::SettleOperator
             } else {
                 startup::Mode::Headless
@@ -204,7 +204,14 @@ impl LaunchPolicy {
         setup.opts.prepare(
             &setup.cfg.compaction,
             route_window,
-            setup.routes(mode != startup::Mode::Headless),
+            // A terminal can switch to native execution in the same actor.
+            match mode {
+                startup::Mode::Terminal => Some(setup.routes(true)),
+                startup::Mode::Headless if setup.backend.provider().is_some() => {
+                    Some(setup.routes(false))
+                }
+                _ => None,
+            },
         )?;
         if let Some(route) = route
             && setup

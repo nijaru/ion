@@ -23,7 +23,7 @@ mod credential;
 mod metadata;
 mod routes;
 pub use acp::{ANTIGRAVITY, AcpPreference, AcpProvider};
-pub use credential::{Credential, Credentials};
+pub use credential::{CatalogCredentials, Credential, Credentials};
 pub use metadata::{CatalogModel, catalog_models, default_model};
 pub use routes::{Connection, ConnectionKey, SavedModel};
 

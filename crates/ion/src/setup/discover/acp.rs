@@ -1,4 +1,9 @@
-use std::{env, path::Path, process::Stdio, time::Duration};
+use std::{
+    env, io,
+    path::Path,
+    process::Stdio,
+    time::{Duration, SystemTime},
+};
 
 use futures_util::{StreamExt, stream};
 use ion_agent::process::Process;
@@ -20,8 +25,7 @@ const DEADLINE: Duration = Duration::from_secs(10);
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Listing {
-    #[serde(default)]
-    efforts: Vec<ion_ai::Effort>,
+    efforts: Option<(String, Vec<ion_ai::Effort>)>,
     option: Option<String>,
     choices: Vec<(String, String)>,
 }
@@ -31,62 +35,84 @@ impl Listing {
         if self.choices.is_empty() {
             return None;
         }
-        Some(
-            AcpCatalog::new(peer.clone(), self.option.clone(), &self.choices)?
-                .with_efforts(&self.efforts),
-        )
+        let catalog = AcpCatalog::new(peer.clone(), self.option.clone(), &self.choices)?;
+        Some(match &self.efforts {
+            Some((current, levels)) => catalog.with_efforts(current, levels),
+            None => catalog,
+        })
     }
 }
 
-pub(crate) fn cached(home: &IonHome, peer: &AcpProvider) -> Option<AcpCatalog> {
-    disk::read::<Listing>(home, peer)?.catalog(peer)
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    started: SystemTime,
+    listing: Listing,
 }
 
-async fn scan(peers: Vec<AcpProvider>, env: ChildEnv) -> Vec<(AcpProvider, Option<Listing>)> {
-    stream::iter(peers)
-        .map(|peer| {
-            let env = &env;
-            async move {
-                let listing = probe(&peer, env).await;
-                (peer, listing)
-            }
-        })
-        .buffered(4)
-        .collect()
-        .await
+pub(crate) fn cached(home: &IonHome, peer: &AcpProvider) -> Option<AcpCatalog> {
+    disk::read::<Snapshot>(home, peer)?.listing.catalog(peer)
+}
+
+impl Snapshot {
+    // Return the winning catalog if a later refresh already published.
+    fn publish(self, home: &IonHome, peer: &AcpProvider) -> io::Result<Option<AcpCatalog>> {
+        let _lock = disk::publication_lock(home, peer)?;
+        if let Some(current) = disk::read::<Self>(home, peer)
+            && current.started >= self.started
+            && let Some(newer) = current.listing.catalog(peer)
+        {
+            return Ok(Some(newer));
+        }
+        disk::write(home, peer, &self)?;
+        Ok(None)
+    }
+
+    async fn save(self, home: &IonHome, peer: &AcpProvider) -> io::Result<Option<AcpCatalog>> {
+        let (home, peer) = (home.clone(), peer.clone());
+        tokio::task::spawn_blocking(move || self.publish(&home, &peer)).await?
+    }
 }
 
 /// Plain listing stays offline, even for explicitly configured commands.
 pub(crate) async fn acp_catalogs(home: &IonHome, cfg: &Config, refresh: bool) -> Vec<AcpCatalog> {
-    let peers = if refresh {
-        scan(
-            cfg.acp.clone(),
-            ChildEnv::new(vec![], credential_names(cfg, None).collect()),
-        )
-        .await
-    } else {
-        cfg.acp.iter().cloned().map(|p| (p, None)).collect()
-    };
-    peers
-        .into_iter()
-        .map(|(peer, listing)| {
-            if let Some(listing) = listing
-                && let Some(catalog) = listing.catalog(&peer)
-            {
-                if disk::write(home, &peer, &listing).is_err() {
-                    eprintln!("ion: could not cache models for {}", peer.id);
+    let started = SystemTime::now();
+    let env = ChildEnv::new(vec![], credential_names(cfg, None).collect());
+    // Publish inside each future. Preserve config order only for rendering,
+    // so a stalled peer doesn't delay publication or block the next probe.
+    let mut rows: Vec<_> = stream::iter(cfg.acp.iter().enumerate())
+        .map(|(index, peer)| {
+            let env = &env;
+            async move {
+                if refresh {
+                    if let Some(listing) = probe(peer, env).await
+                        && let Some(catalog) = listing.catalog(peer)
+                    {
+                        let snapshot = Snapshot { started, listing };
+                        let winner = match snapshot.save(home, peer).await {
+                            Ok(newer) => newer.unwrap_or(catalog),
+                            Err(_) => {
+                                eprintln!("ion: could not cache models for {}", peer.id);
+                                catalog
+                            }
+                        };
+                        return (index, winner);
+                    }
+                    eprintln!(
+                        "ion: could not refresh {}; showing cached models if available",
+                        peer.id
+                    );
                 }
-                return catalog;
+                (
+                    index,
+                    cached(home, peer).unwrap_or_else(|| AcpCatalog::empty(peer.clone())),
+                )
             }
-            if refresh {
-                eprintln!(
-                    "ion: could not refresh {}; showing cached models if available",
-                    peer.id
-                );
-            }
-            cached(home, &peer).unwrap_or_else(|| AcpCatalog::empty(peer))
         })
+        .buffer_unordered(4)
         .collect()
+        .await;
+    rows.sort_by_key(|(index, _)| *index);
+    rows.into_iter().map(|(_, catalog)| catalog).collect()
 }
 
 /// Setup and explicit refresh require fresh, valid results, never a stale cache hit.
@@ -95,6 +121,7 @@ pub(crate) async fn refresh_peer(
     peer: &AcpProvider,
     env: &ChildEnv,
 ) -> Result<(), String> {
+    let started = SystemTime::now();
     let listing = probe(peer, env)
         .await
         .filter(|l| l.catalog(peer).is_some())
@@ -108,7 +135,11 @@ pub(crate) async fn refresh_peer(
                 )
             }
         })?;
-    disk::write(home, peer, &listing).map_err(|e| format!("Could not cache models: {e}"))
+    Snapshot { started, listing }
+        .save(home, peer)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("Could not cache models: {e}"))
 }
 
 pub(crate) fn client_config(peer: &AcpProvider, env: &ChildEnv) -> Option<ClientConfig> {
@@ -147,7 +178,7 @@ pub(crate) fn live(peer: &AcpProvider, session: &PeerSession) -> Option<AcpCatal
 }
 
 fn from_session(session: &PeerSession) -> Option<Listing> {
-    let (option, choices) = match session.model_select().ok()? {
+    let (option, current, choices) = match session.model_select().ok()? {
         Some(model) => {
             let mut choices = model.choices;
             if let Some(id) = model.current
@@ -157,6 +188,7 @@ fn from_session(session: &PeerSession) -> Option<Listing> {
             }
             (
                 Some(model.id.into()),
+                model.current,
                 choices
                     .into_iter()
                     .map(|(v, name)| (v.into(), name.into()))
@@ -165,13 +197,19 @@ fn from_session(session: &PeerSession) -> Option<Listing> {
         }
         None => (
             None,
+            Some(ion_agent::AGENT_DEFAULT_MODEL),
             vec![(ion_agent::AGENT_DEFAULT_MODEL.into(), "Peer default".into())],
         ),
     };
     let listing = Listing {
-        efforts: ion_ai::Effort::levels()
-            .filter(|&e| session.effort_value(e).is_some())
-            .collect(),
+        efforts: current.map(|id| {
+            (
+                id.to_owned(),
+                ion_ai::Effort::levels()
+                    .filter(|&e| session.effort_value(e).is_some())
+                    .collect(),
+            )
+        }),
         option,
         choices,
     };
@@ -222,7 +260,7 @@ fn parse_models(output: &str) -> Option<Listing> {
         .collect();
     (!choices.is_empty()).then_some(Listing {
         option: None,
-        efforts: Vec::new(),
+        efforts: None,
         choices,
     })
 }
@@ -230,7 +268,101 @@ fn parse_models(output: &str) -> Option<Listing> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ion_ai::Effort::{High, Low, Max, Medium, XHigh};
+    use ion_ai::Effort::{High, Low, Medium, XHigh};
+
+    #[test]
+    fn older_refresh_cannot_replace_a_newer_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = IonHome::new(dir.path().to_owned());
+        let peer = AcpProvider::antigravity("agy");
+        let snapshot = |secs, listing| Snapshot {
+            started: SystemTime::UNIX_EPOCH + Duration::from_secs(secs),
+            listing: parse_models(listing).unwrap(),
+        };
+        let slow = snapshot(1, "old\tOld");
+        snapshot(2, "new\tNew").publish(&home, &peer).unwrap();
+        let winner = slow.publish(&home, &peer).unwrap().unwrap();
+        for catalog in [winner, cached(&home, &peer).unwrap()] {
+            assert_eq!(catalog.routes().next().unwrap().model, "new");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fast_peer_publishes_while_older_probe_is_still_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = IonHome::new(dir.path().to_owned());
+        let peer = |id: &str, script: &str| AcpProvider {
+            id: id.into(),
+            command: vec!["unused".into()],
+            models_command: Some(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                script.into(),
+                dir.path().to_str().unwrap().into(),
+            ]),
+        };
+        let slow = peer(
+            "slow",
+            r#"
+            if mkdir "$0/started" 2>/dev/null; then
+                while [ ! -e "$0/release" ]; do sleep 0.02; done
+                printf 'old\tOld\n'
+            else
+                printf 'new\tNew\n'
+            fi"#,
+        );
+        let fast = peer("fast", "printf 'fast\\tFast\\n'");
+        let cfg = Config {
+            acp: vec![slow.clone(), fast.clone()],
+            ..Default::default()
+        };
+        let race = async {
+            while !dir.path().join("started").exists() || cached(&home, &fast).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(cached(&home, &slow).is_none());
+            refresh_peer(&home, &slow, &ChildEnv::default())
+                .await
+                .unwrap();
+            std::fs::write(dir.path().join("release"), "").unwrap();
+        };
+        let (rows, ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(acp_catalogs(&home, &cfg, true), race)
+        })
+        .await
+        .unwrap();
+        assert_eq!(rows[0].routes().next().unwrap().model, "new");
+        assert_eq!(rows[1].routes().next().unwrap().model, "fast");
+        assert_eq!(
+            cached(&home, &slow).unwrap().routes().next().unwrap().model,
+            "new"
+        );
+    }
+
+    #[test]
+    fn session_efforts_describe_only_the_current_model() {
+        use serde_json::json;
+        let peer = AcpProvider::antigravity("agy");
+        let mut session = PeerSession {
+            id: "s".into(),
+            config_options: vec![json!({
+                "type":"select", "id":"model", "currentValue":"a", "options":[{"value":"a"},{"value":"b"}]
+            })],
+        };
+        for expected in [vec![], vec![High]] {
+            let catalog = live(&peer, &session).unwrap();
+            let mut routes = catalog.routes();
+            assert_eq!(
+                routes.next().unwrap().enabled_efforts,
+                Some(expected.as_slice())
+            );
+            assert_eq!(routes.next().unwrap().enabled_efforts, None);
+            session
+                .config_options
+                .push(json!({"type":"select", "id":"effort", "currentValue":"high"}));
+        }
+    }
 
     #[test]
     fn agy_tsv_groups_only_advertised_efforts_and_keeps_literal_models() {
@@ -249,20 +381,13 @@ mod tests {
         let catalog = listing.catalog(&peer).unwrap();
         let rows: Vec<_> = catalog.routes().collect();
         assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0].enabled_efforts, [Low, Medium, High]);
-        assert_eq!(rows[1].model_ref().provider.0, "antigravity");
+        assert_eq!(rows[0].enabled_efforts.unwrap(), [Low, Medium, High]);
+        assert_eq!(rows[1].provider.id, "antigravity");
         assert_eq!(rows[1].model, "gemini-4-neon");
         assert_eq!(rows[1].name, "Gemini Neon");
-        assert_eq!(rows[1].enabled_efforts, [Low, Medium, High, XHigh]);
-        assert_eq!(
-            rows[1].peer_value(Some(XHigh)).as_deref(),
-            Some("gemini-4-neon-xhigh")
-        );
-        assert!(rows[1].peer_value(Some(Max)).is_none());
-        assert_eq!(
-            rows[2].peer_value(None).as_deref(),
-            Some("gemini-pro-orchestrator")
-        );
+        assert_eq!(rows[1].enabled_efforts.unwrap(), [Low, Medium, High, XHigh]);
+        assert_eq!(rows[2].model, "gemini-pro-orchestrator");
+        assert_eq!(rows[2].enabled_efforts, None);
         assert_eq!(rows[3].name, "Orchestrator (Neon)");
         assert!(parse_models("not signed in").is_none());
         assert!(parse_models("\tmodel").unwrap().catalog(&peer).is_none());

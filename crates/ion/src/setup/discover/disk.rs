@@ -67,6 +67,21 @@ pub(super) fn save(home: &IonHome, snapshot: &Snapshot) -> io::Result<()> {
     write(home, &snapshot.seed.connection(), &entries)
 }
 
+/// Serialize the freshness check and rename across CLI and picker processes.
+/// The cache entry itself changes inode at every publication.
+pub(super) fn publication_lock(home: &IonHome, key: &impl Serialize) -> io::Result<fs::File> {
+    let path = path(home, key)?.with_extension("lock");
+    ion_session::sqlite::create_private_dir_all(&home.path().join("model-cache"))?;
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 pub(super) fn write(
     home: &IonHome,
     key: &impl Serialize,

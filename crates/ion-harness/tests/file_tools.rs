@@ -698,6 +698,22 @@ async fn fuzzy_edits_preserve_the_boundary_before_a_whitespace_only_line() {
 }
 
 #[tokio::test]
+async fn edits_do_not_fold_compatibility_characters() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    for (src, old) in [("x²", "x2"), ("x2", "x²"), ("ﬃ", "ffi")] {
+        fs::write(&path, src).unwrap();
+        let args = json!({"path":"file","edits":[{"old_text":old,"new_text":"changed"}]});
+        let err = EditTool::default()
+            .execute(args, ctx(dir.path()))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not found; re-read"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), src);
+    }
+}
+
+#[tokio::test]
 async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
@@ -709,7 +725,7 @@ async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
         std::sync::Arc::new(edit.clone()) as std::sync::Arc<dyn Tool>
     ])
     .unwrap();
-    let args = json!({"path":"file", "edits":[{"old_text":"\u{feff}keep 'ffi' - cafe\u{301}\nleft 'x' right","new_text":"\u{feff}keep 'ffi' - cafe\u{301}\nchanged"}]});
+    let args = json!({"path":"file", "edits":[{"old_text":"\u{feff}keep 'ﬃ' - café\nleft 'x' right","new_text":"\u{feff}keep 'ﬃ' - café\nchanged"}]});
     catalog.validate("edit", &args).unwrap();
     catalog
         .get("edit")
@@ -724,7 +740,7 @@ async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
 
     fs::write(&path, "left ‘ﬃ’ right\n").unwrap();
     edit.execute(
-        json!({"path":"file","edits":[{"old_text":"'ffi'","new_text":"'new'"}]}),
+        json!({"path":"file","edits":[{"old_text":"'ﬃ'","new_text":"'new'"}]}),
         ctx(cwd),
     )
     .await

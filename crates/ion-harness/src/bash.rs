@@ -100,14 +100,12 @@ impl Tool for BashTool {
         let (action, verb) = if args["stop"] == true {
             ("stop", "request stop")
         } else if let Some(input) = args["stdin"].as_str() {
-            (
-                "send input",
-                if input.is_empty() {
-                    "close input"
-                } else {
-                    "send input"
-                },
-            )
+            let action = if input.is_empty() {
+                "close input"
+            } else {
+                "send input"
+            };
+            (action, action)
         } else if args["yield_ms"].as_u64() == Some(0) {
             ("poll", "collect")
         } else {

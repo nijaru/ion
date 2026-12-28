@@ -156,29 +156,33 @@ impl AuthStore {
     }
 
     pub fn status(&self) -> AuthStatus {
-        self.check_status().unwrap_or_else(|err| match err {
-            AuthError::UnsafeStorage(reason) => AuthStatus::UnsafeStorage(reason.into()),
-            _ => AuthStatus::UnsafeStorage("cannot read auth.json".into()),
-        })
+        self.snapshot()
+            .map(|(status, _)| status)
+            .unwrap_or_else(|err| match err {
+                AuthError::UnsafeStorage(reason) => AuthStatus::UnsafeStorage(reason.into()),
+                _ => AuthStatus::UnsafeStorage("cannot read auth.json".into()),
+            })
     }
 
-    fn check_status(&self) -> Result<AuthStatus, AuthError> {
-        let Some(mut rec) = self.read()?.openai_codex else {
-            return Ok(AuthStatus::SignedOut);
+    pub(crate) fn snapshot(&self) -> Result<(AuthStatus, BTreeMap<String, String>), AuthError> {
+        let mut doc = self.read()?;
+        let Some(mut rec) = doc.openai_codex else {
+            return Ok((AuthStatus::SignedOut, doc.api_keys));
         };
         if rec.refresh_in_flight.is_some() {
             // A provider may bind the account while another writer is busy.
             // ensure_fresh rechecks the fence under the lock before use.
             if self.refresh_busy()? {
-                return Ok(rec.refresh_due());
+                return Ok((rec.refresh_due(), doc.api_keys));
             }
             // The writer may have finished since the first read.
-            let Some(latest) = self.read()?.openai_codex else {
-                return Ok(AuthStatus::SignedOut);
+            doc = self.read()?;
+            let Some(latest) = doc.openai_codex else {
+                return Ok((AuthStatus::SignedOut, doc.api_keys));
             };
             rec = latest;
         }
-        Ok(if let Some(reason) = rec.relogin() {
+        let status = if let Some(reason) = rec.relogin() {
             AuthStatus::ReLoginRequired(reason.into())
         } else if rec.is_fresh() {
             AuthStatus::Ready {
@@ -189,7 +193,8 @@ impl AuthStore {
             AuthStatus::ReLoginRequired(NO_REFRESH.into())
         } else {
             rec.refresh_due()
-        })
+        };
+        Ok((status, doc.api_keys))
     }
 
     pub async fn save_login(&self, tok: LoginTokens) -> Result<(), AuthError> {

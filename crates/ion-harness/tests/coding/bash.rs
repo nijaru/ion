@@ -3,6 +3,19 @@ use ion_harness::BashTool;
 
 use super::*;
 
+#[test]
+fn empty_stdin_records_close_input_in_both_control_labels() {
+    let facts = BashTool::default().facts(&json!({"command_id":"job", "stdin":""}));
+    assert_eq!(
+        facts,
+        ion_session::ToolFacts::Control {
+            id: "job".into(),
+            target: "close input job".into(),
+            operator_label: "Command job · close input".into()
+        }
+    );
+}
+
 #[tokio::test]
 async fn bash_detaches_from_the_controlling_terminal() {
     let dir = tempdir().unwrap();

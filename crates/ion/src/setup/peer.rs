@@ -25,38 +25,73 @@ pub(super) fn identity(peer: &AcpProvider) -> Result<String> {
     ))
 }
 
-/// Qualify an agent-local model without probing a peer or changing the native default.
-pub(super) fn agent_model(
-    cfg: &Config,
-    agent: &str,
-    model: Option<&str>,
-) -> Result<Option<String>> {
-    let mut saved = cfg.default_model.iter().chain(&cfg.last_model);
-    if agent == "ion" {
-        let native = |id: &str| {
-            !id.split_once('/')
-                .is_some_and(|(p, _)| provider(cfg, p).is_some())
-        };
-        if model.is_some_and(|id| !native(id)) {
-            return Err(input("--agent ion requires a native model").into());
+/// An owner constraint is independent of an explicit model query.
+pub(super) enum Agent<'a> {
+    Native(&'a Config),
+    Peer(&'a AcpProvider),
+}
+
+impl<'a> Agent<'a> {
+    pub fn lookup(cfg: &'a Config, id: &str) -> Result<Self> {
+        if id == "ion" {
+            return Ok(Self::Native(cfg));
         }
-        return Ok(model
-            .map(str::to_owned)
-            .or_else(|| saved.find(|id| native(id)).cloned()));
+        let peer = cfg
+            .acp
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| input(format!("Unknown agent {id}; configure it with /agent")))?;
+        Ok(Self::Peer(peer))
     }
-    let peer = provider(cfg, agent)
-        .ok_or_else(|| input(format!("Unknown agent {agent}; configure it with /agent")))?;
-    let prefix = format!("{}/", peer.id);
-    if let Some(model) = model {
-        let local = model.strip_prefix(&prefix).unwrap_or(model);
-        return Ok(Some(format!("{prefix}{local}")));
+
+    fn owns(&self, provider: &str) -> bool {
+        match self {
+            Self::Native(cfg) => !cfg.acp.iter().any(|p| p.id == provider),
+            Self::Peer(peer) => peer.id == provider,
+        }
     }
-    Ok(Some(
-        saved
-            .find(|id| id.starts_with(&prefix))
+
+    pub fn accepts(&self, saved: &ion_session::sqlite::ReopenIdentity) -> Result<bool> {
+        if !saved
+            .model
+            .as_ref()
+            .is_some_and(|m| self.owns(&m.provider.0))
+        {
+            return Ok(false);
+        }
+        Ok(match (&saved.agent, self) {
+            (None, _) => true,
+            (Some(binding), Self::Peer(peer)) => binding.peer_id == identity(peer)?,
+            (Some(_), Self::Native(_)) => false,
+        })
+    }
+
+    pub fn qualify(&self, spec: &str) -> Result<String> {
+        match self {
+            Self::Native(_) if spec.split_once('/').is_some_and(|(p, _)| !self.owns(p)) => {
+                Err(input("--agent ion requires a native model").into())
+            }
+            Self::Peer(peer) if !spec.starts_with(&format!("{}/", peer.id)) => {
+                Ok(format!("{}/{spec}", peer.id))
+            }
+            _ => Ok(spec.to_owned()),
+        }
+    }
+
+    pub fn default_model(&self, cfg: &Config) -> Option<String> {
+        cfg.default_model
+            .iter()
+            .chain(&cfg.last_model)
+            .find(|id| id.split_once('/').is_some_and(|(p, _)| self.owns(p)))
             .cloned()
-            .unwrap_or_else(|| format!("{prefix}{}", ion_agent::AGENT_DEFAULT_MODEL)),
-    ))
+            .or_else(|| match self {
+                Self::Native(cfg) => cfg
+                    .routes()
+                    .next()
+                    .map(|r| format!("{}/{}", r.provider, r.model)),
+                Self::Peer(peer) => Some(format!("{}/{}", peer.id, ion_agent::AGENT_DEFAULT_MODEL)),
+            })
+    }
 }
 
 /// Only the terminal's connected session can supply live choices. Never persist
@@ -121,7 +156,9 @@ pub(super) fn meta(cfg: &Config, id: &str, catalog: Option<&AcpCatalog>) -> Mode
     });
     ModelMeta {
         default_effort: cfg.acp_effort(id),
-        efforts: route.map(|r| r.enabled_efforts.iter().copied().collect()),
+        efforts: route
+            .and_then(|r| r.enabled_efforts)
+            .map(|levels| levels.iter().copied().collect()),
         ..Default::default()
     }
 }
@@ -140,11 +177,10 @@ pub(super) fn select(
     let Some(peer) = provider(cfg, provider_id) else {
         return Ok(None);
     };
-    let catalog = acp::cached(home, &peer);
     let (id, suffix) = if literal {
         (spec, None)
     } else {
-        let ids: Vec<_> = catalog
+        let ids: Vec<_> = acp::cached(home, &peer)
             .iter()
             .flat_map(AcpCatalog::routes)
             .map(|r| format!("{provider_id}/{}", r.model))
@@ -162,13 +198,12 @@ pub(super) fn select(
     {
         return Err(input("invalid ACP model ID").into());
     }
-    let meta = meta(cfg, id, catalog.as_ref());
     Ok(Some(super::startup::Selection {
         model: ModelRef {
             provider: ProviderId(peer.id.clone()),
             model: ModelId(model.into()),
         },
-        source: super::startup::Source::Agent(peer, meta),
+        source: super::startup::Source::Agent(peer, cfg.acp_effort(id)),
         effort: suffix,
         notice: None,
     }))

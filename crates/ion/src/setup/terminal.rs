@@ -221,13 +221,10 @@ impl TuiHost for Host<'_> {
 
     fn agent_model(&self, id: &str) -> Result<String, String> {
         let cfg = self.load_config().map_err(|err| err.to_string())?;
-        if let Some(model) = super::peer::agent_model(&cfg, id, None).map_err(|e| e.to_string())? {
-            return Ok(model);
-        }
         let setup = super::startup::launch(
             &self.setup.home,
             &cfg,
-            Some("ion"),
+            Some(id),
             None,
             None,
             super::startup::Mode::Terminal,

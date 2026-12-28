@@ -4,7 +4,7 @@ use std::{
 };
 
 use ion_harness::{
-    auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
+    auth::{AuthStatus, CODEX_PROVIDER_ID},
     config::{
         CompactionSettings, Credential, IonHome, PROVIDERS, Provider, Route, UiSettings,
         WorktreeSettings,
@@ -34,7 +34,7 @@ enum CatalogModel<'a> {
         model: &'a str,
         name: &'a str,
         model_option: Option<&'a str>,
-        enabled_efforts: &'a [ion_ai::Effort],
+        enabled_efforts: Option<&'a [ion_ai::Effort]>,
     },
 }
 
@@ -55,11 +55,12 @@ pub async fn models(json: bool, refresh_acp: bool) -> Result<()> {
     let saved: Vec<_> = cfg.routes().collect();
     let catalog: Vec<_> = cfg.catalog().collect();
     let peers = setup::acp_catalogs(&home, &cfg, refresh_acp).await;
+    let mut credentials = home.catalog_credentials()?;
     let mut models = Vec::new();
     for route in &catalog {
         models.push(CatalogModel::Endpoint(Model {
             item: route,
-            credential: home.route_credential(route)?,
+            credential: credentials.get(&route.provider, route.credential_env()),
         }));
     }
     for peer in &peers {
@@ -76,24 +77,20 @@ pub async fn models(json: bool, refresh_acp: bool) -> Result<()> {
         acp_providers: peers.iter().map(|p| p.provider.id.as_str()).collect(),
         providers: PROVIDERS
             .iter()
-            .map(|p| {
-                Ok(Model {
-                    item: p,
-                    credential: home.provider_credential(p)?,
-                })
+            .map(|p| Model {
+                item: p,
+                credential: credentials.get(p.id, p.api_key_env),
             })
-            .collect::<Result<_>>()?,
+            .collect(),
         routes: saved
             .iter()
-            .map(|r| {
-                Ok(Model {
-                    item: r,
-                    credential: home.route_credential(r)?,
-                })
+            .map(|r| Model {
+                item: r,
+                credential: credentials.get(&r.provider, r.credential_env()),
             })
-            .collect::<Result<_>>()?,
+            .collect(),
         models,
-        codex_auth: AuthStore::new(home).status(),
+        codex_auth: credentials.codex,
     };
     let mut out = io::stdout().lock();
     if json {
@@ -127,7 +124,7 @@ pub async fn models(json: bool, refresh_acp: bool) -> Result<()> {
                     ..
                 } => {
                     write!(out, "{provider}/{model} (ACP)")?;
-                    for level in enabled_efforts {
+                    for level in enabled_efforts.unwrap_or_default() {
                         write!(out, " {}", level.label())?;
                     }
                     writeln!(out)?;

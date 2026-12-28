@@ -641,6 +641,77 @@ async fn restricted_picker_explains_why_peer_cannot_run() {
 }
 
 #[tokio::test]
+async fn agent_only_resume_keeps_the_saved_peer_model_after_default_changes() {
+    let peer = Peer::new();
+    success(run(&mut peer.cmd(&["use", "lab", "two"])).await);
+    success(run(&mut peer.cmd(&["--session", "agent.db", "--prompt", "first"])).await);
+    success(run(&mut peer.cmd(&["use", "lab", "one"])).await);
+    let output = success(
+        run(&mut peer.cmd(&[
+            "--session",
+            "agent.db",
+            "--agent",
+            "lab",
+            "--prompt",
+            "again",
+        ]))
+        .await,
+    );
+    assert_eq!(output.trim(), "two:low finished");
+    assert_eq!(peer.messages("session/load").len(), 1);
+}
+
+#[tokio::test]
+async fn offline_operator_settlement_preserves_peer_binding_without_starting_the_peer() {
+    for bound in [false, true] {
+        let peer = Peer::new();
+        let home = IonHome::new(peer.0.home());
+        success(run(&mut peer.cmd(&["use", "lab", "two"])).await);
+        let path = home.sessions().join("operator.db");
+        let db = path.to_str().unwrap();
+        if bound {
+            success(run(&mut peer.cmd(&["--session", db, "--prompt", "first"])).await);
+            fs::remove_file(peer.0.home().join("wire")).unwrap();
+        }
+        super::recovery::lost_operator(&peer.0, &home, false).await;
+        let history = ion_session::SqliteHistory::open(&path).unwrap();
+        let before = history.reopen_state().unwrap().identity();
+        assert_eq!(before.agent.is_some(), bound);
+        success(run(&mut peer.cmd(&["--session", db, "--no-tools", "--recover-turn", "-p"])).await);
+        let after = history.reopen_state().unwrap().identity();
+        assert_eq!(after.cut, ion_session::sqlite::ReopenCut::Idle);
+        assert_eq!(after.agent, before.agent);
+        assert_eq!(after.model, before.model);
+        assert!(!peer.0.home().join("wire").exists());
+        assert_eq!(fs::read(peer.0.path().join("effects")).unwrap(), b"x");
+    }
+}
+
+#[tokio::test]
+async fn headless_peer_ignores_a_broken_native_summary_route() {
+    let peer = Peer::new();
+    IonHome::new(peer.0.home())
+        .update_config::<_, ConfigError>(|cfg| {
+            cfg.compaction.model = Some("not-a-route".into());
+            Ok(())
+        })
+        .unwrap();
+    let output = success(run(&mut peer.cmd(&["--model", "lab/one", "--prompt", "hello"])).await);
+    assert_eq!(output.trim(), "one:low finished");
+}
+
+#[tokio::test]
+async fn stale_cached_effort_choices_do_not_veto_live_selection() {
+    let peer = Peer::new();
+    fs::write(peer.0.home().join("low-only"), "").unwrap();
+    success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
+    fs::remove_file(peer.0.home().join("low-only")).unwrap();
+    let output =
+        success(run(&mut peer.cmd(&["--model", "lab/one:high", "--prompt", "hello"])).await);
+    assert_eq!(output.trim(), "one:high finished");
+}
+
+#[tokio::test]
 async fn agent_flag_and_controls_show_external_ownership() {
     let peer = Peer::new();
     let printed = success(

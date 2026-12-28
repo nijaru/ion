@@ -27,7 +27,7 @@ pub(super) struct Selection {
 
 pub(super) enum Source {
     Native(Arc<dyn ModelProvider>, Option<Route>),
-    Agent(ion_harness::config::AcpProvider, ion_ui::ModelMeta),
+    Agent(ion_harness::config::AcpProvider, Option<Effort>),
 }
 
 impl Selection {
@@ -63,20 +63,9 @@ impl Selection {
             ion_harness::routes::resolve_effort(explicit, self.effort, self.route(), inherited)?;
         match &self.source {
             Source::Native(client, _) => Ok((ExecutionBackend::Model(client.clone()), effort)),
-            Source::Agent(peer, meta) => {
-                if let Some(level) = effort
-                    && meta.efforts.is_some_and(|set| !set.contains(level))
-                {
-                    return Err(super::input(format!(
-                        "Thinking level {} is unsupported by this model",
-                        level.label()
-                    ))
-                    .into());
-                }
-                let default = meta
-                    .default_effort
-                    .filter(|&e| meta.efforts.is_none_or(|set| set.contains(e)));
-                Ok((super::peer::backend(opts, peer, env)?, effort.or(default)))
+            // Only the live peer can validate effort after switching models.
+            Source::Agent(peer, default) => {
+                Ok((super::peer::backend(opts, peer, env)?, effort.or(*default)))
             }
         }
     }
@@ -91,6 +80,16 @@ pub(super) fn launch(
     mode: Mode,
     opts: &super::Options,
 ) -> Result<Selection> {
+    if mode == Mode::SettleOperator {
+        // No follow-up prompt: record the unknown outcome without activating
+        // any backend. The journal retains its private agent binding.
+        return Ok(Selection::native(
+            unavailable_route(saved.and_then(|s| s.model.clone())),
+            None,
+            None,
+            None,
+        ));
+    }
     let Some(agent) = agent else {
         let selected = resolve(home, cfg, model, saved, mode)?;
         // A saved default must not lock a restricted launch out of /model.
@@ -110,25 +109,22 @@ pub(super) fn launch(
         }
         return Ok(selected);
     };
-    let spec = super::peer::agent_model(cfg, agent, model)?;
-    if agent == "ion" && spec.is_none() {
-        // A pinned external route must not win over an explicit native owner.
-        let mut native = cfg.clone();
-        native.default_model = None;
-        native.last_model = None;
-        let first = native
-            .routes()
-            .next()
-            .map(|r| format!("{}/{}", r.provider, r.model));
-        return resolve(
-            home,
-            &native,
-            first.as_deref(),
-            saved.filter(|s| s.cut == ReopenCut::Model),
-            mode,
-        );
+    // --agent constrains the owner, not the model. Keep saved IDs literal,
+    // including those that happen to end in an effort suffix.
+    let owner = super::peer::Agent::lookup(cfg, agent)?;
+    if let Some(spec) = model {
+        return resolve(home, cfg, Some(&owner.qualify(spec)?), saved, mode);
     }
-    resolve(home, cfg, spec.as_deref(), saved, mode)
+    if let Some(session) = saved
+        && (session.cut == ReopenCut::Model || owner.accepts(session)?)
+    {
+        return resolve(home, cfg, None, saved, mode);
+    }
+    // A configured fallback is also an exact ID, not an explicit query.
+    let mut constrained = cfg.clone();
+    constrained.default_model = owner.default_model(cfg);
+    constrained.last_model = None;
+    resolve(home, &constrained, None, None, mode)
 }
 
 pub(super) fn resolve(
@@ -172,14 +168,6 @@ pub(super) fn resolve(
         Err(err) => (None, None, err),
     };
     let unavailable = binding.cloned().or_else(|| route.as_ref().map(model_ref));
-    if mode == Mode::SettleOperator && (unavailable.is_some() || model.is_none()) {
-        return Ok(Selection::native(
-            unavailable_route(unavailable),
-            route,
-            effort,
-            None,
-        ));
-    }
     if mode != Mode::Terminal {
         return Err(err);
     }

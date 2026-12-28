@@ -145,7 +145,7 @@ impl ModelSwitch {
         effort: Option<Effort>,
         tools: Option<ToolUpdate>,
     ) -> Result<Self, String> {
-        let effort = meta.resolve_effort(effort)?;
+        let effort = meta.resolve_effort(&backend, effort)?;
         session
             .set_backend(backend, model, meta.context_window, effort, tools)
             .await
@@ -176,7 +176,16 @@ pub struct ModelMeta {
 }
 
 impl ModelMeta {
-    pub fn resolve_effort(self, effort: Option<Effort>) -> Result<Option<Effort>, String> {
+    pub fn resolve_effort(
+        self,
+        backend: &ion_agent::ExecutionBackend,
+        effort: Option<Effort>,
+    ) -> Result<Option<Effort>, String> {
+        // ACP choices are suggestions until the peer selects the model and
+        // returns its current options. Don't reject an explicit level on cache data.
+        if matches!(backend, ion_agent::ExecutionBackend::Agent(_)) {
+            return Ok(effort.or(self.default_effort));
+        }
         if let Some(level) = effort
             && !self.levels().any(|e| e == Some(level))
         {

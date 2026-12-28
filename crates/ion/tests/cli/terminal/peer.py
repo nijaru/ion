@@ -30,8 +30,9 @@ def text(value):
     update('agent_message_chunk', content=dict(type='text', text=value))
 
 def options():
+    levels = ['low'] if (home / 'low-only').exists() else ['low', 'high']
     return [dict(id=k, type='select', category='model' if k == 'engine' else k,
-                 currentValue=v, options=[dict(value=x, name=x) for x in (models if k == 'engine' else ['low','high'])])
+                 currentValue=v, options=[dict(value=x, name=x) for x in (models if k == 'engine' else levels)])
             for k,v in selected.items() if k == 'engine' or not selected['engine'].startswith('carbon-')]
 
 for line in sys.stdin:

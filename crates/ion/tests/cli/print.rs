@@ -224,6 +224,10 @@ async fn settled_reopen_prefers_the_recorded_model_except_for_an_explicit_overri
         (vec!["-c", "-p", "continue"], "test"),
         (vec!["--session", db, "-p", "resume"], "test"),
         (
+            vec!["--session", db, "--agent", "ion", "-p", "native"],
+            "test",
+        ),
+        (
             vec!["--session", db, "--model", "peer/other", "-p", "override"],
             "other",
         ),

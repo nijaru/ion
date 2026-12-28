@@ -145,13 +145,37 @@ impl Target {
             let mut file = self.open()?.ok_or_else(|| {
                 ToolError::Failed("base digest requires an existing target".into())
             })?;
+            let before = file.metadata()?;
             let mut hash = Sha256::new();
             chunks(&mut file, SCAN_LIMIT, cancel, |buf| hash.update(buf))?;
             if !base.eq_ignore_ascii_case(&format!("{:x}", hash.finalize())) {
                 return Err(ToolError::Failed("base digest mismatch".into()));
             }
+            // The open file can be unchanged while the directory entry now
+            // names a different inode. External writers can still race rename.
+            let current = self
+                .open()?
+                .ok_or_else(|| ToolError::Failed("target disappeared".into()))?;
+            if !same_file(&before, &current.metadata()?)? {
+                return Err(ToolError::Failed(
+                    "target changed during verification".into(),
+                ));
+            }
         }
         Ok(())
+    }
+}
+
+fn lock_publication(lock: File, cancel: &CancellationToken) -> Result<File, ToolError> {
+    loop {
+        check_cancel(cancel)?;
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            Err(fs::TryLockError::Error(err)) => return Err(err.into()),
+        }
     }
 }
 

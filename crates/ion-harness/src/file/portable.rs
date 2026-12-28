@@ -74,6 +74,19 @@ pub(crate) struct Staged<'a> {
 
 impl Staged<'_> {
     pub fn publish(self, base: Option<&str>, cancel: &CancellationToken) -> Result<(), ToolError> {
+        use sha2::{Digest, Sha256};
+        // Reuse a bounded pool outside the workspace. Unlinking a slot while
+        // another process has opened it would split the lock across two files.
+        let dir = std::env::temp_dir().join("ion-publication");
+        fs::create_dir_all(&dir)?;
+        let slot = Sha256::digest(self.target.path.as_os_str().as_encoded_bytes())[0];
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(format!("{slot:02x}.lock")))?;
+        let _guard = super::lock_publication(lock, cancel)?;
         self.target.verify_base(base, cancel)?;
         check_cancel(cancel)?;
         self.tmp

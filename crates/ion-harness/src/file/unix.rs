@@ -151,6 +151,17 @@ impl Staged<'_> {
         base: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<(), ToolError> {
+        // Lock the pinned parent inode, not the file we're about to replace.
+        // A separate open (not dup) releases the lock on drop, including on
+        // errors. Never hold two directory locks during a multi-file edit.
+        let dir = openat(
+            &self.target.dir,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from)?;
+        let guard = super::lock_publication(dir.into(), cancel)?;
         self.target.verify_base(base, cancel)?;
         check_cancel(cancel)?;
         renameat(
@@ -161,6 +172,7 @@ impl Staged<'_> {
         )
         .map_err(io::Error::from)?;
         self.tmp.name.clear();
+        drop(guard);
         self.target
             .dir
             .sync_all()
@@ -227,6 +239,65 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn competing_processes_cannot_publish_the_same_base_twice() {
+        use sha2::{Digest, Sha256};
+        use std::process::Command;
+
+        // Give both processes enough data to overlap digest scans without the lock.
+        let original = vec![b'x'; 1024 * 1024];
+        const CHILD: &str = "ION_TEST_DIGEST_WRITER";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let cancel = CancellationToken::new();
+            let target = Target::new(Path::new(&path), false, &cancel).unwrap();
+            let stage = target.stage(b"child", &cancel).unwrap();
+            let digest = format!("{:x}", Sha256::digest(&original));
+            // Both stages are ready before the parent releases the barrier.
+            println!("ready");
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            match stage.publish(Some(&digest), &cancel) {
+                Ok(()) => println!("published"),
+                Err(ToolError::Failed(msg)) if msg == "base digest mismatch" => println!("stale"),
+                result => panic!("unexpected publication: {result:?}"),
+            }
+            return;
+        }
+        use std::{
+            io::{BufRead, BufReader},
+            process::Stdio,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("target");
+        fs::write(&path, original).unwrap();
+        let mut children = [(); 2].map(|_| {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "file::unix::tests::competing_processes_cannot_publish_the_same_base_twice",
+                    "--nocapture",
+                ])
+                .env(CHILD, &path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+            assert!(lines.any(|line| line.unwrap().ends_with("ready")));
+            (child, lines)
+        });
+        for (child, _) in &mut children {
+            drop(child.stdin.take());
+        }
+        let mut results = children.map(|(mut child, mut lines)| {
+            let result = lines.next().unwrap().unwrap();
+            assert!(child.wait().unwrap().success());
+            result
+        });
+        results.sort();
+        assert_eq!(results, ["published", "stale"]);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn scoped_target_rejects_a_replaced_parent_after_queue_resolution() {

@@ -104,7 +104,7 @@ impl Options {
         &mut self,
         cfg: &CompactionSettings,
         route_window: Option<u64>,
-        routes: Arc<dyn SubagentRoutes>,
+        routes: Option<Arc<dyn SubagentRoutes>>,
     ) -> io::Result<()> {
         let t = &mut self.tuning;
         t.system_prompt = t.system_prompt.take().map(prompt_text).transpose()?;
@@ -116,21 +116,24 @@ impl Options {
         &mut self,
         cfg: &CompactionSettings,
         route_window: Option<u64>,
-        routes: Arc<dyn SubagentRoutes>,
+        routes: Option<Arc<dyn SubagentRoutes>>,
     ) -> io::Result<()> {
         let window = context_window(self.tuning.context_window, route_window, cfg);
         let t = &self.tuning;
-        let enabled = cfg.enabled && !t.no_compaction;
+        // Auto-compaction is a live toggle. Keep the native summarizer ready
+        // even when initially off. External agents own their context instead.
+        let enabled = routes.is_some() && cfg.enabled && !t.no_compaction;
         let (source, model) = match &t.compaction_model {
             Some(spec) => ("--compaction-model", Some(spec)),
             None => (
                 "config.json: compaction.model",
-                cfg.model.as_ref().filter(|_| enabled),
+                cfg.model.as_ref().filter(|_| !t.no_compaction),
             ),
         };
         self.compaction = CompactionPolicy {
             enabled,
-            hints: !t.no_compaction
+            hints: routes.is_some()
+                && !t.no_compaction
                 && !t.no_tools
                 && !t.no_compaction_hints
                 && (t.compaction_hints || cfg.hints),
@@ -138,7 +141,8 @@ impl Options {
             reserve_tokens: cfg.reserve_tokens,
             keep_recent_tokens: cfg.keep_recent_tokens,
             summarizer: model
-                .map(|spec| {
+                .zip(routes)
+                .map(|(spec, routes)| {
                     routes
                         .resolve(spec)
                         .map_err(|err| input(format!("{source}: {spec:?}: {err}")))
@@ -345,7 +349,8 @@ mod tests {
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
             let mut opts = Options::new(&cli, Default::default());
-            opts.prepare(&cfg, route_window, Arc::new(Routes)).unwrap();
+            opts.prepare(&cfg, route_window, Some(Arc::new(Routes)))
+                .unwrap();
             let p = opts.compaction;
             assert_eq!(p.context_window, Some(window));
             assert_eq!(
@@ -414,7 +419,7 @@ mod tests {
         };
         setup
             .opts
-            .prepare(&setup.cfg.compaction, None, setup.routes(false))
+            .prepare(&setup.cfg.compaction, None, Some(setup.routes(false)))
             .unwrap();
         let (rt, _) = setup.runtime(cwd.clone(), None).unwrap();
         let p = rt.profile();

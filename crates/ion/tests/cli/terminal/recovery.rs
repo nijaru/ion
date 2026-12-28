@@ -10,7 +10,11 @@ use super::{
     *,
 };
 
-async fn lost_operator(cli: &Cli, home: &IonHome, prior_prompt: bool) -> (PathBuf, ModelRef) {
+pub(super) async fn lost_operator(
+    cli: &Cli,
+    home: &IonHome,
+    prior_prompt: bool,
+) -> (PathBuf, ModelRef) {
     let model = ModelRef {
         provider: ProviderId("local".into()),
         model: ModelId("a".into()),

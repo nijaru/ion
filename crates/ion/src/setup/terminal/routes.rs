@@ -294,7 +294,9 @@ impl Host<'_> {
         setup.backend = backend;
         setup.model = model;
         setup.opts.tuning = self.tuning.borrow().clone();
-        setup.opts.effort = meta.resolve_effort(target.options.effort).map_err(input)?;
+        setup.opts.effort = meta
+            .resolve_effort(&setup.backend, target.options.effort)
+            .map_err(input)?;
         // A handoff changes conversation ownership, not the checkout. Even a
         // --worktree launch must keep uncommitted edits and the exact subdirectory.
         setup.opts.worktree = Some(false);
@@ -304,7 +306,7 @@ impl Host<'_> {
         setup.opts.prepare_compaction(
             &setup.cfg.compaction,
             meta.context_window,
-            setup.routes(true),
+            Some(setup.routes(true)),
         )?;
         let open = crate::setup::Open {
             cwd: Some(settings.cwd),
@@ -421,9 +423,6 @@ impl Host<'_> {
         if let Some(peer) = peer::provider(&cfg, provider) {
             let key = route_id(model);
             let meta = self.peer_meta(&cfg, &peer, &key);
-            if effort.is_some_and(|e| meta.efforts.is_some_and(|levels| !levels.contains(e))) {
-                return Err("Unsupported ACP thinking level".into());
-            }
             return self.remember_peer(
                 &peer,
                 &key,

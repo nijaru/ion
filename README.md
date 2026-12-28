@@ -309,7 +309,10 @@ ion --model antigravity/gemini-4-neon --thinking high --prompt "Review this diff
 ```
 
 Plain `ion models` stays offline. `--json` lists `acp_providers` and marks
-their models with `"backend":"acp"`. `/model` (`Ctrl+L`) shows cached choices
+their models with `"backend":"acp"`. For ACP, `enabled_efforts: null` means
+unknown and `[]` means the selected model offered no supported levels. Ion
+checks explicit levels with the live peer after selecting the model.
+`/model` (`Ctrl+L`) shows cached choices
 when disconnected and live choices when connected. Opening it never starts
 an agent. `Ctrl+P` stays within the current agent or cycles native models.
 
@@ -533,6 +536,7 @@ The picker shows the 50 most recent sessions first. Choose **Load more sessionsâ
 turn, whichever came later. Shell commands don't change it. Ion resolves the route
 exactly against current settings, never by fuzzy search. If two local endpoints
 advertise the same provider/model ID, select the intended endpoint with `ion use` first.
+`--agent` alone keeps a saved model owned by that agent, even if its default has changed.
 `--model` overrides the choice for a settled session, not an interrupted turn's authority.
 `/resume` resolves thinking effort like a fresh launch: `--thinking`, then an explicit
 model suffix, then the model's saved default. It doesn't carry over a session-only

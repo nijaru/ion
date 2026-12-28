@@ -59,7 +59,7 @@ done"#;
     assert_eq!(acp.len(), 2);
     assert_eq!(acp[0]["model"], "vendor/model-high");
     assert_eq!(acp[0]["model_option"], "engine");
-    assert_eq!(acp[0]["enabled_efforts"], json!([]));
+    assert_eq!(acp[0]["enabled_efforts"], Value::Null);
     assert_eq!(acp[1]["model"], "gemini-4-neon");
     assert_eq!(acp[1]["enabled_efforts"], json!(["Low", "High"]));
     assert!(

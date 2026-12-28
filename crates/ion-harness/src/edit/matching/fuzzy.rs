@@ -1,9 +1,5 @@
-use std::ops::Range;
-
-use unicode_normalization::char::{
-    canonical_combining_class as class, compose, decompose_compatible,
-};
-
+// Only fold spaces and punctuation. Compatibility normalization also
+// conflates distinct identifiers, numbers and mathematical expressions.
 pub(super) fn fold(c: char) -> char {
     match c {
         '\u{2018}'..='\u{201b}' => '\'',
@@ -14,92 +10,27 @@ pub(super) fn fold(c: char) -> char {
     }
 }
 
-pub(super) enum Map {
-    Ascii,
-    Unicode(Vec<(usize, Option<usize>)>),
-}
+// Record only changes to byte offsets; each folded character still maps
+// to exactly one original character, and matches end on UTF-8 boundaries.
+pub(super) struct Map(Vec<(usize, usize)>);
 
 impl Map {
     pub(super) fn new(src: &str) -> Self {
-        if src.is_ascii() {
-            return Self::Ascii;
-        }
-
-        let mut chars = Vec::new();
-        let mut marks = 0;
+        let mut offsets = Vec::new();
+        let mut removed = 0;
         for (i, c) in src.char_indices() {
-            decompose_compatible(c, |part| {
-                if class(part) == 0 {
-                    sort_marks(&mut chars[marks..]);
-                    marks = chars.len() + 1;
-                }
-                chars.push((part, i..i + c.len_utf8()));
-            });
-        }
-        sort_marks(&mut chars[marks..]);
-
-        let mut composed: Vec<(char, Range<usize>)> = Vec::new();
-        let mut starter: Option<usize> = None;
-        let mut previous = 0;
-        for (c, span) in chars {
-            let ccc = class(c);
-            if let Some(i) = starter
-                && (previous == 0 || previous < ccc)
-                && let Some(joined) = compose(composed[i].0, c)
-            {
-                let at = &mut composed[i].1;
-                *at = at.start.min(span.start)..at.end.max(span.end);
-                composed[i].0 = joined;
-                continue;
+            let width = fold(c).len_utf8();
+            if width != c.len_utf8() {
+                let end = i - removed + width;
+                removed += c.len_utf8() - width;
+                offsets.push((end, removed));
             }
-            if ccc == 0 {
-                starter = Some(composed.len());
-            }
-            previous = ccc;
-            composed.push((c, span));
         }
-        while composed
-            .last()
-            .is_some_and(|(c, _)| fold(*c).is_whitespace())
-        {
-            composed.pop();
-        }
-
-        // A boundary inside a compatibility expansion or reordered combining sequence
-        // cannot be used to replace a contiguous slice of the original file.
-        let mut right = src.len();
-        let mut map: Vec<_> = composed
-            .iter()
-            .rev()
-            .map(|(_, span)| {
-                right = right.min(span.start);
-                (right, None)
-            })
-            .collect();
-        map.reverse();
-        let mut left = 0;
-        let mut at = 0;
-        for ((c, span), (right, raw)) in composed.into_iter().zip(&mut map) {
-            *raw = (left <= *right).then_some(left);
-            *right = at;
-            at += fold(c).len_utf8();
-            left = left.max(span.end);
-        }
-        map.push((at, Some(left)));
-        Self::Unicode(map)
+        Self(offsets)
     }
 
-    pub(super) fn at(&self, at: usize) -> Option<usize> {
-        match self {
-            Self::Ascii => Some(at),
-            Self::Unicode(map) => map
-                .binary_search_by_key(&at, |&(i, _)| i)
-                .ok()
-                .and_then(|i| map[i].1),
-        }
+    pub(super) fn at(&self, at: usize) -> usize {
+        let n = self.0.partition_point(|&(end, _)| end <= at);
+        at + self.0[..n].last().map_or(0, |&(_, removed)| removed)
     }
-}
-
-fn sort_marks(chars: &mut [(char, Range<usize>)]) {
-    chars.sort_by_key(|&(c, _)| class(c));
 }

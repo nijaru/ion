@@ -719,7 +719,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     assert_eq!(child.effort, Some(Effort::Low));
     setup
         .opts
-        .prepare(&setup.cfg.compaction, route.context_window, routes)
+        .prepare(&setup.cfg.compaction, route.context_window, Some(routes))
         .unwrap();
     let host = Host::new(&setup, setup.tool_scope(), &cli, Default::default());
     assert!(host.read_only());

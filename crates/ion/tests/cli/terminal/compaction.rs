@@ -144,6 +144,39 @@ async fn overflow_fallback_is_visible_after_reopen_and_preserves_the_retry() {
 }
 
 #[tokio::test]
+async fn enabling_compaction_uses_the_configured_summarizer_without_reload() {
+    let (chat, summary) = (listen().await, listen().await);
+    let cli = Cli::new();
+    let mut r = route("summarizer", summary.local_addr().unwrap());
+    r.provider = "summary-local".into();
+    let home = save(&cli, vec![route("chat", chat.local_addr().unwrap()), r]);
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.compaction.enabled = false;
+        cfg.compaction.model = Some("summary-local/summarizer".into());
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--read-only"]));
+    tty.ready().await;
+    tty.send("/settings\r").await;
+    tty.until("Settings (").await;
+    tty.send("Auto-compaction").await;
+    tty.until_visible("Summarize older turns when context runs low")
+        .await;
+    tty.send("\r\x1b[27u\x1b[27u/session\r").await;
+    tty.until("Auto-compaction on").await;
+    tty.send("\x1b[27u").await;
+    settle_before_compact(&mut tty, &chat, "material to summarize\r").await;
+    tty.send("/compact\r").await;
+    let (mut conn, req) = request(&summary).await;
+    assert_eq!(req["model"], "summarizer");
+    say(&mut conn, "summary").await;
+    tty.until_visible("Context compacted").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn settings_change_live_auto_compaction_but_not_cli_overrides() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", "127.0.0.1:1")]);

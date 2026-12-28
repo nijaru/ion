@@ -116,10 +116,20 @@ async fn saved_keys_resolve_offline_without_exposing_secrets() {
         assert_eq!(source, Some(ENV));
         assert_eq!(ep.api_key.as_deref(), Some(ENV_KEY));
     }
+    let mut snapshot = cfg.catalog_credentials().unwrap();
+    assert_eq!(snapshot.get("openai", Some(ENV)), Some(c.clone()));
     route.provider = "custom".into();
     route.api_key_env = None;
     route.endpoint = "http://127.0.0.1:1/v1".into();
     store.save_api_key("custom", KEY.into()).await.unwrap();
+    assert!(snapshot.get("custom", None).is_none());
+    assert!(
+        cfg.catalog_credentials()
+            .unwrap()
+            .get("custom", None)
+            .unwrap()
+            .saved
+    );
     cfg.update_config::<_, ConfigError>(|cfg| {
         cfg.select_route(route.clone());
         Ok(())

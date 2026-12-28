@@ -4,7 +4,7 @@ use ion_ai::http::Endpoint;
 use serde::Serialize;
 
 use super::{ConfigError, IonHome, Provider, Route};
-use crate::auth::{AuthStore, CODEX_PROVIDER_ID};
+use crate::auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Credential {
@@ -14,7 +14,35 @@ pub struct Credential {
     pub saved: bool,
 }
 
+/// Non-secret availability data for a single `models` render.
+pub struct CatalogCredentials {
+    pub codex: AuthStatus,
+    saved: std::collections::BTreeSet<String>,
+    present: std::collections::HashMap<String, bool>,
+}
+
+impl CatalogCredentials {
+    pub fn get(&mut self, provider: &str, env: Option<&str>) -> Option<Credential> {
+        let saved = self.saved.contains(provider);
+        let present = env.is_some_and(|name| {
+            *self
+                .present
+                .entry(name.into())
+                .or_insert_with(|| key(name).is_some())
+        });
+        Credential::describe(provider, env, saved, present)
+    }
+}
+
 impl Credential {
+    fn describe(provider: &str, env: Option<&str>, saved: bool, present: bool) -> Option<Self> {
+        (provider != CODEX_PROVIDER_ID && (env.is_some() || saved)).then(|| Self {
+            env: env.unwrap_or_default().into(),
+            present,
+            saved,
+        })
+    }
+
     pub fn ready(&self) -> bool {
         self.present || self.saved
     }
@@ -44,6 +72,15 @@ impl IonHome {
         Ok(())
     }
 
+    pub fn catalog_credentials(&self) -> Result<CatalogCredentials, ConfigError> {
+        let (codex, keys) = AuthStore::new(self.clone()).snapshot()?;
+        Ok(CatalogCredentials {
+            codex,
+            saved: keys.into_keys().collect(),
+            present: Default::default(),
+        })
+    }
+
     pub fn provider_credential(&self, p: &Provider) -> Result<Option<Credential>, ConfigError> {
         self.credential(p.id, p.api_key_env)
     }
@@ -62,11 +99,12 @@ impl IonHome {
             return Ok(None);
         }
         let saved = self.saved_key(provider)?.is_some();
-        Ok((env.is_some() || saved).then(|| Credential {
-            env: env.unwrap_or_default().into(),
-            present: env.and_then(key).is_some(),
+        Ok(Credential::describe(
+            provider,
+            env,
             saved,
-        }))
+            env.and_then(key).is_some(),
+        ))
     }
 
     pub fn resolve_endpoint(&self, route: &Route) -> Result<Endpoint, ConfigError> {

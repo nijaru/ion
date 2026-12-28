@@ -1,6 +1,6 @@
-use std::{borrow::Cow, collections::BTreeMap};
+use std::collections::BTreeMap;
 
-use ion_ai::{Effort, ModelId, ModelRef, ProviderId};
+use ion_ai::Effort;
 
 use crate::config::{ANTIGRAVITY, AcpProvider};
 
@@ -10,15 +10,13 @@ use crate::config::{ANTIGRAVITY, AcpProvider};
 pub struct AcpCatalog {
     pub provider: AcpProvider,
     option: Option<String>,
-    separate_efforts: Vec<Effort>,
     models: BTreeMap<String, Model>,
 }
 
 #[derive(Debug, Default)]
 struct Model {
     name: String,
-    literal: bool,
-    levels: Vec<Effort>,
+    levels: Option<Vec<Effort>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -28,33 +26,8 @@ pub struct AcpRoute<'a> {
     pub name: &'a str,
     /// Commands don't supply a config ID. Resolve it from the live session.
     pub model_option: Option<&'a str>,
-    pub enabled_efforts: &'a [Effort],
-    bundled: bool,
-    literal: bool,
-}
-
-impl<'a> AcpRoute<'a> {
-    pub fn model_ref(&self) -> ModelRef {
-        ModelRef {
-            provider: ProviderId(self.provider.id.clone()),
-            model: ModelId(self.model.to_owned()),
-        }
-    }
-
-    /// Never send a synthetic family name or guess an unsupported level.
-    pub fn peer_value(&self, effort: Option<Effort>) -> Option<Cow<'a, str>> {
-        match effort {
-            None if self.literal => Some(Cow::Borrowed(self.model)),
-            Some(level) if self.enabled_efforts.contains(&level) => {
-                if self.bundled {
-                    Some(Cow::Owned(format!("{}-{}", self.model, level.label())))
-                } else {
-                    Some(Cow::Borrowed(self.model))
-                }
-            }
-            _ => None,
-        }
-    }
+    /// None means unprobed; an empty slice means no supported levels.
+    pub enabled_efforts: Option<&'a [Effort]>,
 }
 
 fn valid(s: &str) -> bool {
@@ -82,7 +55,6 @@ impl AcpCatalog {
         Self {
             provider,
             option: None,
-            separate_efforts: Vec::new(),
             models: BTreeMap::new(),
         }
     }
@@ -107,32 +79,31 @@ impl AcpCatalog {
             {
                 let model = models.entry(base.to_owned()).or_insert_with(|| Model {
                     name: family_name(name, level).into(),
-                    literal: false,
-                    levels: Vec::new(),
+                    levels: None,
                 });
-                model.levels.push(level);
+                model.levels.get_or_insert_default().push(level);
             } else {
                 let model = models.entry(id.clone()).or_default();
-                model.literal = true;
                 model.name.clone_from(name);
             }
         }
-        for model in models.values_mut() {
-            model.levels = Effort::levels()
-                .filter(|e| model.levels.contains(e))
-                .collect();
+        for levels in models.values_mut().filter_map(|m| m.levels.as_mut()) {
+            *levels = Effort::levels().filter(|e| levels.contains(e)).collect();
         }
         Some(Self {
             provider,
             option,
-            separate_efforts: Vec::new(),
             models,
         })
     }
 
-    /// A peer can offer literal models with a separate select alongside families.
-    pub fn with_efforts(mut self, levels: &[Effort]) -> Self {
-        self.separate_efforts = Effort::levels().filter(|e| levels.contains(e)).collect();
+    /// A separate effort select describes only the current literal model.
+    pub fn with_efforts(mut self, current: &str, levels: &[Effort]) -> Self {
+        if let Some(model) = self.models.get_mut(current) {
+            model
+                .levels
+                .get_or_insert_with(|| Effort::levels().filter(|e| levels.contains(e)).collect());
+        }
         self
     }
 
@@ -142,13 +113,7 @@ impl AcpCatalog {
             model,
             name: &data.name,
             model_option: self.option.as_deref(),
-            enabled_efforts: if data.levels.is_empty() {
-                &self.separate_efforts
-            } else {
-                &data.levels
-            },
-            bundled: !data.levels.is_empty(),
-            literal: data.literal,
+            enabled_efforts: data.levels.as_deref(),
         })
     }
 }

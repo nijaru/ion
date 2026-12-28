@@ -565,6 +565,31 @@ async fn fixed_peer_accepts_default_without_sending_a_model_option() {
 }
 
 #[tokio::test]
+async fn effort_is_validated_against_the_selected_models_live_options() {
+    let (backend, mut peers) = backend("a");
+    let session = RuntimeBuilder::new(backend, route("two"))
+        .effort(Effort::High)
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let run = session.submit(user("do not dispatch")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let req = request(&mut peer, "session/set_config_option").await;
+    assert_eq!(req["params"]["value"], "two");
+    // The initial model advertised high, but switching removed that option.
+    let mut selected = options("two", "low");
+    selected["configOptions"].as_array_mut().unwrap().pop();
+    reply(&mut peer, &req["id"], selected).await;
+    peer.eof().await;
+    assert!(
+        matches!(wait(&run).await.outcome, TurnOutcome::Failed(e) if e.contains("does not offer thinking level high"))
+    );
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn family_without_literal_requires_confirmed_current_or_explicit_effort() {
     for current in ["other", "family-high"] {
         let (backend, mut peers) = backend("a");

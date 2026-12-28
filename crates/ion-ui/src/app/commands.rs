@@ -426,7 +426,13 @@ impl TuiApp {
             Kind::Thinking if args.is_empty() => return self.thinking_menu(),
             Kind::Thinking if !self.can_think() => return,
             Kind::Thinking => {
-                let levels = self.session.snapshot.meta.thinking_choices();
+                // The peer may advertise different choices after model selection.
+                // Keep menus advisory, but forward explicit levels for live validation.
+                let mut meta = self.session.snapshot.meta;
+                if self.session.snapshot.peer().is_some() {
+                    meta.efforts = Some(ion_ai::Effort::levels().collect());
+                }
+                let levels = meta.thinking_choices();
                 let Some(level) = levels
                     .clone()
                     .find(|&l| effort(l).eq_ignore_ascii_case(&args))
@@ -437,7 +443,7 @@ impl TuiApp {
                     ));
                     return;
                 };
-                Action::Think(level.or(self.session.snapshot.meta.effective_default()))
+                Action::Think(level.or(meta.effective_default()))
             }
             Kind::Agent if args.is_empty() => Action::Agents,
             Kind::Agent => Action::Agent(args),
