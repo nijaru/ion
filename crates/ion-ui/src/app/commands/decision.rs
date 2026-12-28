@@ -3,7 +3,7 @@ use std::{ops::Range, sync::Arc};
 use ion_agent::{Decision, DecisionInbox, HumanRequest, RequestKind};
 use uuid::Uuid;
 
-use super::{Choice, Key, MenuKind, PickerRow, TuiApp, prompts::preview};
+use super::{Choice, Key, MenuScreen, PickerRow, TuiApp, prompts::preview};
 use crate::{
     Frame, Style,
     app::keys::*,
@@ -65,11 +65,33 @@ fn row(id: Choice, label: impl Into<String>) -> PickerRow<Choice> {
     }
 }
 
-impl MenuKind {
-    pub(in crate::app) fn request(self) -> Option<Uuid> {
+pub(in crate::app) struct RequestScreen {
+    pub id: Uuid,
+    pub view: RequestView,
+}
+
+impl MenuScreen {
+    pub(in crate::app) fn request(&self) -> Option<&RequestScreen> {
         match self {
-            Self::Question(id) | Self::Review(id) => Some(id),
+            Self::Question(request) | Self::Review(request) => Some(request),
             _ => None,
+        }
+    }
+
+    pub(in crate::app) fn request_mut(&mut self) -> Option<&mut RequestScreen> {
+        match self {
+            Self::Question(request) | Self::Review(request) => Some(request),
+            _ => None,
+        }
+    }
+}
+
+impl super::Menu {
+    fn reset_review(&mut self, size: (u16, u16)) {
+        if matches!(self.screen, MenuScreen::Review(_)) {
+            self.picker.clear_selection();
+            self.warning =
+                (size.0 < 24 || size.1 < 6).then(|| "Enlarge to review (min 24×6)".into());
         }
     }
 }
@@ -194,7 +216,7 @@ impl TuiApp {
         }
         self.decision = next;
         if let Some(menu) = &mut self.menu
-            && menu.kind.request().is_some()
+            && menu.screen.request().is_some()
         {
             // Keep the cancelled editor in place. Never route a buffered
             // reply into a different request or the underlying composer.
@@ -208,39 +230,38 @@ impl TuiApp {
         let Some(prompt) = &mut self.decision else {
             return;
         };
-        let id = prompt.id();
+        let request = RequestScreen {
+            id: prompt.id(),
+            view: RequestView::new(&prompt.request, self.size.0),
+        };
         let draft = std::mem::take(&mut prompt.draft);
-        let (kind, rows) = match prompt.request.kind {
+        let (screen, rows) = match prompt.request.kind {
             RequestKind::Question { .. } => (
-                MenuKind::Question(id),
+                MenuScreen::Question(request),
                 vec![
                     row(Choice::Reply, "Send reply"),
                     row(Choice::Decline, "Decline"),
                 ],
             ),
             RequestKind::Approval { .. } => (
-                MenuKind::Review(id),
+                MenuScreen::Review(request),
                 vec![row(Choice::Deny, "Deny"), row(Choice::Allow, "Allow once")],
             ),
         };
-        self.open_menu(kind, rows, None);
-        self.reflow_request();
+        self.open_menu(screen, rows, None);
         if let Some(menu) = &mut self.menu {
+            menu.reset_review(self.size);
             menu.query = draft;
         }
     }
 
     pub(in crate::app) fn reflow_request(&mut self) {
         if let Some(menu) = &mut self.menu
-            && let Some(id) = menu.kind.request()
-            && let Some(prompt) = self.decision.as_ref().filter(|p| p.id() == id)
+            && let Some(request) = menu.screen.request_mut()
+            && let Some(prompt) = self.decision.as_ref().filter(|p| p.id() == request.id)
         {
-            menu.request = RequestView::new(&prompt.request, self.size.0);
-            if matches!(menu.kind, MenuKind::Review(_)) {
-                menu.picker.clear_selection();
-                menu.warning = (self.size.0 < 24 || self.size.1 < 6)
-                    .then(|| "Enlarge to review (min 24×6)".into());
-            }
+            request.view = RequestView::new(&prompt.request, self.size.0);
+            menu.reset_review(self.size);
         }
     }
 
@@ -248,68 +269,68 @@ impl TuiApp {
     // could still be waiting in the event queue or on the terminal itself.
     pub(in crate::app) fn pending_review(&mut self) -> Option<&mut super::Menu> {
         self.menu.as_mut().filter(|m| {
-            matches!(m.kind, MenuKind::Review(_))
+            matches!(m.screen, MenuScreen::Review(_))
                 && m.picker.selected().is_some()
                 && m.picker.painted_selection().is_none()
         })
     }
 
-    pub(super) fn request_key(&mut self, key: Key) -> bool {
-        let Some(menu) = &mut self.menu else {
-            return false;
+    pub(super) fn request_input(&mut self, key: Key) {
+        let Some(menu) = &mut self.menu else { return };
+        let review = matches!(menu.screen, MenuScreen::Review(_));
+        let Some(request) = menu.screen.request_mut() else {
+            return;
         };
-        let Some(id) = menu.kind.request() else {
-            return false;
-        };
-        let prompt = self.decision.as_mut().filter(|p| p.id() == id);
+        let prompt = self.decision.as_mut().filter(|p| p.id() == request.id);
         if matches!(key, BACK | CANCEL) {
             if let Some(prompt) = prompt {
                 prompt.draft = std::mem::take(&mut menu.query);
             }
             self.menu = None;
-            return true;
+            return;
         }
-        let Some(prompt) = prompt else {
-            return true;
-        };
-        let page = menu.request.page as isize;
-        let review = matches!(menu.kind, MenuKind::Review(_));
-        if review && key != ACCEPT {
+        if prompt.is_none() {
+            return;
+        }
+        let view = &mut request.view;
+        let page = view.page as isize;
+        if review {
             menu.picker.clear_selection();
         }
         match key {
-            Key::PageUp => menu.request.scroll(-page),
-            Key::PageDown => menu.request.scroll(page),
-            Key::Home => menu.request.scroll(-isize::MAX),
-            Key::End => menu.request.scroll(isize::MAX),
+            Key::PageUp => view.scroll(-page),
+            Key::PageDown => view.scroll(page),
+            Key::Home => view.scroll(-isize::MAX),
+            Key::End => view.scroll(isize::MAX),
             // Never arm Allow while part of the command is below the fold.
-            Key::Down if review && !menu.request.at_end() => menu.request.scroll(page),
+            Key::Down if review && !view.at_end() => view.scroll(page),
             Key::Up | Key::Down => {
                 menu.picker.scroll_by(if key == Key::Up { -1 } else { 1 });
             }
-            ACCEPT => {}
-            _ => {
-                menu.key(key);
-            }
+            _ => menu.input(key),
         }
-        if key != ACCEPT {
-            return true;
-        }
-        let Some(row) = menu.picker.painted_selection() else {
-            return true;
+    }
+
+    pub(super) fn respond(&mut self, choice: Choice) {
+        let Some(menu) = &mut self.menu else { return };
+        let Some(request) = menu.screen.request() else {
+            return;
         };
-        let decision = match row.id {
+        let Some(prompt) = self.decision.as_ref().filter(|p| p.id() == request.id) else {
+            return;
+        };
+        let decision = match choice {
             Choice::Reply if menu.warning.is_none() && !menu.query.trim().is_empty() => {
                 Decision::Answer(menu.query.clone())
             }
             Choice::Decline => Decision::Decline,
             Choice::Deny => Decision::Deny,
-            Choice::Allow if self.size.0 >= 24 && self.size.1 >= 6 && menu.request.at_end() => {
+            Choice::Allow if self.size.0 >= 24 && self.size.1 >= 6 && request.view.at_end() => {
                 Decision::AllowOnce
             }
-            _ => return true,
+            _ => return,
         };
-        match prompt.host.respond(id, decision) {
+        match prompt.host.respond(request.id, decision) {
             Ok(()) => {
                 let host = prompt.host.clone();
                 self.menu = None;
@@ -317,6 +338,5 @@ impl TuiApp {
             }
             Err(err) => menu.warning = Some(err.into()),
         }
-        true
     }
 }

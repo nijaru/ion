@@ -1,4 +1,3 @@
-use crate::app::keys::*;
 use ion_ai::Effort;
 
 use super::{Action, TuiApp};
@@ -6,6 +5,7 @@ use crate::{Key, Picker, PickerRow};
 
 mod changes;
 pub(super) mod decision;
+mod dispatch;
 mod executions;
 mod jobs;
 pub(super) use executions::bash_result;
@@ -218,56 +218,46 @@ pub(super) enum Choice {
     Setting(Setting),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum MenuKind {
-    Model,
+pub(super) enum MenuScreen {
+    Models(models::ModelBrowser),
     ModelProvider,
     Speed,
-    Scoped,
+    Scoped(scoped::ScopedBrowser),
     Thinking,
     Settings,
     Providers,
-    Manage,
+    Manage(String),
     Login,
     Logout,
-    Sessions,
+    Sessions(sessions::SessionBrowser),
     Discard,
-    Question(uuid::Uuid),
-    Review(uuid::Uuid),
+    Question(decision::RequestScreen),
+    Review(decision::RequestScreen),
     Fork,
-    Tree,
+    Tree {
+        loading: bool,
+    },
     Prompts,
     Changes,
     Commands,
-    Job(uuid::Uuid),
+    Job {
+        id: uuid::Uuid,
+        detail: Option<String>,
+    },
     ControlInput,
     Help,
     SessionInfo,
 }
 
 pub(super) struct Menu {
-    pub kind: MenuKind,
+    pub screen: MenuScreen,
     pub parent: Option<Box<Menu>>,
     pub picker: Picker<Choice>,
     pub query: String,
     pub(in crate::app) all_rows: Vec<PickerRow<Choice>>,
     pub active: Option<Choice>,
-    pub default_model: Option<Choice>,
-    pub models: super::model_list::Models,
-    loading: bool,
-    token: u64,
-    all_folders: bool,
-    named_only: bool,
-    sessions: sessions::Window,
-    scope: Option<scoped::Draft>,
-    // Only literal, saved lists are safe to edit directly. Keep the displayed snapshot for CAS.
-    favorites: Option<Vec<String>>,
-    restore_models: bool,
-    pub(super) browse_len: usize,
-    pub show_path: bool,
     pub warning: Option<String>,
-    pub detail: Option<String>,
-    pub request: decision::RequestView,
+    token: u64,
 }
 
 impl Choice {
@@ -355,7 +345,7 @@ impl TuiApp {
                 return;
             }
             Kind::Help => {
-                self.open_menu(MenuKind::Help, hotkeys::rows(), None);
+                self.open_menu(MenuScreen::Help, hotkeys::rows(), None);
                 return;
             }
             Kind::Skills => {
@@ -472,7 +462,7 @@ impl TuiApp {
         {
             self.save_switch_draft();
             self.open_menu(
-                MenuKind::Discard,
+                MenuScreen::Discard,
                 vec![
                     PickerRow {
                         id: Choice::Stay,
@@ -568,301 +558,6 @@ impl TuiApp {
                 available: true,
             })
             .collect();
-        self.open_menu(MenuKind::Thinking, rows, Some(Choice::Thinking(active)));
-    }
-
-    pub(super) fn open_menu(
-        &mut self,
-        kind: MenuKind,
-        rows: Vec<PickerRow<Choice>>,
-        active: Option<Choice>,
-    ) {
-        self.disarm();
-        self.menu_token += 1;
-        let mut picker = Picker::default();
-        if kind == MenuKind::Fork {
-            picker.reset_last(rows.clone());
-        } else {
-            picker.reset(rows.clone(), active.as_ref());
-        }
-        let mut models = super::model_list::Models::default();
-        if kind == MenuKind::Model {
-            models.measure_rows(&rows);
-        }
-        let parent = self
-            .menu
-            .take()
-            .filter(|menu| {
-                matches!(
-                    (menu.kind, kind),
-                    (MenuKind::Commands, MenuKind::Job(_))
-                        | (MenuKind::Job(_), MenuKind::ControlInput)
-                        | (MenuKind::Model, MenuKind::Scoped)
-                        | (MenuKind::Model, MenuKind::Providers)
-                        | (MenuKind::Providers, MenuKind::Manage)
-                        | (MenuKind::Manage, MenuKind::Model)
-                )
-            })
-            .map(|mut menu| {
-                menu.picker.invalidate_paint();
-                Box::new(menu)
-            });
-        self.menu = Some(Menu {
-            kind,
-            parent,
-            picker,
-            query: String::new(),
-            browse_len: rows.len(),
-            all_rows: rows,
-            active,
-            default_model: None,
-            models,
-            loading: matches!(kind, MenuKind::Sessions | MenuKind::Model | MenuKind::Tree),
-            token: self.menu_token,
-            all_folders: false,
-            named_only: false,
-            sessions: sessions::Window::default(),
-            scope: None,
-            favorites: None,
-            restore_models: false,
-            show_path: false,
-            warning: None,
-            detail: None,
-            request: Default::default(),
-        });
-        self.scheduler.immediate();
-    }
-
-    pub(super) fn menu_key(&mut self, key: Key) -> bool {
-        if matches!(key, Key::PageUp | Key::PageDown) {
-            self.prepare_picker_page();
-        }
-        if self.request_key(key) {
-            return true;
-        }
-        let Some(menu) = &mut self.menu else {
-            return false;
-        };
-        if matches!(
-            menu.kind,
-            MenuKind::Settings | MenuKind::Model | MenuKind::Scoped
-        ) {
-            self.status = None;
-            menu.warning = None;
-        }
-        if key == BACK && menu.filtered() {
-            menu.key(CLEAR);
-        } else if matches!(key, BACK | CANCEL)
-            || (menu.kind == MenuKind::ModelProvider && matches!(key, SCOPE | PROVIDER))
-        {
-            self.menu = menu.parent.take().map(|mut m| {
-                m.picker.invalidate_paint();
-                *m
-            });
-            if let Some(parent) = self.menu.as_mut().filter(|m| m.kind == MenuKind::Model) {
-                // Rebuild from the cache on return. Only restart an interrupted discovery.
-                parent.restore_models = !parent.loading;
-            }
-        } else if menu.kind == MenuKind::Scoped {
-            if let Some(action) = menu.scope_key(key, &mut self.model_scope) {
-                self.actions.push_back(action);
-            }
-        } else if menu.kind == MenuKind::Model && matches!(key, FAVORITE | MOVE_UP | MOVE_DOWN) {
-            if let Some(action) = menu.favorite(key) {
-                self.actions.push_back(action);
-            }
-        } else if key == EDIT_LIST && menu.kind == MenuKind::Model {
-            self.actions.push_back(Action::ScopedModels);
-        } else if key == PROVIDERS && menu.kind == MenuKind::Model {
-            // Browsing a provider already has a provider list above it. Reuse
-            // that list rather than nesting another copy of the same flow.
-            if let Some(mut manage) = menu.parent.take() {
-                self.menu = manage.parent.take().map(|mut m| {
-                    m.picker.invalidate_paint();
-                    *m
-                });
-                return true;
-            }
-            let preferred = if menu.query.is_empty()
-                && self
-                    .session
-                    .settings
-                    .as_ref()
-                    .is_some_and(|s| !s.model_available)
-            {
-                None
-            } else {
-                menu.provider_id()
-            };
-            self.actions.push_back(Action::Providers(preferred));
-        } else if key == SORT && menu.kind == MenuKind::Sessions {
-            menu.sessions.newest = !menu.sessions.newest;
-            menu.filter(None);
-        } else if key == NAMED && menu.kind == MenuKind::Sessions {
-            menu.named_only = !menu.named_only;
-            menu.query_changed();
-        } else if key == PATH && menu.kind == MenuKind::Sessions {
-            menu.show_path = !menu.show_path;
-        } else if menu.kind == MenuKind::Model && matches!(key, SCOPE | PROVIDER) {
-            self.choose_model_provider();
-        } else if key == SCOPE && menu.kind == MenuKind::Sessions {
-            self.menu_token += 1;
-            menu.token = self.menu_token;
-            menu.all_folders = !menu.all_folders;
-            menu.sessions.reset_scope();
-            menu.loading = true;
-            menu.all_rows.clear();
-            menu.filter(None);
-        } else {
-            if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo) {
-                menu.key(key);
-                return true;
-            }
-            let Some(choice) = menu.key(key) else {
-                return true;
-            };
-            let save = key == SAVE;
-            let action = match choice {
-                Choice::ModelProvider(provider) => {
-                    if let Some(mut parent) = menu.parent.take() {
-                        parent.filter_provider(provider);
-                        self.menu = Some(*parent);
-                    }
-                    return true;
-                }
-                Choice::Model(id) => {
-                    let effort = models::resolve(&menu.all_rows, &menu.query).effort;
-                    let pinned = matches!(&menu.default_model, Some(Choice::Model(default)) if *default == id);
-                    if key == Key::Right {
-                        self.model_options(id, effort, pinned);
-                        return true;
-                    }
-                    Action::Model {
-                        id,
-                        effort,
-                        save: models::model_save(save, pinned),
-                        // Let the host resolve the route's saved speed, as for /model ID.
-                        fast: None,
-                    }
-                }
-                Choice::Pick(mut pick) => {
-                    pick.save |= save;
-                    self.finish_pick(pick);
-                    return true;
-                }
-                Choice::Thinking(level) if matches!(key, SAVE | Key::Backspace) => {
-                    let saved = self.session.meta.marks_default(level);
-                    match level {
-                        Some(_) if save && !saved => {
-                            self.actions.push_back(Action::SaveThinking(level))
-                        }
-                        _ if !save && saved => self.actions.push_back(Action::SaveThinking(None)),
-                        _ => {}
-                    }
-                    return true;
-                }
-                Choice::Thinking(level) => Action::Think(level),
-                Choice::Session(id) => {
-                    self.menu = None;
-                    self.switch_to(Some(id));
-                    return true;
-                }
-                Choice::Stay => {
-                    self.menu = None;
-                    return true;
-                }
-                Choice::Discard(target) => target.map_or(Action::New, Action::Switch),
-                Choice::Reply | Choice::Decline | Choice::Deny | Choice::Allow => return true,
-                Choice::Navigate(target) => std::sync::Arc::unwrap_or_clone(target).select(),
-                Choice::MoreSessions => {
-                    menu.more_sessions();
-                    return true;
-                }
-                Choice::Provider(provider) => {
-                    self.manage_provider(provider);
-                    return true;
-                }
-                Choice::Browse(id) => {
-                    self.browse_provider(id);
-                    return true;
-                }
-                Choice::Connect(id) => Action::Login {
-                    provider: id,
-                    browse: true,
-                },
-                Choice::AddProvider => Action::AddProvider,
-                Choice::Login(id) => Action::Login {
-                    provider: id,
-                    browse: false,
-                },
-                Choice::Logout(id) => Action::Logout(id),
-                Choice::Job(id) => {
-                    self.open_menu(MenuKind::Job(id), vec![], None);
-                    return true;
-                }
-                Choice::SendLine(_) if menu.kind != MenuKind::ControlInput => {
-                    // Keep the typed target on the confirmation row, separate from
-                    // the prompt and its recall, even if the roster changes.
-                    let target = menu.target_label().unwrap_or("Unavailable");
-                    let row = PickerRow {
-                        id: choice,
-                        label: target.to_owned(),
-                        available: true,
-                    };
-                    self.status = None;
-                    self.open_menu(MenuKind::ControlInput, vec![row], None);
-                    if let Some(menu) = &mut self.menu {
-                        menu.detail = Some("Recorded locally · not for secrets".into());
-                    }
-                    return true;
-                }
-                Choice::SendLine(id) => Action::Interact {
-                    id,
-                    input: Some(format!("{}\n", menu.query)),
-                },
-                Choice::CloseInput(id) => Action::Interact {
-                    id,
-                    input: Some(String::new()),
-                },
-                Choice::Collect(id) => Action::Interact { id, input: None },
-                Choice::StopJob(id) => Action::StopJob(id),
-                Choice::Command(id) => {
-                    self.menu = None;
-                    self.set_mode(crate::Mode::Viewer);
-                    let header = self.transcript.operator_source(id).unwrap_or(id);
-                    self.viewport.focus_item(header);
-                    self.open_selected_log(id);
-                    return true;
-                }
-                Choice::Change(id) => {
-                    self.open_change(id, key == REVISE);
-                    return true;
-                }
-                Choice::Recall(recall) => {
-                    self.menu = None;
-                    if !self.composer.recall_entry(recall.entry.clone()) {
-                        self.status = Some(prompts::EDITED_RECALL.into());
-                    }
-                    self.dismiss_complete();
-                    return true;
-                }
-                Choice::Shortcut(_) => return true,
-                Choice::Setting(setting) => {
-                    let requested = match key {
-                        OFF => Some(false),
-                        ON => Some(true),
-                        _ => None,
-                    };
-                    self.change_setting(setting, requested);
-                    return true;
-                }
-            };
-            // Keep the line in its own editor until admission, never the prompt.
-            if !action.sends_line() {
-                self.menu = None;
-            }
-            self.actions.push_back(action);
-        }
-        true
+        self.open_menu(MenuScreen::Thinking, rows, Some(Choice::Thinking(active)));
     }
 }

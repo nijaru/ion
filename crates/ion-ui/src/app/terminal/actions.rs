@@ -227,7 +227,7 @@ async fn session_info(
     host: &impl TuiHost,
     app: &mut TuiApp,
 ) -> Result<(), String> {
-    use crate::app::commands::{Choice, MenuKind};
+    use crate::app::commands::{Choice, MenuScreen};
 
     let settings = session.settings().await.map_err(notice)?;
     let status = session.status_detail().await.map_err(notice)?;
@@ -266,7 +266,7 @@ async fn session_info(
             .map(str::to_owned),
     );
     app.open_menu(
-        MenuKind::SessionInfo,
+        MenuScreen::SessionInfo,
         rows.into_iter()
             .enumerate()
             .map(|(i, label)| crate::PickerRow {

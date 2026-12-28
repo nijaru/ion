@@ -1,6 +1,13 @@
 use super::*;
 use crate::Key;
 
+fn browser(menu: &Menu) -> &ModelBrowser {
+    let MenuScreen::Models(browser) = &menu.screen else {
+        panic!("expected models")
+    };
+    browser
+}
+
 fn rank(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Choice>> {
     rank_in(rows, rows, query)
 }
@@ -168,7 +175,10 @@ fn selection_and_pinning_use_route_defaults_without_staging_options() {
             Ok(catalog),
             Some(Ok(())),
         );
-        app.menu.as_mut().unwrap().default_model = pinned.then(|| Choice::Model(id.into()));
+        let MenuScreen::Models(browser) = &mut app.menu.as_mut().unwrap().screen else {
+            panic!()
+        };
+        browser.default_model = pinned.then(|| Choice::Model(id.into()));
         app.render(
             std::time::Instant::now(),
             &mut crate::ShadowDiff::new(Vec::new()),
@@ -354,6 +364,38 @@ fn scoped_space_requires_paint_and_only_toggles_outside_search() {
 }
 
 #[test]
+fn scoped_edits_wait_for_paint_but_saving_does_not_need_a_match() {
+    use crate::{Action, TermEvent};
+    let mut app = TuiApp::new(80, 24);
+    app.scoped_models(&ScopedHost).unwrap();
+    let all = TermEvent::Key(Key::Ctrl('a'));
+    let mut input = [TermEvent::Paste("local/b".into()), all.clone()].into();
+    app.input(&mut input).unwrap();
+    assert_eq!(input.front(), Some(&all));
+    app.input(&mut input).unwrap();
+    assert!(app.model_scope.is_none());
+
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.step(all, None).unwrap();
+    assert_eq!(
+        app.model_scope.as_deref().unwrap(),
+        ["local/c", "local/a", "local/b"]
+    );
+
+    let save = TermEvent::Key(Key::Ctrl('s'));
+    let mut input = [TermEvent::Paste("-missing".into()), save.clone()].into();
+    app.input(&mut input).unwrap();
+    assert_eq!(input.front(), Some(&save));
+    assert!(app.menu.as_ref().unwrap().picker.is_empty());
+    app.input(&mut input).unwrap();
+    assert!(
+        matches!(app.next_action(), Some(Action::SaveModels { models, .. })
+        if models == ["local/c", "local/a", "local/b"])
+    );
+}
+
+#[test]
 fn discovery_prefers_active_over_default_unless_the_user_moved() {
     for moved in [false, true] {
         let mut app = TuiApp::new(80, 24);
@@ -496,8 +538,8 @@ fn provider_list_can_change_or_clear_a_filter_even_with_no_matches() {
     for (provider, count) in [(Some("lab"), 0), (Some("peer"), 1), (None, 1)] {
         choose_provider(&mut app, provider.unwrap_or("All providers"));
         let menu = app.menu.as_ref().unwrap();
-        assert_eq!(menu.kind, MenuKind::Model);
-        assert_eq!(menu.models.filter.as_deref(), provider);
+        assert!(matches!(menu.screen, MenuScreen::Models(_)));
+        assert_eq!(browser(menu).filter.as_deref(), provider);
         assert_eq!(menu.query, "beta");
         assert_eq!(menu.picker.len(), count);
     }
@@ -626,7 +668,7 @@ fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
         host.0 = models.clone();
         app.scope_saved(&host, models);
         let menu = app.menu.as_ref().unwrap();
-        assert_eq!(menu.models.filter.as_deref(), Some("lab"));
+        assert_eq!(browser(menu).filter.as_deref(), Some("lab"));
         assert_eq!(menu.query, "lab");
         assert_eq!(menu.picker.selected().unwrap().label, "lab/b");
         assert_eq!(menu.picker.position(), Some((position, 2)));
@@ -650,11 +692,18 @@ fn browsing_a_provider_does_not_lock_the_query_to_its_namespace() {
     let mut app = TuiApp::new(80, 24);
     app.providers(&Host, None);
     let mut out = crate::ShadowDiff::new(Vec::new());
-    for kind in [MenuKind::Providers, MenuKind::Manage] {
-        assert_eq!(app.menu.as_ref().unwrap().kind, kind);
-        app.render(std::time::Instant::now(), &mut out).unwrap();
-        app.key(Key::Enter);
-    }
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Providers
+    ));
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(Key::Enter);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Manage(_)
+    ));
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(Key::Enter);
     let rows = vec![row("lab/alpha"), row("peer/beta")];
     app.model_rows(
         &(),
@@ -664,14 +713,17 @@ fn browsing_a_provider_does_not_lock_the_query_to_its_namespace() {
     );
     let menu = app.menu.as_ref().unwrap();
     assert!(menu.query.is_empty());
-    assert_eq!(menu.models.filter.as_deref(), Some("lab"));
+    assert_eq!(browser(menu).filter.as_deref(), Some("lab"));
     assert_eq!(menu.picker.len(), 1);
     choose_provider(&mut app, "peer");
     let menu = app.menu.as_ref().unwrap();
     assert_eq!(menu.picker.len(), 1);
     assert_eq!(menu.picker.selected().unwrap().label, "peer/beta");
     app.key(Key::Escape);
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Manage);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Manage(_)
+    ));
 }
 
 #[test]
@@ -720,11 +772,17 @@ fn choose_provider(app: &mut TuiApp, name: &str) {
     app.key(Key::Tab);
     app.menu.as_mut().unwrap().paste(name);
     app.key(Key::Enter);
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::ModelProvider
+    ));
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.key(Key::Enter);
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Models(_)
+    ));
 }
 
 #[test]
@@ -740,11 +798,11 @@ fn refresh_drops_only_a_vanished_provider_filter() {
     choose_provider(&mut app, "lab");
     load(&mut app, &["lab/other", "peer/beta"], None);
     let menu = app.menu.as_ref().unwrap();
-    assert_eq!(menu.models.filter.as_deref(), Some("lab"));
+    assert_eq!(browser(menu).filter.as_deref(), Some("lab"));
     assert_eq!(menu.picker.len(), 0);
     load(&mut app, &["peer/beta", "peer/other"], Some(Ok(())));
     let menu = app.menu.as_ref().unwrap();
-    assert_eq!(menu.models.filter, None);
+    assert_eq!(browser(menu).filter, None);
     assert_eq!(menu.query, "beta");
     assert_eq!(menu.picker.selected().unwrap().label, "peer/beta");
 }
@@ -818,7 +876,10 @@ fn returning_from_staged_picker_requires_repaint_before_confirming() {
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.step(crate::TermEvent::Key(Key::Right), None).unwrap();
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Thinking);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Thinking
+    ));
     app.render(std::time::Instant::now(), &mut out).unwrap();
 
     let thinking = app.menu.as_ref().unwrap();
@@ -827,19 +888,34 @@ fn returning_from_staged_picker_requires_repaint_before_confirming() {
 
     // Returning to Model stays on Surface::Picker; it must still wait for a fresh paint.
     app.step(crate::TermEvent::Key(Key::Escape), None).unwrap();
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Models(_)
+    ));
     app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Models(_)
+    ));
     app.step(crate::TermEvent::Key(Key::Ctrl('s')), None)
         .unwrap();
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Models(_)
+    ));
 
     app.step(crate::TermEvent::Key(Key::Right), None).unwrap();
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Models(_)
+    ));
     // Once painted and acknowledged, confirmation advances normally.
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.step(crate::TermEvent::Key(Key::Right), None).unwrap();
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Thinking);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Thinking
+    ));
 }
 
 #[test]
@@ -860,19 +936,28 @@ fn cancelling_provider_selection_keeps_highlight_and_clearing_search_keeps_provi
         "local/b"
     );
     app.key(Key::ShiftTab);
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+    assert!(matches!(
+        app.menu.as_ref().unwrap().screen,
+        MenuScreen::Models(_)
+    ));
     for key in [Key::Tab, Key::Ctrl('p'), Key::Escape] {
         app.key(if key == Key::Escape { Key::Tab } else { key });
-        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
+        assert!(matches!(
+            app.menu.as_ref().unwrap().screen,
+            MenuScreen::ModelProvider
+        ));
         app.menu.as_mut().unwrap().paste("offline");
         if key == Key::Escape {
             app.key(key);
             let menu = app.menu.as_ref().unwrap();
-            assert_eq!(menu.kind, MenuKind::ModelProvider);
+            assert!(matches!(menu.screen, MenuScreen::ModelProvider));
             assert!(menu.query.is_empty());
         }
         app.key(key);
-        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
+        assert!(matches!(
+            app.menu.as_ref().unwrap().screen,
+            MenuScreen::Models(_)
+        ));
         assert_eq!(
             app.menu.as_ref().unwrap().picker.selected().unwrap().label,
             "local/b",
@@ -883,13 +968,13 @@ fn cancelling_provider_selection_keeps_highlight_and_clearing_search_keeps_provi
     app.menu.as_mut().unwrap().paste("m1");
     choose_provider(&mut app, "offline");
     assert_eq!(
-        app.menu.as_ref().unwrap().models.filter.as_deref(),
+        browser(app.menu.as_ref().unwrap()).filter.as_deref(),
         Some("offline")
     );
     // Only clearing the provider filter returns to ready-only browsing.
     app.key(Key::Ctrl('u'));
     let menu = app.menu.as_ref().unwrap();
-    assert_eq!(menu.models.filter.as_deref(), Some("offline"));
+    assert_eq!(browser(menu).filter.as_deref(), Some("offline"));
     assert_eq!(menu.picker.selected().unwrap().label, "offline/m1");
     choose_provider(&mut app, "All providers");
     assert_eq!(app.menu.as_ref().unwrap().picker.len(), 2);
@@ -944,7 +1029,7 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     // Right opens options without committing to a pin.
     app.step(crate::TermEvent::Key(Key::Right), None).unwrap();
     let thinking = app.menu.as_ref().unwrap();
-    assert_eq!(thinking.kind, MenuKind::Thinking);
+    assert!(matches!(thinking.screen, MenuScreen::Thinking));
     assert_eq!(thinking.picker.rows()[0].label, "default (high)");
     let selected = thinking.picker.selected().unwrap();
     assert_eq!(selected.label, "high");
@@ -956,13 +1041,17 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     app.step(crate::TermEvent::Key(Key::Ctrl('s')), None)
         .unwrap();
     let speed = app.menu.as_ref().unwrap();
-    assert_eq!(speed.kind, MenuKind::Speed);
+    assert!(matches!(speed.screen, MenuScreen::Speed));
     let selected = speed.picker.selected().unwrap();
     assert_eq!(speed.active.as_ref(), Some(&selected.id));
     assert!(selected.label.starts_with("fast "));
     assert_eq!(speed.picker.rows()[0].label.find("normal usage"), Some(10));
     assert_eq!(selected.label.find("increased usage"), Some(10));
-    let detail = speed.staged().unwrap().lines(speed.kind, 36, 2).join(" | ");
+    let detail = speed
+        .staged()
+        .unwrap()
+        .lines(&speed.screen, 36, 2)
+        .join(" | ");
     assert!(detail.contains("default (high)"), "{detail}");
     assert!(detail.contains("pin default"), "{detail}");
     assert!(!detail.contains("effort"), "{detail}");
@@ -980,7 +1069,7 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         .unwrap()
         .staged()
         .unwrap()
-        .lines(MenuKind::Speed, 36, 2)
+        .lines(&MenuScreen::Speed, 36, 2)
         .join(" | ");
     assert!(detail.contains("low"), "{detail}");
     assert!(!detail.contains("pin default"), "{detail}");
@@ -1082,7 +1171,10 @@ fn model_picker_aligns_providers_across_statuses_and_keeps_cursor_separate() {
     );
     let menu = app.menu.as_mut().unwrap();
     menu.active = Some(Choice::Model(id.into()));
-    menu.default_model = menu.active.clone();
+    let MenuScreen::Models(browser) = &mut menu.screen else {
+        panic!()
+    };
+    browser.default_model = menu.active.clone();
     menu.filter(Some(Choice::Model("openai/gpt".into())));
     for w in [36, 80] {
         let mut frame = crate::Frame::new(w, 2);

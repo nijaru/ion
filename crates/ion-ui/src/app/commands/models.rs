@@ -1,5 +1,97 @@
-use super::{Choice, MenuKind};
-use crate::{PickerRow, TuiApp};
+use super::{Choice, Menu, MenuScreen};
+use crate::{PickerRow, TuiApp, app::model_list::Models};
+
+#[derive(Default)]
+pub(in crate::app) struct ModelBrowser {
+    pub models: Models,
+    pub default_model: Option<Choice>,
+    pub(super) filter: Option<String>,
+    pub(super) navigated: bool,
+    // Length of the cycle-ordered prefix before search and provider filtering.
+    pub promoted: usize,
+    pub browse_len: usize,
+    // Only literal, saved lists are safe to edit directly. Keep the displayed snapshot for CAS.
+    pub(super) favorites: Option<Vec<String>>,
+    discovery: Discovery,
+}
+
+#[derive(Default)]
+enum Discovery {
+    #[default]
+    Loading,
+    Ready,
+    Restore,
+}
+
+impl ModelBrowser {
+    pub(super) fn loading(&self) -> bool {
+        matches!(self.discovery, Discovery::Loading)
+    }
+
+    // Rebuild from cache on return. Only restart an interrupted discovery.
+    pub(super) fn restore(&mut self) {
+        if !self.loading() {
+            self.discovery = Discovery::Restore;
+        }
+    }
+
+    fn source<'a>(&self, rows: &'a [PickerRow<Choice>], query: &str) -> &'a [PickerRow<Choice>] {
+        // An explicit provider search includes offline models even before typing.
+        if self.filter.is_none() && query.trim().is_empty() {
+            &rows[..self.browse_len]
+        } else {
+            rows
+        }
+    }
+
+    pub(super) fn matching_rows(
+        &mut self,
+        rows: &[PickerRow<Choice>],
+        query: &str,
+    ) -> Vec<PickerRow<Choice>> {
+        let source = self.source(rows, query);
+        let mut matches = if query.trim().is_empty() {
+            source.to_vec()
+        } else {
+            rank_in(source, rows, query)
+        };
+        if let Some(provider) = &self.filter {
+            matches.retain(|row| provider_id(row) == Some(provider));
+        }
+        self.models.measure_rows(&matches);
+        matches
+    }
+
+    fn has_filter_provider(&self, rows: &[PickerRow<Choice>]) -> bool {
+        self.filter
+            .as_deref()
+            .is_some_and(|id| rows.iter().any(|r| provider_id(r) == Some(id)))
+    }
+}
+
+fn provider_id(row: &PickerRow<Choice>) -> Option<&str> {
+    match &row.id {
+        Choice::Model(id) => id.split_once('/').map(|(p, _)| p),
+        _ => None,
+    }
+}
+
+impl MenuScreen {
+    pub(in crate::app) fn model_list(&self) -> Option<&Models> {
+        match self {
+            Self::Models(b) => Some(&b.models),
+            Self::Scoped(b) => Some(&b.models),
+            _ => None,
+        }
+    }
+
+    pub(in crate::app) fn default_model(&self) -> Option<&Choice> {
+        match self {
+            Self::Models(b) => b.default_model.as_ref(),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::app) struct Pick {
@@ -39,7 +131,12 @@ impl Pick {
         }
     }
 
-    pub(in crate::app) fn lines(&self, kind: MenuKind, room: u16, max_lines: usize) -> Vec<String> {
+    pub(in crate::app) fn lines(
+        &self,
+        screen: &MenuScreen,
+        room: u16,
+        max_lines: usize,
+    ) -> Vec<String> {
         use crate::display::{clip, width};
         if max_lines == 0 || room == 0 {
             return Vec::new();
@@ -68,7 +165,7 @@ impl Pick {
                 clip(suffix.trim_start_matches(" · "), room)
             }
         };
-        let identity = if kind == MenuKind::Thinking {
+        let identity = if matches!(screen, MenuScreen::Thinking) {
             fit_with_suffix("")
         } else {
             let effort = match (self.effort, self.default_effort) {
@@ -100,7 +197,7 @@ impl Pick {
     }
 }
 
-impl super::Menu {
+impl Menu {
     pub(in crate::app) fn staged(&self) -> Option<&Pick> {
         match &self.picker.selected()?.id {
             Choice::Pick(pick) => Some(pick),
@@ -109,27 +206,20 @@ impl super::Menu {
     }
 
     pub(super) fn filter_provider(&mut self, provider: Option<String>) {
+        let MenuScreen::Models(browser) = &mut self.screen else {
+            return;
+        };
         // The explicit filter replaces a known namespace, not a vendor path
         // inside a model ID. Keep the original search text and effort suffix.
         if resolve(&self.all_rows, &self.query).provider.is_some()
             && let Some((_, model)) = self.query.split_once('/')
         {
             self.query = model.to_owned();
-        } else if self.models.filter == provider {
+        } else if browser.filter == provider {
             return;
         }
-        self.models.filter = provider;
+        browser.filter = provider;
         self.query_changed();
-    }
-
-    pub(super) fn model_source(&self) -> &[PickerRow<Choice>] {
-        // A provider filter is an explicit search, even before typing. Its
-        // catalog may be entirely offline until the user signs in.
-        if self.models.filter.is_none() && self.query.trim().is_empty() {
-            &self.all_rows[..self.browse_len]
-        } else {
-            &self.all_rows
-        }
     }
 
     fn provider_options(&self) -> Vec<Option<&str>> {
@@ -146,24 +236,21 @@ impl super::Menu {
             .is_some_and(|first| providers.any(|p| p != first))
     }
 
-    fn has_filter_provider(&self) -> bool {
-        self.models
-            .filter
-            .as_ref()
-            .is_some_and(|id| self.providers().any(|p| p == id))
-    }
-
     fn providers(&self) -> impl Iterator<Item = &str> {
-        self.model_source().iter().filter_map(|r| match &r.id {
-            Choice::Model(id) => id.split_once('/').map(|(p, _)| p),
-            _ => None,
-        })
+        let source = match &self.screen {
+            MenuScreen::Models(browser) => browser.source(&self.all_rows, &self.query),
+            _ => &[],
+        };
+        source.iter().filter_map(provider_id)
     }
 }
 
 impl TuiApp {
     pub(super) fn choose_model_provider(&mut self) {
         let Some(menu) = self.menu.as_ref() else {
+            return;
+        };
+        let MenuScreen::Models(browser) = &menu.screen else {
             return;
         };
         let rows = menu
@@ -175,24 +262,11 @@ impl TuiApp {
                 available: true,
             })
             .collect();
-        self.stage(
-            MenuKind::ModelProvider,
+        self.push_menu(
+            MenuScreen::ModelProvider,
             rows,
-            Some(Choice::ModelProvider(menu.models.filter.clone())),
+            Some(Choice::ModelProvider(browser.filter.clone())),
         );
-    }
-
-    fn stage(&mut self, kind: MenuKind, rows: Vec<PickerRow<Choice>>, active: Option<Choice>) {
-        let parent = self.menu.take().map(|mut menu| {
-            // Returning from a staged picker stays on Surface::Picker; invalidate
-            // the parked parent now so Esc never restores a stale acknowledgement.
-            menu.picker.invalidate_paint();
-            Box::new(menu)
-        });
-        self.open_menu(kind, rows, active);
-        if let Some(menu) = &mut self.menu {
-            menu.parent = parent;
-        }
     }
 
     pub(super) fn model_options(
@@ -204,7 +278,10 @@ impl TuiApp {
         let Some(menu) = self.menu.as_ref() else {
             return;
         };
-        let Some(facts) = menu.models.facts.get(&id) else {
+        let MenuScreen::Models(browser) = &menu.screen else {
+            return;
+        };
+        let Some(facts) = browser.models.facts.get(&id) else {
             return;
         };
         let default_effort = facts.controls.and_then(|m| m.effective_default());
@@ -243,7 +320,7 @@ impl TuiApp {
                     .row(label)
                 })
                 .collect();
-            self.stage(MenuKind::Thinking, rows, active);
+            self.push_menu(MenuScreen::Thinking, rows, active);
             if effort.is_some()
                 && let Some(menu) = &mut self.menu
             {
@@ -289,20 +366,28 @@ impl TuiApp {
             .row(format!("{name:<8}  {usage}"))
         })
         .collect();
-        self.stage(MenuKind::Speed, rows, active);
+        self.push_menu(MenuScreen::Speed, rows, active);
     }
 
     pub(in crate::app) fn browse_provider(&mut self, provider: String) {
-        self.start_models("");
-        if let Some(menu) = &mut self.menu {
-            menu.models.filter = Some(provider);
-        }
+        self.open_models(Some(provider));
+    }
+
+    fn open_models(&mut self, filter: Option<String>) {
+        self.status = None;
+        let browser = ModelBrowser {
+            filter,
+            ..Default::default()
+        };
+        self.open_menu(
+            MenuScreen::Models(browser),
+            Vec::new(),
+            self.current_model(),
+        );
     }
 
     pub(in crate::app) fn start_models(&mut self, query: &str) {
-        let active = self.current_model();
-        self.status = None;
-        self.open_menu(MenuKind::Model, Vec::new(), active);
+        self.open_models(None);
         if let Some(menu) = &mut self.menu {
             menu.paste(query);
         }
@@ -319,9 +404,9 @@ impl TuiApp {
     pub(in crate::app) fn models_request(&self) -> Option<u64> {
         self.menu
             .as_ref()
-            .filter(|menu| match menu.kind {
-                MenuKind::Model => menu.loading || menu.restore_models,
-                MenuKind::Scoped => menu.loading,
+            .filter(|menu| match &menu.screen {
+                MenuScreen::Models(browser) => !matches!(browser.discovery, Discovery::Ready),
+                MenuScreen::Scoped(browser) => browser.loading,
                 _ => false,
             })
             .map(|menu| menu.token)
@@ -336,7 +421,11 @@ impl TuiApp {
         if self.models_request() != Some(token) {
             return;
         }
-        if let Some(menu) = self.menu.as_mut().filter(|m| m.kind == MenuKind::Scoped) {
+        if let Some(menu) = self
+            .menu
+            .as_mut()
+            .filter(|m| matches!(m.screen, MenuScreen::Scoped(_)))
+        {
             // The editor opens with a cached draft; discovery must not re-read its saved baseline.
             if let Some(result) = refresh {
                 menu.refresh_scope(host, result);
@@ -393,7 +482,9 @@ impl TuiApp {
             return;
         };
         self.scheduler.immediate();
-        let restore = std::mem::take(&mut menu.restore_models);
+        let MenuScreen::Models(browser) = &mut menu.screen else {
+            return;
+        };
         let (mut snapshot, mut scoped, favorites) = match rows {
             Ok(rows) => rows,
             Err(err) => {
@@ -403,7 +494,9 @@ impl TuiApp {
                 return;
             }
         };
-        menu.loading = !restore && refresh.is_none();
+        if refresh.is_some() || matches!(browser.discovery, Discovery::Restore) {
+            browser.discovery = Discovery::Ready;
+        }
         menu.warning = refresh.and_then(Result::err);
         // Cycle order can include placeholders for unresolved patterns. Only
         // promote real catalog rows into the favorites prefix.
@@ -413,28 +506,28 @@ impl TuiApp {
         scoped.retain(|r| catalog_ids.contains(&r.id) && seen.insert(r.id.clone()));
         snapshot.rows.retain(|r| seen.insert(r.id.clone()));
         snapshot.offline.retain(|r| seen.insert(r.id.clone()));
-        menu.models.promoted = scoped.len();
+        browser.promoted = scoped.len();
         let browse_len = scoped.len() + snapshot.rows.len();
         let default = host.default_model().map(Choice::Model);
         let (rest, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
         let mut rows = Choice::rows(scoped, Choice::Model);
         rows.extend(rest);
-        menu.favorites = favorites;
-        menu.default_model = default;
-        menu.models.facts = facts;
-        if rows != menu.all_rows || menu.browse_len != browse_len {
+        browser.favorites = favorites;
+        browser.default_model = default;
+        browser.models.facts = facts;
+        if rows != menu.all_rows || browser.browse_len != browse_len {
             let selected = menu
                 .picker
                 .selected()
-                .filter(|_| menu.models.navigated || !menu.query.trim().is_empty())
+                .filter(|_| browser.navigated || !menu.query.trim().is_empty())
                 .map(|row| row.id.clone());
             // Only a catalog refresh can remove a provider. Don't silently
             // fall back to unrelated models while the first results load.
-            let known = menu.has_filter_provider();
-            menu.browse_len = browse_len;
+            let known = browser.has_filter_provider(&menu.all_rows);
+            browser.browse_len = browse_len;
             menu.all_rows = rows;
-            if known && !menu.has_filter_provider() {
-                menu.models.filter = None;
+            if known && !browser.has_filter_provider(&menu.all_rows) {
+                browser.filter = None;
             }
             if let Some(id) = selected {
                 menu.filter(Some(id));
@@ -443,7 +536,7 @@ impl TuiApp {
             }
         } else {
             // Discovery can fill in context windows without changing any IDs.
-            menu.models.measure_rows(menu.picker.rows());
+            browser.models.measure_rows(menu.picker.rows());
         }
     }
 }

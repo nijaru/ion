@@ -8,7 +8,7 @@ use ion_agent::Notice;
 
 use super::{
     Action, Mode, TuiApp, TuiError,
-    commands::{MenuKind, Preference, SKILL, Setting},
+    commands::{MenuScreen, Preference, SKILL, Setting},
     history::shortcuts::Shortcut,
 };
 use crate::{FrameScheduler, Key, TermEvent};
@@ -116,9 +116,7 @@ impl TuiApp {
                         | Ctrl('a' | 'b' | 'e' | 'f' | 'j' | 'k' | 'u' | 'w' | 'y' | '-')
                 ) || (key == EXIT && !self.composer.text().is_empty())
             }
-            Surface::Picker => self.menu.as_ref().is_some_and(|m| {
-                m.filterable() && matches!(key, Char(_) | Backspace | Ctrl('w')) && !m.confirms(key)
-            }),
+            Surface::Picker => self.menu.as_ref().is_some_and(|m| m.repeatable(key)),
             Surface::Viewer => self.search.is_some() && matches!(key, Char(_) | Backspace),
             Surface::Log => {
                 matches!(key, Left | Right | Backspace)
@@ -139,8 +137,9 @@ impl TuiApp {
             event => event,
         };
         let surface = self.surface();
-        // Paste, pointer input and global shortcuts bypass the picker key handler.
-        if !matches!(event, TermEvent::Key(SAVE) if surface == Surface::Picker)
+        // Picker key bindings handle their own save confirmation. Other input
+        // (including paste, pointer events and keys on a covering surface) cancels it.
+        if !matches!(event, TermEvent::Key(_) if surface == Surface::Picker)
             && self
                 .menu
                 .as_mut()
@@ -182,10 +181,9 @@ impl TuiApp {
                 Surface::Viewer => self.paste_search(&text),
                 Surface::Picker => {
                     if let Some(menu) = &mut self.menu
-                        && menu
-                            .kind
-                            .request()
-                            .is_none_or(|id| self.decision.as_ref().is_some_and(|p| p.id() == id))
+                        && menu.screen.request().is_none_or(|request| {
+                            self.decision.as_ref().is_some_and(|p| p.id() == request.id)
+                        })
                     {
                         menu.paste(&text);
                     }
@@ -215,7 +213,8 @@ impl TuiApp {
             TermEvent::PasteAborted | TermEvent::PasteTooLarge
                 if surface == Surface::Picker
                     && let Some(menu) = &mut self.menu
-                    && (menu.kind == MenuKind::ControlInput || menu.kind.request().is_some()) =>
+                    && (matches!(menu.screen, MenuScreen::ControlInput)
+                        || menu.screen.request().is_some()) =>
             {
                 menu.picker.clear_selection();
                 menu.warning = Some("Paste discarded".into());
@@ -234,15 +233,14 @@ impl TuiApp {
                     && !self.inline()
                     && let Some(menu) = &mut self.menu =>
             {
-                if menu.request.len() > 0 {
-                    if matches!(menu.kind, MenuKind::Review(_)) {
+                let review = matches!(menu.screen, MenuScreen::Review(_));
+                if let Some(request) = menu.screen.request_mut() {
+                    if review {
                         menu.picker.clear_selection();
                     }
-                    menu.request.scroll(isize::from(n));
+                    request.view.scroll(isize::from(n));
                 } else {
-                    let before = menu.picker.position();
-                    menu.picker.scroll_by(isize::from(n));
-                    menu.models.navigated |= before != menu.picker.position();
+                    menu.navigate(|picker| picker.scroll_by(isize::from(n)));
                 }
                 true
             }
@@ -280,9 +278,7 @@ impl TuiApp {
         if self.surface() == Surface::Picker
             && let Some(menu) = &self.menu
         {
-            return menu.confirms(*key)
-                || menu.edits_scope(key)
-                || (menu.kind == super::commands::MenuKind::Scoped && *key == SAVE);
+            return menu.confirming(*key);
         }
         self.surface() == Surface::Draft
             && matches!(*key, SEND | QUEUE | COMPLETE)
@@ -465,16 +461,7 @@ impl TuiApp {
             self.image_key(key);
             return true;
         }
-        let toggle_thinking = match surface {
-            Surface::Log => false,
-            Surface::Viewer => false,
-            Surface::Picker => self
-                .menu
-                .as_ref()
-                .is_some_and(|m| m.kind == super::commands::MenuKind::Settings),
-            Surface::Draft => true,
-        };
-        if key == THINKING && toggle_thinking {
+        if key == THINKING && surface == Surface::Draft {
             self.change_setting(Setting::Ui(Preference::ShowThinking), None);
             return true;
         }

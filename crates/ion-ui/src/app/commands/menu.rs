@@ -1,7 +1,86 @@
-use crate::app::keys::*;
+use crate::app::keys::CLEAR;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{Choice, Key, Menu, MenuKind, models};
+use super::{Choice, Key, Menu, MenuScreen, PickerRow, TuiApp, models};
+use MenuScreen::*;
+
+impl TuiApp {
+    pub(in crate::app) fn open_menu(
+        &mut self,
+        screen: MenuScreen,
+        rows: Vec<PickerRow<Choice>>,
+        active: Option<Choice>,
+    ) {
+        if !matches!(
+            (self.menu.as_ref().map(|m| &m.screen), &screen),
+            (Some(Commands), Job { .. })
+                | (Some(Job { .. }), ControlInput)
+                | (Some(Models(_)), Scoped(_) | Providers)
+                | (Some(Providers), Manage(_))
+                | (Some(Manage(_)), Models(_))
+        ) {
+            self.menu = None;
+        }
+        self.push_menu(screen, rows, active);
+    }
+
+    pub(super) fn push_menu(
+        &mut self,
+        mut screen: MenuScreen,
+        rows: Vec<PickerRow<Choice>>,
+        active: Option<Choice>,
+    ) {
+        self.disarm();
+        self.menu_token += 1;
+        let mut picker = crate::Picker::default();
+        if matches!(screen, Fork) {
+            picker.reset_last(rows.clone());
+        } else {
+            picker.reset(rows.clone(), active.as_ref());
+        }
+        if let Models(browser) = &mut screen {
+            browser.browse_len = rows.len();
+            browser.models.measure_rows(&rows);
+        }
+        let parent = self.menu.take().map(|mut menu| {
+            // Returning stays on the picker surface. Never restore its old acknowledgement.
+            menu.picker.invalidate_paint();
+            Box::new(menu)
+        });
+        self.menu = Some(Menu {
+            screen,
+            parent,
+            picker,
+            query: String::new(),
+            all_rows: rows,
+            active,
+            warning: None,
+            token: self.menu_token,
+        });
+        self.scheduler.immediate();
+    }
+}
+
+impl MenuScreen {
+    fn loading(&self) -> bool {
+        match self {
+            Models(browser) => browser.loading(),
+            Scoped(browser) => browser.loading,
+            Sessions(browser) => browser.loading(),
+            Tree { loading } => *loading,
+            _ => false,
+        }
+    }
+
+    pub(in crate::app) fn detail(&self) -> Option<&str> {
+        match self {
+            Manage(detail) => Some(detail),
+            Job { detail, .. } => detail.as_deref(),
+            ControlInput => Some("Recorded locally · not for secrets"),
+            _ => None,
+        }
+    }
+}
 
 impl Menu {
     pub(in crate::app) fn refresh_effort(&mut self, meta: crate::ModelMeta) {
@@ -19,42 +98,37 @@ impl Menu {
 
     pub fn filterable(&self) -> bool {
         !matches!(
-            self.kind,
-            MenuKind::Thinking
-                | MenuKind::Speed
-                | MenuKind::Manage
-                | MenuKind::Discard
-                | MenuKind::Review(_)
-                | MenuKind::Job(_)
+            self.screen,
+            Thinking | Speed | Manage(_) | Discard | Review(_) | Job { .. }
         )
     }
 
     pub(in crate::app) fn filtered(&self) -> bool {
         !self.query.is_empty()
             && self.filterable()
-            && !matches!(self.kind, MenuKind::Question(_) | MenuKind::ControlInput)
+            && !matches!(self.screen, Question(_) | ControlInput)
     }
 
     pub fn placeholder(&self) -> &'static str {
-        match self.kind {
-            MenuKind::Model | MenuKind::Scoped => "Search models…",
-            MenuKind::Settings => "Type to filter · tools display status context",
-            MenuKind::Fork | MenuKind::Prompts => "Search prompts…",
-            MenuKind::Tree => "Search branches and prompts…",
-            MenuKind::Question(_) => "Reply · recorded and sent to the model",
-            MenuKind::ControlInput => "Type one line…",
-            MenuKind::Sessions => "Search sessions…",
-            MenuKind::Help => "Search actions, keys or commands…",
+        match self.screen {
+            Models(_) | Scoped(_) => "Search models…",
+            Settings => "Type to filter · tools display status context",
+            Fork | Prompts => "Search prompts…",
+            Tree { .. } => "Search branches and prompts…",
+            Question(_) => "Reply · recorded and sent to the model",
+            ControlInput => "Type one line…",
+            Sessions(_) => "Search sessions…",
+            Help => "Search actions, keys or commands…",
             _ => "Type to filter…",
         }
     }
 
     pub fn heading(&self, width: u16) -> String {
         let title = self.title();
-        let Some(scope) = &self.scope else {
-            return title;
-        };
-        scope.heading(title, width, self.loading)
+        match &self.screen {
+            Scoped(browser) => browser.draft.heading(title, width, browser.loading),
+            _ => title,
+        }
     }
 
     // Control menus keep the source row frozen while the live roster changes.
@@ -63,39 +137,36 @@ impl Menu {
     }
 
     pub fn title(&self) -> String {
-        let title = match self.kind {
-            MenuKind::Model => "Model",
-            MenuKind::ModelProvider => "Filter by provider",
-            MenuKind::Scoped => "Selected models",
-            MenuKind::Thinking => "Thinking",
-            MenuKind::Speed => "Speed",
-            MenuKind::Settings => "Settings",
-            MenuKind::Providers => "Providers",
-            MenuKind::Manage => return self.provider_id().unwrap_or_default(),
-            MenuKind::Login => "Sign in to a provider",
-            MenuKind::Help => "Shortcuts and commands",
-            MenuKind::SessionInfo => "Session information",
-            MenuKind::Logout => "Remove stored credentials",
-            MenuKind::Sessions if self.named_only && self.all_folders => "Sessions · all · named",
-            MenuKind::Sessions if self.named_only => "Sessions · folder · named",
-            MenuKind::Sessions if self.all_folders => "Sessions · all",
-            MenuKind::Sessions => "Sessions · folder",
-            MenuKind::Fork => "Fork session",
-            MenuKind::Tree => "Session tree",
-            MenuKind::Commands if self.job_count() != 0 => "Commands",
-            MenuKind::Commands => "Command history",
-            MenuKind::Discard => "Discard memory-only conversation?",
-            MenuKind::Question(_) => return "Question".into(),
-            MenuKind::Review(_) => return "Review".into(),
-            MenuKind::Job(_) => "Command controls",
-            MenuKind::ControlInput => return "Send input".into(),
-            MenuKind::Changes => "Recorded edits and writes",
-            MenuKind::Prompts => "Prompt history",
+        let title = match &self.screen {
+            Models(_) => "Model",
+            ModelProvider => "Filter by provider",
+            Scoped(_) => "Selected models",
+            Thinking => "Thinking",
+            Speed => "Speed",
+            Settings => "Settings",
+            Providers => "Providers",
+            Manage(_) => return self.provider_id().unwrap_or_default(),
+            Login => "Sign in to a provider",
+            Help => "Shortcuts and commands",
+            SessionInfo => "Session information",
+            Logout => "Remove stored credentials",
+            Sessions(browser) => browser.title(),
+            Fork => "Fork session",
+            Tree { .. } => "Session tree",
+            Commands if self.job_count() != 0 => "Commands",
+            Commands => "Command history",
+            Discard => "Discard memory-only conversation?",
+            Question(_) => return "Question".into(),
+            Review(_) => return "Review".into(),
+            Job { .. } => "Command controls",
+            ControlInput => return "Send input".into(),
+            Changes => "Recorded edits and writes",
+            Prompts => "Prompt history",
         };
-        let mut title: String = if self.loading {
+        let mut title = if self.screen.loading() {
             format!("{title} (loading)")
         } else if let Some((i, n)) = self.picker.position() {
-            if self.kind == MenuKind::Sessions && self.sessions.has_more_row() {
+            if matches!(&self.screen, Sessions(b) if b.window.has_more_row()) {
                 let shown = n - 1;
                 if i > shown {
                     format!("{title} ({shown} shown)")
@@ -108,62 +179,52 @@ impl Menu {
         } else {
             title.into()
         };
-        if self.kind == MenuKind::Sessions {
-            title.push_str(if self.sessions.newest {
+        match &self.screen {
+            Sessions(browser) => title.push_str(if browser.window.newest {
                 " · Newest created"
             } else {
                 " · Recent activity"
-            });
-        }
-        if let Some(provider) = &self.models.filter {
-            title.push_str(" · ");
-            title.push_str(provider);
+            }),
+            Models(browser) => {
+                if let Some(provider) = &browser.filter {
+                    title.push_str(" · ");
+                    title.push_str(provider);
+                }
+            }
+            _ => {}
         }
         title
     }
 
     pub fn description(&self) -> Option<&str> {
-        if let Some(detail) = &self.detail {
-            return Some(detail);
-        }
-        let row = self.picker.selected()?;
-        match row.id {
-            Choice::Setting(setting) => Some(setting.description()),
-            _ => None,
-        }
+        self.screen
+            .detail()
+            .or_else(|| match self.picker.selected()?.id {
+                Choice::Setting(setting) => Some(setting.description()),
+                _ => None,
+            })
     }
 
     pub fn empty_text(&self) -> &'static str {
-        if self.loading {
-            if matches!(self.kind, MenuKind::Model | MenuKind::Scoped) {
-                "Discovering models…"
-            } else if self.kind == MenuKind::Tree {
-                "Loading session tree…"
-            } else if !self.all_rows.is_empty() && !self.query.trim().is_empty() {
-                "Searching older sessions…"
-            } else {
-                "Loading sessions…"
-            }
-        } else if self.kind == MenuKind::Model && self.query.trim().is_empty() {
-            "No models configured"
-        } else if self.kind == MenuKind::Scoped && self.all_rows.is_empty() {
-            "No models configured · Use /providers"
-        } else if self.named_only && self.query.trim().is_empty() {
-            "No named sessions · Ctrl+N to show all"
-        } else if matches!(self.kind, MenuKind::Job(_)) {
-            "Command unavailable"
-        } else if self.kind == MenuKind::Commands && self.all_rows.is_empty() {
-            "No shell commands recorded"
-        } else if self.kind == MenuKind::Prompts && self.all_rows.is_empty() {
-            "No prompts yet"
-        } else if self.kind == MenuKind::Sessions && self.all_rows.is_empty() {
-            "No saved sessions"
-        } else {
-            "No matches"
+        let empty = self.all_rows.is_empty();
+        let browsing = self.query.trim().is_empty();
+        match &self.screen {
+            Models(_) | Scoped(_) if self.screen.loading() => "Discovering models…",
+            Tree { loading: true } => "Loading session tree…",
+            Sessions(b) if b.loading() && !empty && !browsing => "Searching older sessions…",
+            Sessions(b) if b.loading() => "Loading sessions…",
+            Models(_) if browsing => "No models configured",
+            Scoped(_) if empty => "No models configured · Use /providers",
+            Sessions(b) if b.named_only && browsing => "No named sessions · Ctrl+N to show all",
+            Job { .. } => "Command unavailable",
+            Commands if empty => "No shell commands recorded",
+            Prompts if empty => "No prompts yet",
+            Sessions(_) if empty => "No saved sessions",
+            _ => "No matches",
         }
     }
 
-    pub(super) fn matching_rows(&self) -> Vec<super::PickerRow<Choice>> {
+    pub(super) fn matching_rows(&self) -> Vec<PickerRow<Choice>> {
         let query = self.query.to_lowercase();
         self.all_rows
             .iter()
@@ -172,78 +233,68 @@ impl Menu {
             .collect()
     }
 
-    pub(in crate::app) fn filter(&mut self, preferred: Option<Choice>) {
-        if self.kind == MenuKind::Sessions {
-            self.sessions.reset_query();
-            self.update_sessions(0, preferred);
-            return;
-        }
-        let mut rows: Vec<_> = if matches!(
-            self.kind,
-            MenuKind::Prompts | MenuKind::Fork | MenuKind::Tree
-        ) {
-            super::prompts::filter(&self.all_rows, &self.query)
-        } else if self.kind == MenuKind::Model {
-            let source = self.model_source();
-            if self.query.trim().is_empty() {
-                source.to_vec()
-            } else {
-                models::rank_in(source, &self.all_rows, &self.query)
-            }
-        } else if self.kind == MenuKind::Scoped {
-            models::rank_in(&self.all_rows, &self.all_rows, &self.query)
-        } else if self.kind == MenuKind::Settings
-            && let Some(section) = super::Setting::section(&self.query)
-        {
-            self.all_rows
+    fn matching_settings(&self) -> Vec<PickerRow<Choice>> {
+        if let Some(section) = super::Setting::section(&self.query) {
+            return self
+                .all_rows
                 .iter()
                 .filter(|row| matches!(row.id, Choice::Setting(s) if section.contains(&s)))
                 .cloned()
-                .collect()
-        } else {
-            let mut matches = self.matching_rows();
-            if matches.is_empty() && self.kind == MenuKind::Settings {
-                let query = self.query.to_lowercase();
-                matches.extend(
-                    self.all_rows
-                        .iter()
-                        .filter(|row| match row.id {
-                            Choice::Setting(s) => s.description().to_lowercase().contains(&query),
-                            _ => false,
+                .collect();
+        }
+        let mut rows = self.matching_rows();
+        if rows.is_empty() {
+            let query = self.query.to_lowercase();
+            rows.extend(
+                self.all_rows
+                    .iter()
+                    .filter(|row| match row.id {
+                        Choice::Setting(s) => s.description().to_lowercase().contains(&query),
+                        _ => false,
+                    })
+                    .cloned(),
+            );
+        }
+        rows
+    }
+
+    pub(in crate::app) fn filter(&mut self, mut preferred: Option<Choice>) {
+        let rows = match &mut self.screen {
+            Sessions(browser) => {
+                browser.window.reset_query();
+                self.update_sessions(0, preferred);
+                return;
+            }
+            Prompts | Fork | Tree { .. } => super::prompts::filter(&self.all_rows, &self.query),
+            Models(browser) => {
+                let rows = browser.matching_rows(&self.all_rows, &self.query);
+                if self.query.trim().is_empty() {
+                    preferred = preferred
+                        .filter(|id| rows.iter().any(|row| &row.id == id))
+                        .or_else(|| {
+                            [self.active.as_ref(), browser.default_model.as_ref()]
+                                .into_iter()
+                                .flatten()
+                                .find(|id| rows.iter().any(|r| r.available && &r.id == *id))
+                                .cloned()
                         })
-                        .cloned(),
-                );
+                        .or_else(|| {
+                            rows.iter()
+                                .find(|row| row.available)
+                                .map(|row| row.id.clone())
+                        });
+                }
+                rows
             }
-            matches
+            Scoped(browser) => {
+                let rows = models::rank_in(&self.all_rows, &self.all_rows, &self.query);
+                browser.models.measure_rows(&rows);
+                rows
+            }
+            Settings => self.matching_settings(),
+            _ => self.matching_rows(),
         };
-        if self.kind == MenuKind::Model {
-            if let Some(provider) = &self.models.filter {
-                rows.retain(|row| {
-                    matches!(&row.id, Choice::Model(id) if id.split_once('/').is_some_and(|(p,_)| p == provider))
-                });
-            }
-            self.models.measure_rows(&rows);
-        } else if self.kind == MenuKind::Scoped {
-            self.models.measure_rows(&rows);
-        }
-        let mut preferred = preferred;
-        if self.kind == MenuKind::Model && self.query.trim().is_empty() {
-            preferred = preferred
-                .filter(|id| rows.iter().any(|row| &row.id == id))
-                .or_else(|| {
-                    [self.active.as_ref(), self.default_model.as_ref()]
-                        .into_iter()
-                        .flatten()
-                        .find(|id| rows.iter().any(|r| r.available && &r.id == *id))
-                        .cloned()
-                })
-                .or_else(|| {
-                    rows.iter()
-                        .find(|row| row.available)
-                        .map(|row| row.id.clone())
-                });
-        }
-        if self.kind == MenuKind::Fork {
+        if matches!(self.screen, Fork) {
             self.picker.reset_last(rows);
         } else {
             self.picker.reset(rows, preferred.as_ref());
@@ -251,25 +302,19 @@ impl Menu {
     }
 
     pub(super) fn query_changed(&mut self) {
-        if matches!(self.kind, MenuKind::Question(_) | MenuKind::ControlInput) {
-            self.warning = None;
-            self.picker.key(Key::Home);
-            self.picker.invalidate_paint();
-            return;
-        }
-        self.models.navigated = false;
-        let preferred = match self.kind {
-            MenuKind::Model
-            | MenuKind::Scoped
-            | MenuKind::Prompts
-            | MenuKind::Fork
-            | MenuKind::Changes
-            | MenuKind::Commands => None,
-            MenuKind::ModelProvider
-            | MenuKind::Providers
-            | MenuKind::Sessions
-            | MenuKind::Login
-            | MenuKind::Logout
+        let preferred = match &mut self.screen {
+            Question(_) | ControlInput => {
+                self.warning = None;
+                self.picker.key(Key::Home);
+                self.picker.invalidate_paint();
+                return;
+            }
+            Models(browser) => {
+                browser.navigated = false;
+                None
+            }
+            Scoped(_) | Prompts | Fork | Changes | Commands => None,
+            ModelProvider | Providers | Sessions(_) | Login | Logout
                 if !self.query.trim().is_empty() =>
             {
                 None
@@ -280,13 +325,13 @@ impl Menu {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if matches!(self.kind, MenuKind::Review(_)) {
+        if matches!(self.screen, Review(_)) {
             self.picker.clear_selection();
         }
         if !self.filterable() {
             return;
         }
-        if self.kind == MenuKind::ControlInput {
+        if matches!(self.screen, ControlInput) {
             let max = 65535; // reserve a byte for the newline
             if text.chars().any(char::is_control) || self.query.len() + text.len() > max {
                 self.warning = Some(format!("Enter one line up to {max} bytes"));
@@ -298,7 +343,7 @@ impl Menu {
         }
         const MAX: usize = 4096;
         let before = self.query.len();
-        if matches!(self.kind, MenuKind::Question(_)) && text.len() > MAX - before {
+        if matches!(self.screen, Question(_)) && text.len() > MAX - before {
             self.picker.key(Key::Home);
             self.warning = Some("Reply exceeds 4096 bytes · edit before sending".into());
             return;
@@ -322,73 +367,43 @@ impl Menu {
         }
     }
 
-    // A secondary confirmation needs the same painted row as Enter.
-    pub(in crate::app) fn confirms(&self, key: Key) -> bool {
-        (matches!(self.kind, MenuKind::Settings | MenuKind::Scoped)
-            && self.query.is_empty()
-            && key == Key::Char(' '))
-            || (self.kind == MenuKind::Settings && matches!(key, OFF | ON))
-            || (key == Key::Backspace && self.kind == MenuKind::Thinking && self.staged().is_none())
-            || matches!(
-                (self.kind, key),
-                (_, ACCEPT)
-                    | (MenuKind::Model, Key::Right | FAVORITE | MOVE_UP | MOVE_DOWN)
-                    | (MenuKind::Model | MenuKind::Thinking | MenuKind::Speed, SAVE)
-                    | (MenuKind::Changes, REVISE)
-            )
+    pub(in crate::app) fn navigate(
+        &mut self,
+        move_picker: impl FnOnce(&mut crate::Picker<Choice>),
+    ) {
+        let before = self.picker.position();
+        move_picker(&mut self.picker);
+        if let Models(browser) = &mut self.screen {
+            browser.navigated |= before != self.picker.position();
+        }
     }
 
-    pub(super) fn key(&mut self, key: Key) -> Option<Choice> {
-        if self.kind == MenuKind::Prompts && matches!(key, OLDER | NEWER) {
-            self.picker.scroll_by(if key == OLDER { 1 } else { -1 });
-            return None;
-        }
-        // Never interpret the space in a filter like "web search" as
-        // permission to change a tool. Enter toggles with or without a filter.
-        if self.kind == MenuKind::Settings && self.confirms(key) {
-            return Some(self.picker.painted_selection()?.id.clone());
-        }
-        if self.confirms(key) {
-            if self.kind == MenuKind::ControlInput
-                && (self.warning.is_some() || self.query.is_empty())
-            {
-                return None;
+    pub(super) fn input(&mut self, key: Key) {
+        let before = self.query.len();
+        match key {
+            Key::Char(c) if self.filterable() && !c.is_control() => {
+                self.paste(c.encode_utf8(&mut [0; 4]));
+                return;
             }
-            return self.picker.key(Key::Enter);
-        }
-        if self.filterable() {
-            let before = self.query.len();
-            match key {
-                Key::Char(c) if !c.is_control() => {
-                    self.paste(c.encode_utf8(&mut [0; 4]));
-                    return None;
-                }
-                Key::Backspace => {
-                    if let Some((i, _)) = self.query.grapheme_indices(true).next_back() {
-                        self.query.truncate(i);
-                    }
-                }
-                CLEAR => self.query.clear(),
-                Key::Ctrl('w') => {
-                    let text = self.query.trim_end();
-                    let n = text
-                        .rsplit_once(char::is_whitespace)
-                        .map_or(0, |(head, _)| head.trim_end().len());
-                    self.query.truncate(n);
-                }
-                _ => {
-                    let before = self.picker.position();
-                    let result = self.picker.key(key);
-                    self.models.navigated |= before != self.picker.position();
-                    return result;
+            Key::Backspace if self.filterable() => {
+                if let Some((i, _)) = self.query.grapheme_indices(true).next_back() {
+                    self.query.truncate(i);
                 }
             }
-            if self.query.len() != before {
-                self.query_changed();
+            CLEAR if self.filterable() => self.query.clear(),
+            Key::Ctrl('w') if self.filterable() => {
+                let text = self.query.trim_end();
+                let n = text
+                    .rsplit_once(char::is_whitespace)
+                    .map_or(0, |(head, _)| head.trim_end().len());
+                self.query.truncate(n);
             }
-            None
-        } else {
-            self.picker.key(key)
+            _ => self.navigate(|picker| {
+                picker.key(key);
+            }),
+        }
+        if self.query.len() != before {
+            self.query_changed();
         }
     }
 }

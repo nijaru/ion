@@ -7,7 +7,7 @@ use ion_tui::layout::{BreakPolicy, graphemes, lines as visual_lines};
 
 use super::{
     Surface, TuiApp,
-    commands::{Choice, MenuKind},
+    commands::{Choice, MenuScreen},
 };
 use crate::{
     Frame, Style,
@@ -358,16 +358,18 @@ impl TuiApp {
                         Some(Row::plain(clip(&menu.heading(w), w), BOLD)),
                     );
                 }
-                menu.request.paint(frame, context.clone());
+                if let Some(request) = menu.screen.request_mut() {
+                    request.view.paint(frame, context.clone());
+                }
                 if let Some(y) = filter {
                     paint_filter(frame, *y, menu);
                 }
                 let empty = menu.empty_text();
-                if menu.kind == MenuKind::Settings {
+                if matches!(menu.screen, MenuScreen::Settings) {
                     menu.paint_settings(frame, list.clone(), prefs, &self.catalog.active());
-                } else if menu.kind == MenuKind::Providers {
+                } else if matches!(menu.screen, MenuScreen::Providers) {
                     menu.paint_providers(frame, list.clone());
-                } else if matches!(menu.kind, MenuKind::Model | MenuKind::Scoped) {
+                } else if menu.screen.model_list().is_some() {
                     super::model_list::paint(frame, menu, list.clone());
                 } else if *detail_lines > 1 {
                     paint_details(frame, menu, list.clone(), *detail_lines);
@@ -387,7 +389,7 @@ impl TuiApp {
                         && let Some(staged) = menu.staged()
                     {
                         for (y, line) in description.clone().zip(staged.lines(
-                            menu.kind,
+                            &menu.screen,
                             room,
                             description.len(),
                         )) {
@@ -397,15 +399,15 @@ impl TuiApp {
                         let context = menu.picker.selected().and_then(|r| match &r.id {
                             Choice::Model(id) => {
                                 let explain_default =
-                                    w < 36 && menu.default_model.as_ref() == Some(&r.id);
-                                menu.models.detail(id, explain_default)
+                                    w < 36 && menu.screen.default_model() == Some(&r.id);
+                                menu.screen.model_list()?.detail(id, explain_default)
                             }
                             _ => None,
                         });
                         let (text, style) = if let Some(warning) = &menu.warning {
                             (warning.as_str(), WARN)
                         } else if let Some(status) = &self.status {
-                            let style = if menu.kind == MenuKind::Model {
+                            let style = if matches!(menu.screen, MenuScreen::Models(_)) {
                                 DIM
                             } else {
                                 WARN
@@ -419,7 +421,7 @@ impl TuiApp {
                             && let Some(Choice::Session(target)) =
                                 menu.picker.selected().map(|r| &r.id)
                         {
-                            if menu.show_path {
+                            if matches!(&menu.screen, MenuScreen::Sessions(b) if b.show_path) {
                                 clip_left(&target.path.to_string_lossy(), room)
                             } else {
                                 let workspace =
@@ -653,7 +655,7 @@ fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) {
     let w = frame.size().0;
     let mut x = margin(w);
     let reply;
-    let query = if matches!(menu.kind, MenuKind::Question(_)) {
+    let query = if matches!(menu.screen, MenuScreen::Question(_)) {
         x += 2;
         if !menu.query.is_empty() && w >= 20 {
             frame.put_str(x, y, "Reply: ", DIM);

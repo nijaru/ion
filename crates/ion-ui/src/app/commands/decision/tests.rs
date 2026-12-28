@@ -57,7 +57,7 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
         let menu = app.menu.as_ref().unwrap();
-        let view = &menu.request;
+        let view = &menu.screen.request().unwrap().view;
         assert!(menu.picker.selected().is_none() && view.page > 0);
         let screen: String = frame.cells().iter().map(|c| c.ch).collect();
         for line in view.lines.iter().skip(view.top).take(view.page) {
@@ -72,7 +72,17 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
         let top = view.top;
         app.key(Key::Down);
         assert!(app.menu.as_ref().unwrap().picker.selected().is_none());
-        assert!(app.menu.as_ref().unwrap().request.top > top);
+        assert!(
+            app.menu
+                .as_ref()
+                .unwrap()
+                .screen
+                .request()
+                .unwrap()
+                .view
+                .top
+                > top
+        );
     }
     app.key(Key::Down);
     assert_eq!(
@@ -100,7 +110,7 @@ fn arrival_does_not_redirect_menu_input_or_queued_draft_keys() {
     app.key(RESPOND);
     app.key(Key::Char('i'));
     let menu = app.menu.as_ref().unwrap();
-    assert_eq!(menu.kind, MenuKind::Prompts);
+    assert!(matches!(menu.screen, MenuScreen::Prompts));
     assert_eq!(menu.query, "hi");
     app.key(CANCEL);
     app.refresh_decision(None);
@@ -139,6 +149,6 @@ fn cancelled_reply_keeps_focus_until_escape() {
     assert_eq!(app.composer.text(), "ordinary draft");
     app.key(RESPOND);
     let menu = app.menu.as_ref().unwrap();
-    assert_eq!(menu.kind, MenuKind::Question(id));
+    assert!(matches!(&menu.screen, MenuScreen::Question(r) if r.id == id));
     assert!(menu.query.is_empty());
 }

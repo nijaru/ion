@@ -1,6 +1,6 @@
 use ion_agent::{Session, ToolCatalog};
 
-use super::{Choice, Menu, MenuKind};
+use super::{Choice, Menu, MenuScreen};
 use crate::display::{margin, width};
 use crate::list::{SettingValue, SettingsRow, paint_settings};
 use crate::{Action, PickerRow, ToolSetting, TuiApp, TuiHost, UiPrefs};
@@ -246,7 +246,7 @@ impl TuiApp {
             })
             .collect();
         self.status = None;
-        self.open_menu(MenuKind::Settings, rows, None);
+        self.open_menu(MenuScreen::Settings, rows, None);
     }
 
     pub(in crate::app) fn change_setting(&mut self, setting: Setting, requested: Option<bool>) {

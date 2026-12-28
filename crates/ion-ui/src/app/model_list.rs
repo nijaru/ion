@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, ops::Range};
 
-use super::commands::{Choice, Menu, MenuKind};
+use super::commands::{Choice, Menu, MenuScreen};
 use crate::{
     Frame, PickerRow, Style,
     display::{clip_left, clip_middle, content_width, margin, width},
@@ -12,10 +12,6 @@ pub(super) type Facts = BTreeMap<String, crate::ModelFacts>;
 #[derive(Default)]
 pub(super) struct Models {
     pub facts: Facts,
-    pub filter: Option<String>,
-    pub navigated: bool,
-    // Length of the cycle-ordered prefix before search and provider filtering.
-    pub promoted: usize,
     name: u16,
     provider: u16,
     context: u16,
@@ -153,6 +149,11 @@ pub(super) struct Entry<'a> {
 pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
     let pad = margin(frame.size().0);
     let empty = menu.empty_text();
+    let (models, default, promoted) = match &menu.screen {
+        MenuScreen::Models(b) => (&b.models, b.default_model.as_ref(), b.promoted),
+        MenuScreen::Scoped(b) => (&b.models, None, 0),
+        _ => return,
+    };
     menu.picker.paint_with(
         frame,
         pad,
@@ -162,8 +163,7 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
             for (i, (y, row)) in area.zip(rows).enumerate() {
                 let Choice::Model(id) = &row.id else { continue };
                 let current = menu.active.as_ref() == Some(&row.id);
-                let default = menu.default_model.as_ref() == Some(&row.id);
-                let mark = if menu.kind == MenuKind::Scoped {
+                let mark = if matches!(menu.screen, MenuScreen::Scoped(_)) {
                     &row.label
                 } else if current {
                     "✓ "
@@ -171,24 +171,19 @@ pub(super) fn paint(frame: &mut Frame, menu: &mut Menu, list: Range<u16>) {
                     "  "
                 };
                 let (note, short_note) = if !row.available {
-                    if menu.models.conflict(id) {
+                    if models.conflict(id) {
                         ("conflict", "!")
                     } else {
                         ("unavailable", "!")
                     }
-                } else if default {
+                } else if default == Some(&row.id) {
                     ("★ default", "★")
-                } else if menu
-                    .all_rows
-                    .iter()
-                    .take(menu.models.promoted)
-                    .any(|r| r.id == row.id)
-                {
+                } else if menu.all_rows.iter().take(promoted).any(|r| r.id == row.id) {
                     ("•", "•")
                 } else {
                     ("", "")
                 };
-                menu.models.paint(
+                models.paint(
                     frame,
                     y,
                     Entry {

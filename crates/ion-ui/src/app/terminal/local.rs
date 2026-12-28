@@ -14,7 +14,7 @@ use super::{
     actions::{compact_status, host_action, save_prefs},
     artifacts, auth, editor, replay,
 };
-use crate::app::{commands::MenuKind, session::Snapshot, skill, turns::ManualCompact};
+use crate::app::{commands::MenuScreen, session::Snapshot, skill, turns::ManualCompact};
 use crate::{Action, ShadowDiff, Task, TuiApp, TuiError, TuiHost, app::host::task::Waits};
 
 mod commands;
@@ -196,7 +196,7 @@ async fn interact<W: Write, H: TuiHost>(
             && app
                 .menu
                 .as_ref()
-                .is_some_and(|m| m.kind == MenuKind::ControlInput);
+                .is_some_and(|m| matches!(m.screen, MenuScreen::ControlInput));
         let confirming = !sending && !review_typeahead && app.pump_input(events, out)?;
         app.sync_steering(session)?;
         if !confirming {

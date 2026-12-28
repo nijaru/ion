@@ -27,10 +27,10 @@ fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
     for w in [16, 24, 38] {
         let mut app = TuiApp::new(w, 8);
         for kind in [
-            MenuKind::Sessions,
-            MenuKind::Help,
-            MenuKind::SessionInfo,
-            MenuKind::Model,
+            MenuScreen::Sessions(Default::default()),
+            MenuScreen::Help,
+            MenuScreen::SessionInfo,
+            MenuScreen::Models(Default::default()),
         ] {
             let label = "local/vendor/very-long-model-id-instruct";
             let id = Choice::Model(label.into());
@@ -51,7 +51,7 @@ fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
                     .clone()
                     .any(|y| row(&frame, y).contains("Esc"))
             );
-            if kind == MenuKind::Model {
+            if matches!(app.menu.as_ref().unwrap().screen, MenuScreen::Models(_)) {
                 assert!((0..8).any(|y| {
                     let line = row(&frame, y);
                     line.contains("› ✓")
@@ -115,21 +115,21 @@ fn prompt_hints_follow_the_filtered_history_and_navigation_bounds() {
 
 #[test]
 fn interactive_lists_share_a_compact_page_without_padding_short_catalogs() {
-    for kind in [
-        MenuKind::Sessions,
-        MenuKind::Providers,
-        MenuKind::Prompts,
-        MenuKind::Fork,
-        MenuKind::Tree,
-        MenuKind::Settings,
-        MenuKind::Commands,
-        MenuKind::Changes,
-        MenuKind::Login,
-        MenuKind::Logout,
-        MenuKind::Help,
-        MenuKind::SessionInfo,
-    ] {
-        for n in [3, 50] {
+    for n in [3, 50] {
+        for kind in [
+            MenuScreen::Sessions(Default::default()),
+            MenuScreen::Providers,
+            MenuScreen::Prompts,
+            MenuScreen::Fork,
+            MenuScreen::Tree { loading: true },
+            MenuScreen::Settings,
+            MenuScreen::Commands,
+            MenuScreen::Changes,
+            MenuScreen::Login,
+            MenuScreen::Logout,
+            MenuScreen::Help,
+            MenuScreen::SessionInfo,
+        ] {
             let mut app = TuiApp::new(100, 40);
             let rows = (0..n)
                 .map(|i| crate::PickerRow {
@@ -140,10 +140,11 @@ fn interactive_lists_share_a_compact_page_without_padding_short_catalogs() {
                 .collect();
             app.open_menu(kind, rows, None);
             let dock = app.dock_layout().dock.unwrap();
-            if matches!(kind, MenuKind::Help | MenuKind::SessionInfo) {
-                assert!(dock.choices() >= n.min(20), "{kind:?}");
+            let menu = app.menu.as_ref().unwrap();
+            if matches!(menu.screen, MenuScreen::Help | MenuScreen::SessionInfo) {
+                assert!(dock.choices() >= n.min(20), "{}", menu.title());
             } else {
-                assert_eq!(dock.choices(), n.min(12), "{kind:?}");
+                assert_eq!(dock.choices(), n.min(12), "{}", menu.title());
             }
         }
     }
@@ -168,17 +169,19 @@ fn model_pickers_fit_small_catalogs_and_page_large_ones() {
         }
     }
     for (width, height, count) in [(100, 40, 3), (80, 40, 33), (120, 50, 80)] {
-        for kind in [MenuKind::Model, MenuKind::Scoped, MenuKind::ModelProvider] {
+        for key in [None, Some(Key::Ctrl('e')), Some(Key::Tab)] {
             let mut app = TuiApp::new(width, height);
             let host = Host(count);
             app.start_models("");
             app.load_models(app.models_request().unwrap(), &host, Some(Ok(())));
-            if kind == MenuKind::Scoped {
-                app.scoped_models(&host).unwrap();
-            } else if kind == MenuKind::ModelProvider {
-                app.key(Key::Tab);
+            if let Some(key) = key {
+                app.key(key);
+                if key == Key::Ctrl('e') {
+                    assert_eq!(app.next_action(), Some(crate::Action::ScopedModels));
+                    app.scoped_models(&host).unwrap();
+                }
             }
-            let count = count + usize::from(kind == MenuKind::ModelProvider);
+            let count = count + usize::from(key == Some(Key::Tab));
             let layout = app.dock_layout();
             let frame = app.frame(&layout);
             let Body::Picker { list, .. } = layout.dock.unwrap().body else {
@@ -186,7 +189,7 @@ fn model_pickers_fit_small_catalogs_and_page_large_ones() {
             };
             assert_eq!(list.len(), count.min(12));
             assert!(list.clone().all(|y| !row(&frame, y).trim().is_empty()));
-            if kind == MenuKind::Scoped {
+            if key == Some(Key::Ctrl('e')) {
                 assert_eq!(layout.footer.len(), 1);
                 assert!(row(&frame, layout.footer.start).contains("Alt+↑↓ reorder"));
             }
@@ -272,7 +275,7 @@ fn model_hints_offer_management_without_matches_and_filter_only_multiple_provide
                 available: true,
             })
             .collect();
-        app.open_menu(MenuKind::Model, rows, None);
+        app.open_menu(MenuScreen::Models(Default::default()), rows, None);
         app.menu.as_mut().unwrap().paste("missing");
         let layout = app.dock_layout();
         let frame = app.frame(&layout);
@@ -299,10 +302,13 @@ fn model_hints_offer_management_without_matches_and_filter_only_multiple_provide
 fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
     let mut app = TuiApp::new(24, 40);
     for (kind, hints) in [
-        (MenuKind::Model, &["Enter select", "Esc"][..]),
-        (MenuKind::Thinking, &["Enter select", "Esc close"][..]),
         (
-            MenuKind::Sessions,
+            MenuScreen::Models(Default::default()),
+            &["Enter select", "Esc"][..],
+        ),
+        (MenuScreen::Thinking, &["Enter select", "Esc close"][..]),
+        (
+            MenuScreen::Sessions(Default::default()),
             &[
                 "Tab scope",
                 "Ctrl+N named",
@@ -311,11 +317,11 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
                 "Esc close",
             ],
         ),
-        (MenuKind::Settings, &["Enter toggle", "Esc"]),
+        (MenuScreen::Settings, &["Enter toggle", "Esc"]),
     ] {
         let id = match kind {
-            MenuKind::Model => Choice::Model("local/test".into()),
-            MenuKind::Sessions => Choice::Session(crate::SessionTarget {
+            MenuScreen::Models(_) => Choice::Model("local/test".into()),
+            MenuScreen::Sessions(_) => Choice::Session(crate::SessionTarget {
                 path: "saved.db".into(),
                 id: ion_session::SessionId("test".into()),
                 rev: ion_session::Seq(1),
@@ -329,7 +335,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
             label: "test".into(),
             available: true,
         }];
-        if kind == MenuKind::Settings {
+        if matches!(kind, MenuScreen::Settings) {
             app.editable_tools.push(crate::ToolSetting::CodeExec);
             app.composer.insert("/settings");
             app.submit_command();
@@ -349,7 +355,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
         assert!(layout.live.end > 0);
     }
     app.open_menu(
-        MenuKind::Model,
+        MenuScreen::Models(Default::default()),
         vec![crate::PickerRow {
             id: Choice::Model("local/test".into()),
             label: "local/test".into(),
@@ -368,9 +374,10 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
     assert!(!hint.contains("Ctrl+E"));
     assert!(!hint.contains("Enter select"));
 
-    app.menu
-        .as_mut()
-        .unwrap()
+    let MenuScreen::Models(browser) = &mut app.menu.as_mut().unwrap().screen else {
+        panic!()
+    };
+    browser
         .models
         .facts
         .entry("local/test".into())
@@ -396,7 +403,7 @@ fn phone_docks_reserve_the_caret_failure_and_primary_action_before_chrome() {
             assert!(frame.cursor().is_some());
             assert!((0..6).any(|y| row(&frame, y).contains("Failed to save")));
             app.open_menu(
-                MenuKind::Model,
+                MenuScreen::Models(Default::default()),
                 vec![crate::PickerRow {
                     id: Choice::Model("local/test".into()),
                     label: "local/test".into(),
@@ -429,28 +436,27 @@ fn searchable_menus_share_clear_back_and_cancel_keys_and_hints() {
         let frame = app.frame(&layout);
         row(&frame, layout.footer.start)
     };
-    for kind in [
-        MenuKind::Model,
-        MenuKind::Scoped,
-        MenuKind::ModelProvider,
-        MenuKind::Settings,
-        MenuKind::Sessions,
-        MenuKind::Fork,
-        MenuKind::Tree,
-        MenuKind::Providers,
-        MenuKind::Login,
-        MenuKind::Logout,
-        MenuKind::Commands,
-        MenuKind::Changes,
-        MenuKind::Prompts,
-        MenuKind::Help,
-        MenuKind::SessionInfo,
+    app.scoped_models(&()).unwrap();
+    let scoped = app.menu.take().unwrap().screen;
+    for screen in [
+        MenuScreen::Models(Default::default()),
+        scoped,
+        MenuScreen::ModelProvider,
+        MenuScreen::Settings,
+        MenuScreen::Sessions(Default::default()),
+        MenuScreen::Fork,
+        MenuScreen::Tree { loading: true },
+        MenuScreen::Providers,
+        MenuScreen::Login,
+        MenuScreen::Logout,
+        MenuScreen::Commands,
+        MenuScreen::Changes,
+        MenuScreen::Prompts,
+        MenuScreen::Help,
+        MenuScreen::SessionInfo,
     ] {
-        if kind == MenuKind::Scoped {
-            app.scoped_models(&()).unwrap();
-        } else {
-            app.open_menu(kind, vec![], None);
-        }
+        app.open_menu(screen, vec![], None);
+        let kind = app.menu.as_ref().unwrap().title();
         for key in [Key::Escape, Key::Ctrl('u')] {
             app.key(Key::Char('x'));
             assert!(hints(&mut app).contains("Esc clear"), "{kind:?}");
@@ -483,7 +489,7 @@ fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
             .join("\n")
     };
     app.open_menu(
-        MenuKind::Model,
+        MenuScreen::Models(Default::default()),
         ["one", "two", "offline"]
             .into_iter()
             .map(|name| crate::PickerRow {
@@ -942,7 +948,7 @@ async fn footer_reserves_adaptive_and_cramped_rows_on_both_surfaces() {
         assert_eq!(app.dock_layout().footer, 23..24);
         app.resize(32, 8);
         app.open_menu(
-            MenuKind::Model,
+            MenuScreen::Models(Default::default()),
             vec![crate::PickerRow {
                 id: Choice::Model("local/test".into()),
                 label: "local/test".into(),
@@ -1853,7 +1859,7 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
     let mut app = TuiApp::new(60, 14);
     app.composer.insert("draft stays safe");
     app.open_menu(
-        crate::app::commands::MenuKind::Model,
+        MenuScreen::Models(Default::default()),
         vec![
             PickerRow {
                 id: Choice::Model("alpha/one".into()),

@@ -1,4 +1,4 @@
-use super::{Choice, Menu, MenuKind};
+use super::{Choice, Menu, MenuScreen};
 use crate::{PickerRow, ProviderAccess, ProviderInfo, TuiApp, TuiHost};
 
 impl ProviderInfo {
@@ -144,7 +144,7 @@ impl TuiApp {
         }
         rows.push(row(Choice::AddProvider, "+ Add custom provider"));
         self.status = None;
-        self.open_menu(MenuKind::Providers, rows, active);
+        self.open_menu(MenuScreen::Providers, rows, active);
         if selected.is_some()
             && let Some(menu) = &mut self.menu
         {
@@ -198,9 +198,7 @@ impl TuiApp {
                 },
             ));
         }
-        self.open_menu(MenuKind::Manage, rows, None);
-        let Some(menu) = &mut self.menu else { return };
-        menu.detail = Some(match &p.access {
+        let detail = match &p.access {
             ProviderAccess::Key {
                 env: Some(env),
                 present: true,
@@ -213,6 +211,7 @@ impl TuiApp {
             }
             ProviderAccess::NoKey => "No key configured · Save one if required".into(),
             _ => p.status().to_owned(),
-        });
+        };
+        self.open_menu(MenuScreen::Manage(detail), rows, None);
     }
 }

@@ -2,7 +2,7 @@ use ion_agent::{CommandState, ManagedCommand, SessionClient};
 #[cfg(test)]
 use uuid::Uuid;
 
-use super::{Choice, Menu, MenuKind, PickerRow, TuiApp, prompts::preview};
+use super::{Choice, Menu, MenuScreen, PickerRow, TuiApp, prompts::preview};
 
 fn summary(job: &ManagedCommand, text: &str) -> String {
     let state = match job.state {
@@ -84,13 +84,19 @@ impl TuiApp {
     pub(in crate::app) fn refresh_commands(&mut self, session: &SessionClient, opening: bool) {
         let idle = !self.busy();
         let Some(menu) = &mut self.menu else { return };
-        let MenuKind::Job(id) = menu.kind else {
-            if menu.kind == MenuKind::Commands && menu.refresh_jobs(jobs(session, idle), opening) {
+        let MenuScreen::Job {
+            id,
+            detail: current,
+        } = &mut menu.screen
+        else {
+            if matches!(menu.screen, MenuScreen::Commands)
+                && menu.refresh_jobs(jobs(session, idle), opening)
+            {
                 self.scheduler.immediate();
             }
             return;
         };
-        let (rows, detail) = match session.commands().into_iter().find(|job| job.id == id) {
+        let (rows, detail) = match session.commands().into_iter().find(|job| job.id == *id) {
             None => (vec![], Some("Already collected · Esc to return".into())),
             Some(job) => {
                 let tail = job.tail.trim_end();
@@ -108,8 +114,8 @@ impl TuiApp {
                 (controls(&job, idle), Some(detail))
             }
         };
-        if menu.detail != detail {
-            menu.detail = detail;
+        if *current != detail {
+            *current = detail;
             self.scheduler.immediate();
         }
         if menu.all_rows != rows {
@@ -130,7 +136,7 @@ impl TuiApp {
 fn discarded_stdin_paste_cannot_send_the_prefix() {
     let mut app = TuiApp::new(80, 24);
     app.open_menu(
-        MenuKind::ControlInput,
+        MenuScreen::ControlInput,
         vec![PickerRow {
             id: Choice::SendLine(Uuid::nil()),
             label: "reader".into(),
@@ -158,13 +164,13 @@ fn collected_command_loses_focus_even_if_another_matches_the_filter() {
     let menu = app.menu.as_mut().unwrap();
     menu.refresh_jobs(vec![command(1), command(2)], true);
     menu.paste("reader");
-    menu.key(crate::Key::Down);
+    menu.input(crate::Key::Down);
     assert_eq!(selected(menu), Some(command(2).id));
     menu.refresh_jobs(vec![command(2)], false);
     assert_eq!(selected(menu), Some(command(2).id));
     menu.refresh_jobs(vec![command(3)], false);
     assert_eq!(menu.picker.len(), 1);
     assert_eq!(selected(menu), None);
-    menu.key(crate::Key::Down);
+    menu.input(crate::Key::Down);
     assert_eq!(selected(menu), Some(command(3).id));
 }

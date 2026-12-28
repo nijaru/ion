@@ -1,6 +1,6 @@
 use ion_session::{Item, ItemKind, ToolStatus};
 
-use super::{Choice, MenuKind, PickerRow, TuiApp};
+use super::{Choice, MenuScreen, PickerRow, TuiApp};
 
 pub(in crate::app) fn bash_result(item: &Item) -> Option<String> {
     let ItemKind::Tool {
@@ -97,6 +97,6 @@ impl TuiApp {
             });
         }
         rows.reverse();
-        self.open_menu(MenuKind::Commands, rows, None);
+        self.open_menu(MenuScreen::Commands, rows, None);
     }
 }

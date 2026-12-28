@@ -631,7 +631,7 @@ fn busy_stdin_preserves_the_line_but_a_lost_receipt_does_not() {
     let mut app = TuiApp::new(80, 24);
     let id = uuid::Uuid::nil();
     app.open_menu(
-        MenuKind::ControlInput,
+        MenuScreen::ControlInput,
         vec![PickerRow {
             id: Choice::SendLine(id),
             label: "reader".into(),

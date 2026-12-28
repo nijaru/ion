@@ -10,20 +10,20 @@ use super::{
 };
 use crate::{
     ShadowDiff, TuiApp, TuiError, TuiHost,
-    app::commands::{Choice, MenuKind},
+    app::commands::{Choice, MenuScreen},
 };
 
 pub(super) fn menu(app: &mut TuiApp, host: &impl TuiHost, logout: bool) {
     let (kind, rows, choice, empty): (_, _, fn(String) -> Choice, _) = if logout {
         (
-            MenuKind::Logout,
+            MenuScreen::Logout,
             host.logout_providers(),
             Choice::Logout,
             "No stored credentials in auth.json (environment variables are unchanged)",
         )
     } else {
         (
-            MenuKind::Login,
+            MenuScreen::Login,
             host.login_providers(),
             Choice::Login,
             "Login is unavailable",

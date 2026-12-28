@@ -1,4 +1,4 @@
-use super::{Choice, MenuKind};
+use super::{Choice, MenuScreen};
 use crate::{Action, ForkTarget, PickerRow, TreeTarget, TuiApp};
 use ion_session::ItemKind;
 
@@ -81,7 +81,7 @@ impl TuiApp {
             self.status = Some("No user messages to fork from".into());
             return;
         }
-        self.open_menu(MenuKind::Fork, rows, None);
+        self.open_menu(MenuScreen::Fork, rows, None);
     }
 
     pub(super) fn start_tree(&mut self) {
@@ -90,13 +90,13 @@ impl TuiApp {
             return;
         }
         self.status = None;
-        self.open_menu(MenuKind::Tree, Vec::new(), None);
+        self.open_menu(MenuScreen::Tree { loading: true }, Vec::new(), None);
     }
 
     pub(in crate::app) fn tree_request(&self) -> Option<u64> {
         self.menu
             .as_ref()
-            .filter(|m| m.kind == MenuKind::Tree && m.loading)
+            .filter(|m| matches!(m.screen, MenuScreen::Tree { loading: true }))
             .map(|m| m.token)
     }
 
@@ -105,17 +105,14 @@ impl TuiApp {
         token: u64,
         result: Result<Vec<PickerRow<TreeTarget>>, String>,
     ) {
-        let Some(menu) = self
-            .menu
-            .as_mut()
-            .filter(|m| m.kind == MenuKind::Tree && m.loading && m.token == token)
-        else {
+        if self.tree_request() != Some(token) {
             return;
-        };
+        }
+        let Some(menu) = &mut self.menu else { return };
         match result {
             Ok(rows) => {
                 menu.all_rows = Choice::rows(rows, |t| Choice::Navigate(Target::Tree(t).into()));
-                menu.loading = false;
+                menu.screen = MenuScreen::Tree { loading: false };
                 menu.filter(None);
             }
             Err(err) => {

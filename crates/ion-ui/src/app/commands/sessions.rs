@@ -1,9 +1,40 @@
-use super::{Choice, Menu, MenuKind, PickerRow, TuiApp};
+use super::{Choice, Menu, MenuScreen, PickerRow, TuiApp};
 use crate::SessionTarget;
 
 pub(crate) const PAGE: usize = 50;
 
+pub(super) enum SessionOp {
+    Sort,
+    Named,
+    Path,
+    Scope,
+}
+
+#[derive(Default)]
+pub(in crate::app) struct SessionBrowser {
+    all_folders: bool,
+    pub(super) named_only: bool,
+    pub show_path: bool,
+    pub(super) window: Window,
+}
+
+impl SessionBrowser {
+    pub(super) fn loading(&self) -> bool {
+        self.window.loading
+    }
+
+    pub(super) fn title(&self) -> &'static str {
+        match (self.all_folders, self.named_only) {
+            (true, true) => "Sessions · all · named",
+            (false, true) => "Sessions · folder · named",
+            (true, false) => "Sessions · all",
+            (false, false) => "Sessions · folder",
+        }
+    }
+}
+
 pub(super) struct Window {
+    loading: bool,
     pub(super) newest: bool,
     limit: usize,
     remaining: bool,
@@ -15,6 +46,7 @@ pub(super) struct Window {
 impl Default for Window {
     fn default() -> Self {
         Self {
+            loading: true,
             newest: false,
             limit: PAGE,
             remaining: false,
@@ -31,7 +63,7 @@ impl Window {
         self.next = None;
     }
 
-    pub(super) fn reset_scope(&mut self) {
+    fn reset_scope(&mut self) {
         *self = Self {
             newest: self.newest,
             ..Self::default()
@@ -80,12 +112,15 @@ impl Menu {
         let phrases = self.query.contains('"');
         let query = normalize(&self.query, phrases);
         let terms = search_terms(&query);
-        let w = &mut self.sessions;
+        let MenuScreen::Sessions(browser) = &mut self.screen else {
+            return;
+        };
+        let w = &mut browser.window;
         for (i, row) in self.all_rows.iter().enumerate().skip(start) {
             let Choice::Session(target) = &row.id else {
                 continue;
             };
-            if self.named_only && !target.named {
+            if browser.named_only && !target.named {
                 continue;
             }
             if terms.is_empty() {
@@ -108,7 +143,7 @@ impl Menu {
         }
         // Host pages arrive in activity order; creation order needs the whole index.
         if w.newest && w.remaining {
-            self.loading = true;
+            w.loading = true;
             self.picker.replace(Vec::new());
             return;
         }
@@ -118,7 +153,7 @@ impl Menu {
                 _ => unreachable!(),
             });
         }
-        self.loading |= w.remaining && w.matches.len() < w.limit;
+        w.loading |= w.remaining && w.matches.len() < w.limit;
         let mut rows: Vec<_> = w
             .matches
             .iter()
@@ -131,14 +166,14 @@ impl Menu {
         let next = w
             .next
             .and_then(|i| {
-                if self.loading {
+                if w.loading {
                     rows.get(i)
                 } else {
                     rows.get(i).or(rows.last())
                 }
             })
             .map(|r| r.id.clone());
-        if next.is_some() || !self.loading {
+        if next.is_some() || !w.loading {
             w.next = None;
         }
         if w.has_more_row() {
@@ -157,29 +192,65 @@ impl Menu {
     }
 
     pub(super) fn more_sessions(&mut self) {
-        self.sessions.expand();
+        let MenuScreen::Sessions(browser) = &mut self.screen else {
+            return;
+        };
+        browser.window.expand();
         self.update_sessions(self.all_rows.len(), Some(Choice::MoreSessions));
     }
 }
 
 impl TuiApp {
+    pub(super) fn session_op(&mut self, op: SessionOp) {
+        let Some(menu) = &mut self.menu else { return };
+        let MenuScreen::Sessions(browser) = &mut menu.screen else {
+            return;
+        };
+        match op {
+            SessionOp::Sort => {
+                browser.window.newest = !browser.window.newest;
+                menu.filter(None);
+            }
+            SessionOp::Named => {
+                browser.named_only = !browser.named_only;
+                menu.query_changed();
+            }
+            SessionOp::Path => browser.show_path = !browser.show_path,
+            SessionOp::Scope => {
+                self.menu_token += 1;
+                menu.token = self.menu_token;
+                browser.all_folders = !browser.all_folders;
+                browser.window.reset_scope();
+                menu.all_rows.clear();
+                menu.filter(None);
+            }
+        }
+    }
+
     pub(in crate::app) fn start_sessions(&mut self) {
         self.status = None;
-        self.open_menu(MenuKind::Sessions, Vec::new(), None);
+        self.open_menu(
+            MenuScreen::Sessions(SessionBrowser::default()),
+            Vec::new(),
+            None,
+        );
     }
 
     pub(in crate::app) fn sessions_scope(&self) -> Option<u64> {
         self.menu
             .as_ref()
-            .filter(|m| m.kind == MenuKind::Sessions)
+            .filter(|m| matches!(m.screen, MenuScreen::Sessions(_)))
             .map(|m| m.token)
     }
 
     pub(in crate::app) fn sessions_request(&self) -> Option<(u64, bool)> {
-        self.menu
-            .as_ref()
-            .filter(|m| m.kind == MenuKind::Sessions && m.loading)
-            .map(|m| (m.token, m.all_folders))
+        let menu = self.menu.as_ref()?;
+        let MenuScreen::Sessions(browser) = &menu.screen else {
+            return None;
+        };
+        browser
+            .loading()
+            .then_some((menu.token, browser.all_folders))
     }
 
     pub(in crate::app) fn sessions_loaded(
@@ -188,20 +259,20 @@ impl TuiApp {
         result: Result<Vec<PickerRow<SessionTarget>>, String>,
         more: bool,
     ) {
-        let Some(menu) = self
-            .menu
-            .as_mut()
-            .filter(|m| m.kind == MenuKind::Sessions && m.loading && m.token == token)
-        else {
+        let Some(menu) = &mut self.menu else { return };
+        let MenuScreen::Sessions(browser) = &mut menu.screen else {
             return;
         };
+        if menu.token != token || !browser.loading() {
+            return;
+        }
         match result {
             Ok(rows) => {
                 let preferred = menu.picker.selected().map(|r| r.id.clone());
                 let start = menu.all_rows.len();
                 menu.all_rows.extend(Choice::rows(rows, Choice::Session));
-                menu.loading = false;
-                menu.sessions.remaining = more;
+                browser.window.loading = false;
+                browser.window.remaining = more;
                 menu.update_sessions(start, preferred);
             }
             Err(err) => {

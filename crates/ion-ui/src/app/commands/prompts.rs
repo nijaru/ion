@@ -2,7 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use ion_tui::composer::HistoryEntry;
 
-use super::{Choice, MenuKind, PickerRow, TuiApp, navigation::Target};
+use super::{Choice, MenuScreen, PickerRow, TuiApp, navigation::Target};
 
 pub(super) const EDITED_RECALL: &str =
     "Send or undo the edited recall (Ctrl+-) before choosing another";
@@ -49,7 +49,7 @@ impl TuiApp {
                 )
             })
             .collect();
-        self.open_menu(MenuKind::Prompts, rows, None);
+        self.open_menu(MenuScreen::Prompts, rows, None);
     }
 }
 

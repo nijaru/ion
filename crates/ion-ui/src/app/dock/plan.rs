@@ -1,4 +1,4 @@
-use super::{Body, BottomDock, MenuKind, Range};
+use super::{Body, BottomDock, MenuScreen, Range};
 use crate::app::commands::Menu;
 
 // Input can arrive after a resize but before the next paint. Resolve the
@@ -21,18 +21,18 @@ impl Space {
         } = self;
         // Never spend the last warning or selected-choice row on chrome.
         let warning = u16::from(menu.warning.is_some() || has_status);
-        let request = u16::from(menu.request.len() > 0);
+        let context_lines = menu.screen.request().map_or(0, |r| r.view.len());
+        let request = u16::from(context_lines > 0);
         let framed = h >= 4 && y > reserve + 1 + warning + request;
         let room = y.saturating_sub(reserve + 1 + u16::from(framed));
         let filter = menu.filterable() && room > warning + request;
         let room = room.saturating_sub(u16::from(filter));
-        let describe = (matches!(
-            menu.kind,
-            MenuKind::Settings | MenuKind::Sessions | MenuKind::Manage
-        ) || (matches!(menu.kind, MenuKind::Model | MenuKind::Scoped)
-            && (!menu.models.facts.is_empty() || (w < 36 && menu.default_model.is_some()))
-            && room >= 4)
-            || menu.detail.is_some()
+        let describe = (matches!(menu.screen, MenuScreen::Settings | MenuScreen::Sessions(_))
+            || (room >= 4
+                && menu.screen.model_list().is_some_and(|models| {
+                    !models.facts.is_empty() || (w < 36 && menu.screen.default_model().is_some())
+                }))
+            || menu.screen.detail().is_some()
             || menu.staged().is_some()
             || menu.warning.is_some()
             || has_status)
@@ -45,7 +45,7 @@ impl Space {
             && let Some(staged) = menu.staged()
             && room >= 5
         {
-            (staged.lines(menu.kind, detail_room, 2).len() as u16)
+            (staged.lines(&menu.screen, detail_room, 2).len() as u16)
                 .min(room.saturating_sub(u16::from(framed)))
                 .max(1)
         } else {
@@ -58,19 +58,19 @@ impl Space {
         let available = cap.saturating_sub(reserve).max(1);
         // Anchor the filter to the unfiltered catalog, not today's match count.
         // Only reference views need extra lines for the selected description.
-        let catalog = match menu.kind {
-            MenuKind::Model => menu.browse_len,
+        let catalog = match &menu.screen {
+            MenuScreen::Models(browser) => browser.browse_len,
             _ => menu.all_rows.len(),
         };
         let choices = catalog.max(menu.picker.len()).max(1);
-        let rows = match menu.kind {
-            MenuKind::Help | MenuKind::SessionInfo => choices + MAX_DETAIL - 1,
+        let rows = match menu.screen {
+            MenuScreen::Help | MenuScreen::SessionInfo => choices + MAX_DETAIL - 1,
             _ => choices.min(12),
         };
-        let reserve_context = u16::from(menu.request.len() > 0 && available > 1);
+        let reserve_context = u16::from(context_lines > 0 && available > 1);
         let rows = rows.min(usize::from(available - reserve_context)) as u16;
         // Separators are optional. Never trade a choice for whitespace.
-        let gaps = if menu.kind == MenuKind::Settings {
+        let gaps = if matches!(menu.screen, MenuScreen::Settings) {
             available - rows
         } else {
             0
@@ -82,7 +82,7 @@ impl Space {
         y -= u16::from(gaps >= 3);
         let context = take(
             &mut y,
-            menu.request.len().min(usize::from(available - rows)) as u16,
+            context_lines.min(usize::from(available - rows)) as u16,
         );
         let top = framed.then(|| take(&mut y, 1).start);
 
@@ -168,7 +168,7 @@ fn take(y: &mut u16, n: u16) -> Range<u16> {
 const MAX_DETAIL: usize = 4;
 
 fn detail_lines(menu: &Menu, w: u16) -> usize {
-    if matches!(menu.kind, MenuKind::Help | MenuKind::SessionInfo)
+    if matches!(menu.screen, MenuScreen::Help | MenuScreen::SessionInfo)
         && let Some(row) = menu.picker.selected()
     {
         return crate::view::flow(&row.label, w).take(MAX_DETAIL).count();

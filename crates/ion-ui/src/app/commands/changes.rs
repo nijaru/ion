@@ -1,6 +1,6 @@
 use ion_session::{ItemId, ItemKind};
 
-use super::{Choice, MenuKind, PickerRow, TuiApp};
+use super::{Choice, MenuScreen, PickerRow, TuiApp};
 use crate::Mode;
 
 impl TuiApp {
@@ -68,7 +68,7 @@ impl TuiApp {
             self.status = Some("No published edits or writes recorded".into());
             return;
         }
-        self.open_menu(MenuKind::Changes, rows, None);
+        self.open_menu(MenuScreen::Changes, rows, None);
     }
 
     pub(in crate::app) fn open_change(&mut self, id: ItemId, revise: bool) {

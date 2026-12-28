@@ -1,21 +1,21 @@
-use super::{Choice, MenuKind, Row, clip, width};
+use super::{Choice, MenuScreen, Row, clip, width};
 use crate::app::keys::*;
 use crate::{
     app::commands::Menu,
     view::style::{BOLD, DIM},
 };
 
-fn line_limit(kind: MenuKind, w: u16, h: u16) -> u16 {
+fn line_limit(kind: &MenuScreen, w: u16, h: u16) -> u16 {
     let limit = (h / 5).max(1);
     match kind {
-        MenuKind::Settings => 1,
-        MenuKind::Model | MenuKind::Scoped | MenuKind::Sessions => match w {
+        MenuScreen::Settings => 1,
+        MenuScreen::Models(_) | MenuScreen::Scoped(_) | MenuScreen::Sessions(_) => match w {
             0..36 => limit,
             36..72 => limit.min(3),
             _ => limit.min(2),
         },
-        MenuKind::Thinking if w >= 44 => limit.min(2),
-        MenuKind::Prompts if w >= 38 => 1,
+        MenuScreen::Thinking if w >= 44 => limit.min(2),
+        MenuScreen::Prompts if w >= 38 => 1,
         _ if w >= 44 => 1,
         _ => limit.min(3),
     }
@@ -41,11 +41,12 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
     };
     let exit: &str = &hint(BACK, if filtered { "clear" } else { leave });
     let cancel: &str = if filtered { &hint(CANCEL, leave) } else { "" };
-    let provider_filter: &str = if menu.kind == MenuKind::Model && menu.multiple_providers() {
-        &hint(SCOPE, "provider")
-    } else {
-        ""
-    };
+    let provider_filter: &str =
+        if matches!(menu.screen, MenuScreen::Models(_)) && menu.multiple_providers() {
+            &hint(SCOPE, "provider")
+        } else {
+            ""
+        };
     const REORDER: &str = "Alt+↑↓ reorder";
     let mut move_favorite = "";
     let favorite: &str = match selected.map(|r| &r.id) {
@@ -64,11 +65,10 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         },
         _ => "",
     };
-    let conflict =
-        matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.models.conflict(id));
+    let conflict = matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.screen.model_list().is_some_and(|models| models.conflict(id)));
     let choice = selected.filter(|row| row.available).map(|row| &row.id);
     let verb = match choice {
-        _ if menu.kind == MenuKind::ControlInput => "send",
+        _ if matches!(menu.screen, MenuScreen::ControlInput) => "send",
         Some(Choice::Pick(pick)) => pick.enter_label(),
         Some(Choice::Session(_)) if choice == menu.active.as_ref() => "return",
         Some(Choice::Session(_)) => "resume",
@@ -94,10 +94,10 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         _ => "",
     };
     let saving = menu.staged().is_some_and(|pick| pick.save);
-    let level = menu.kind == MenuKind::Thinking && menu.staged().is_none();
+    let level = matches!(menu.screen, MenuScreen::Thinking) && menu.staged().is_none();
     let pin = menu.staged().map_or_else(
         || {
-            if choice.is_some() && choice == menu.default_model.as_ref() {
+            if choice.is_some() && choice == menu.screen.default_model() {
                 "unpin default"
             } else {
                 "pin default"
@@ -105,14 +105,18 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         },
         |pick| pick.save_label(),
     );
-    let scroll = if menu.request.len() > usize::from(h.saturating_sub(8)) {
+    let scroll = if menu
+        .screen
+        .request()
+        .is_some_and(|r| r.view.len() > usize::from(h.saturating_sub(8)))
+    {
         "PgUp/PgDn scroll"
     } else {
         ""
     };
     // Keep the model list still as the cursor moves. Drop optional actions in
     // priority order rather than growing a second line on a favorite or default.
-    if menu.kind == MenuKind::Model && choice.is_some() {
+    if matches!(menu.screen, MenuScreen::Models(_)) && choice.is_some() {
         let variants: &[&[&str]] = &[
             &[
                 select,
@@ -136,40 +140,40 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             .find_map(|fields| layout(fields, w, 1))
             .unwrap_or_else(|| vec![Row::plain(clip(esc, w), DIM)]);
     }
-    let actions: &[&str] = match menu.kind {
+    let actions: &[&str] = match &menu.screen {
         _ if saving => &[select, exit],
-        MenuKind::ControlInput => &[select, exit],
-        MenuKind::Question(_) | MenuKind::Review(_) => {
+        MenuScreen::ControlInput => &[select, exit],
+        MenuScreen::Question(_) | MenuScreen::Review(_) => {
             &["↑↓ choose", "Enter confirm", scroll, "Esc park"]
         }
-        MenuKind::Settings if selected.is_none() => &[cancel, exit],
-        MenuKind::Settings if selected.is_some_and(|r| !r.available) => {
+        MenuScreen::Settings if selected.is_none() => &[cancel, exit],
+        MenuScreen::Settings if selected.is_some_and(|r| !r.available) => {
             &["↑↓ move", "Locked", exit]
         }
-        MenuKind::Settings => &[
+        MenuScreen::Settings => &[
             "↑↓ move",
             &hint(OFF, "off"),
             &hint(ON, "on"),
             &hint(ACCEPT, "toggle"),
             exit,
         ],
-        MenuKind::Model if conflict => &[
+        MenuScreen::Models(_) if conflict => &[
             provider_filter,
             "Connection conflict: ion use PROVIDER MODEL --endpoint URL",
             exit,
         ],
-        MenuKind::Model if selected.is_some() => &[
+        MenuScreen::Models(_) if selected.is_some() => &[
             "Unavailable: check /login or /providers",
             favorite,
             move_favorite,
             &hint(PROVIDERS, "providers"),
             exit,
         ],
-        MenuKind::Model => &[provider_filter, &hint(PROVIDERS, "providers"), cancel, exit],
-        MenuKind::ModelProvider if choice.is_some() => &[select, exit],
+        MenuScreen::Models(_) => &[provider_filter, &hint(PROVIDERS, "providers"), cancel, exit],
+        MenuScreen::ModelProvider if choice.is_some() => &[select, exit],
         // Offline models can still be edited in a saved list, not selected for inference.
-        MenuKind::Scoped if selected.is_none() => &[&hint(SAVE, "save"), cancel, exit],
-        MenuKind::Scoped => &[
+        MenuScreen::Scoped(_) if selected.is_none() => &[&hint(SAVE, "save"), cancel, exit],
+        MenuScreen::Scoped(_) => &[
             &hint(ACCEPT, "toggle"),
             &hint(ALL, "all"),
             &hint(CLEAR_LIST, "clear"),
@@ -178,15 +182,15 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             &hint(SAVE, "save"),
             exit,
         ],
-        MenuKind::Thinking if choice.is_none() => &[exit],
-        MenuKind::Thinking if level => &["↑↓ navigate", select, preference, exit],
-        MenuKind::Thinking => &[select, &hint(SAVE, pin), exit],
-        MenuKind::Speed => match choice {
+        MenuScreen::Thinking if choice.is_none() => &[exit],
+        MenuScreen::Thinking if level => &["↑↓ navigate", select, preference, exit],
+        MenuScreen::Thinking => &[select, &hint(SAVE, pin), exit],
+        MenuScreen::Speed => match choice {
             Some(Choice::Pick(pick)) => &[select, &hint(SAVE, pick.save_label()), exit],
             _ => &[exit],
         },
-        MenuKind::Manage | MenuKind::Providers if choice.is_some() => &[select, exit],
-        MenuKind::Sessions => {
+        MenuScreen::Manage(_) | MenuScreen::Providers if choice.is_some() => &[select, exit],
+        MenuScreen::Sessions(_) => {
             let (path, action): (&str, &str) = match choice {
                 Some(Choice::Session(_)) => (path_hint, select),
                 Some(Choice::MoreSessions) => ("", select),
@@ -202,83 +206,83 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             ]
         }
         _ if choice.is_none() => &[cancel, exit],
-        MenuKind::Commands => &[select, exit],
-        MenuKind::Changes => &[select, &hint(REVISE, "revise"), exit],
-        MenuKind::Prompts => match menu.picker.position() {
+        MenuScreen::Commands => &[select, exit],
+        MenuScreen::Changes => &[select, &hint(REVISE, "revise"), exit],
+        MenuScreen::Prompts => match menu.picker.position() {
             None | Some((_, 1)) => &[select, exit],
             Some((i, n)) if i == n => &["↑ newer", select, exit],
             _ => &[&hint(OLDER, "older"), select, exit],
         },
-        MenuKind::Help | MenuKind::SessionInfo => &["↑↓ navigate", "PgUp/PgDn scroll", exit],
+        MenuScreen::Help | MenuScreen::SessionInfo => &["↑↓ navigate", "PgUp/PgDn scroll", exit],
         _ => &["↑↓ navigate", select, exit],
     };
-    let compact: &[&str] = match menu.kind {
+    let compact: &[&str] = match &menu.screen {
         _ if saving || level => actions,
-        MenuKind::Question(_) | MenuKind::Review(_) => &["Enter confirm", scroll, "Esc park"],
-        MenuKind::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
-        MenuKind::Model if conflict => &["Conflict: ion use", exit],
-        MenuKind::Model if selected.is_some() => {
+        MenuScreen::Question(_) | MenuScreen::Review(_) => &["Enter confirm", scroll, "Esc park"],
+        MenuScreen::Settings if choice.is_some() => &["↑↓ move", &hint(ACCEPT, "toggle"), exit],
+        MenuScreen::Models(_) if conflict => &["Conflict: ion use", exit],
+        MenuScreen::Models(_) if selected.is_some() => {
             &["Unavailable", favorite, &hint(PROVIDERS, "providers"), exit]
         }
-        MenuKind::Scoped if selected.is_some() => {
+        MenuScreen::Scoped(_) if selected.is_some() => {
             &[&hint(ACCEPT, "toggle"), REORDER, &hint(SAVE, "save"), exit]
         }
-        MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
+        MenuScreen::Thinking | MenuScreen::Speed if choice.is_some() => {
             &[select, &hint(SAVE, pin), exit]
         }
-        MenuKind::Sessions if choice == Some(&Choice::MoreSessions) => &[select, exit],
-        MenuKind::Sessions if choice.is_none() && filtered => {
+        MenuScreen::Sessions(_) if choice == Some(&Choice::MoreSessions) => &[select, exit],
+        MenuScreen::Sessions(_) if choice.is_none() && filtered => {
             &[&hint(SCOPE, "scope"), cancel, exit]
         }
-        MenuKind::Sessions if choice.is_some() => {
+        MenuScreen::Sessions(_) if choice.is_some() => {
             &[&hint(SCOPE, "scope"), &hint(SORT, "sort"), select, exit]
         }
-        MenuKind::Sessions => &[&hint(SCOPE, "scope"), &hint(SORT, "sort"), exit],
+        MenuScreen::Sessions(_) => &[&hint(SCOPE, "scope"), &hint(SORT, "sort"), exit],
         _ => actions,
     };
-    let minimal: &[&str] = match menu.kind {
+    let minimal: &[&str] = match &menu.screen {
         _ if saving => &[select, esc],
         _ if level => &[select, preference, esc],
-        MenuKind::Model if conflict => &["ion use", esc],
-        MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
+        MenuScreen::Models(_) if conflict => &["ion use", esc],
+        MenuScreen::Thinking | MenuScreen::Speed if choice.is_some() => {
             &[select, &hint(SAVE, pin.trim_end_matches(" default")), esc]
         }
-        MenuKind::Model => &[&hint(PROVIDERS, "providers"), esc],
-        MenuKind::Scoped if selected.is_some() => {
+        MenuScreen::Models(_) => &[&hint(PROVIDERS, "providers"), esc],
+        MenuScreen::Scoped(_) if selected.is_some() => {
             &[&hint(ACCEPT, "toggle"), &hint(SAVE, "save"), esc]
         }
-        MenuKind::Scoped => &[&hint(SAVE, "save"), esc],
-        MenuKind::Question(_) | MenuKind::Review(_) => &["Enter confirm", esc],
-        MenuKind::Settings if selected.is_some() && choice.is_none() => &["Locked", esc],
-        MenuKind::Settings if choice.is_some() => &[&hint(ACCEPT, "toggle"), esc],
-        MenuKind::Help | MenuKind::SessionInfo if choice.is_some() => &[esc],
+        MenuScreen::Scoped(_) => &[&hint(SAVE, "save"), esc],
+        MenuScreen::Question(_) | MenuScreen::Review(_) => &["Enter confirm", esc],
+        MenuScreen::Settings if selected.is_some() && choice.is_none() => &["Locked", esc],
+        MenuScreen::Settings if choice.is_some() => &[&hint(ACCEPT, "toggle"), esc],
+        MenuScreen::Help | MenuScreen::SessionInfo if choice.is_some() => &[esc],
         _ if choice.is_some() => &[&hint(ACCEPT, verb.trim_end_matches(" and edit")), esc],
         _ if filtered => &[exit],
-        MenuKind::Sessions => &[&hint(SCOPE, "scope"), esc],
+        MenuScreen::Sessions(_) => &[&hint(SCOPE, "scope"), esc],
         _ => &[esc],
     };
     // Preserve the selected action's verb before falling back to bare keys.
     // A disabled row must never advertise confirmation.
-    let primary: &[&str] = match menu.kind {
-        MenuKind::Help | MenuKind::SessionInfo => &[esc],
-        MenuKind::ControlInput => &[select, esc],
-        MenuKind::Scoped if selected.is_some() => &[&hint(ACCEPT, "toggle"), esc],
+    let primary: &[&str] = match &menu.screen {
+        MenuScreen::Help | MenuScreen::SessionInfo => &[esc],
+        MenuScreen::ControlInput => &[select, esc],
+        MenuScreen::Scoped(_) if selected.is_some() => &[&hint(ACCEPT, "toggle"), esc],
         _ if choice.is_some() => &[select, esc],
         _ => minimal,
     };
-    let tiny: &[&str] = match menu.kind {
+    let tiny: &[&str] = match &menu.screen {
         _ if saving || level => &[&label(ACCEPT), esc],
-        MenuKind::Model if conflict => &["ion use", esc],
-        MenuKind::Thinking | MenuKind::Speed if choice.is_some() => {
+        MenuScreen::Models(_) if conflict => &["ion use", esc],
+        MenuScreen::Thinking | MenuScreen::Speed if choice.is_some() => {
             &[&label(ACCEPT), &label(SAVE), esc]
         }
-        MenuKind::Model => &[&label(PROVIDERS), esc],
-        MenuKind::Scoped => &[&label(SAVE), esc],
-        MenuKind::Help | MenuKind::SessionInfo => &[esc],
+        MenuScreen::Models(_) => &[&label(PROVIDERS), esc],
+        MenuScreen::Scoped(_) => &[&label(SAVE), esc],
+        MenuScreen::Help | MenuScreen::SessionInfo => &[esc],
         _ if choice.is_some() => &[&label(ACCEPT), esc],
         _ => &[esc],
     };
-    let lines = line_limit(menu.kind, w, h);
+    let lines = line_limit(&menu.screen, w, h);
     for (fields, limit) in [
         (actions, 1),
         (compact, 1),
