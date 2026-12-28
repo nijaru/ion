@@ -324,7 +324,7 @@ fn completion_owns_page_keys_and_wraps_single_steps() {
 }
 
 #[test]
-fn loading_and_empty_rows_paint_but_do_not_handle_completion_keys() {
+fn loading_and_empty_file_rows_own_enter_until_dismissed() {
     let mut app = file_app();
     feed(&mut app, b"@z");
     let (id, ..) = app.file_scan().unwrap();
@@ -333,12 +333,18 @@ fn loading_and_empty_rows_paint_but_do_not_handle_completion_keys() {
         let frame = app.frame(&layout);
         assert_eq!(layout.popup_len(), 1);
         assert!(row(&frame, 22).starts_with(&format!("   {message}")));
-        for key in [Key::Up, Key::Down, Key::Tab, Key::Enter] {
+        for key in [Key::Up, Key::Down, Key::Tab] {
             assert!(!app.complete_key(key));
+        }
+        for key in [Key::Enter, Key::AltEnter] {
+            app.step(TermEvent::Key(key), None).unwrap();
+            assert_eq!(app.next_action(), None, "{message}");
+            assert_eq!(app.composer.text(), "@z");
+            assert_eq!(app.complete.empty_text(), Some(message));
         }
         app.files_loaded(id, vec!["other.rs".into()]);
     }
-    feed(&mut app, b"\r");
+    feed(&mut app, b"\x1b[27u\r");
     assert_eq!(
         app.next_action(),
         Some(Action::Submit {
@@ -346,6 +352,21 @@ fn loading_and_empty_rows_paint_but_do_not_handle_completion_keys() {
             text: "@z".into()
         })
     );
+}
+
+#[test]
+fn file_completion_still_owns_enter_when_the_popup_cannot_fit() {
+    let mut app = file_app();
+    feed(&mut app, b"see @file");
+    let (id, ..) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["file.rs".into()]);
+    app.step(TermEvent::Resize(12, 1), None).unwrap();
+    assert_eq!(app.dock_layout().popup_len(), 0);
+    feed(&mut app, b"\r");
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.composer.text(), "see @file");
+    feed(&mut app, b"\x1b[27u\r");
+    assert!(matches!(app.next_action(), Some(Action::Submit { text, .. }) if text == "see @file"));
 }
 
 #[test]

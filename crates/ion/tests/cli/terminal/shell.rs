@@ -124,7 +124,7 @@ async fn reload_changes_recall_persistence_without_backfilling_private_input() {
     }
     tty.send("\x12PRIVATE").await;
     tty.until_visible("Shell · !!echo PRIVATE").await;
-    tty.send("\x1b[27u/quit\r").await;
+    tty.send("\x03/quit\r").await;
     tty.done().await;
     let db = rusqlite::Connection::open_with_flags(
         cli.home().join("input-history/history.db"),

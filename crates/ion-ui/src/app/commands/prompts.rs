@@ -4,6 +4,9 @@ use ion_tui::composer::HistoryEntry;
 
 use super::{Choice, MenuKind, PickerRow, TuiApp, navigation::Target};
 
+pub(super) const EDITED_RECALL: &str =
+    "Send or undo the edited recall (Ctrl+-) before choosing another";
+
 // Filtered rows share the picker's immutable entry. Opening the picker or
 // browsing without typing never allocates a second copy of a large draft.
 #[derive(Debug, Eq)]
@@ -18,8 +21,19 @@ impl PartialEq for Recall {
     }
 }
 
+impl super::Menu {
+    pub(in crate::app) fn recalls_prompt(&self) -> bool {
+        matches!(self.picker.painted_selection().map(|row| &row.id),
+            Some(Choice::Recall(recall)) if recall.entry.is_prompt())
+    }
+}
+
 impl TuiApp {
     pub(in crate::app) fn search_prompts(&mut self) {
+        if self.composer.edited_recall() {
+            self.status = Some(EDITED_RECALL.into());
+            return;
+        }
         // Snapshot identities, not ring offsets: commits and queue restoration
         // can append or evict entries while the picker is on screen.
         let rows = self

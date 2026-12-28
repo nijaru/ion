@@ -337,13 +337,20 @@ async fn model_picker_returns_from_providers_and_list_edits_with_its_filter_and_
     tty.until_visible("Browse and refresh models").await;
     tty.send("\r").await;
     tty.until_model_row("other", "lab").await;
+    tty.send("\tlocal\r").await;
+    tty.until_frame("switched provider without a stale lab/ query", |frame| {
+        model_row(frame, "alpha", "local")
+            && model_row(frame, "beta", "local")
+            && !model_row(frame, "other", "lab")
+    })
+    .await;
     tty.send("\x1b[27u").await;
     tty.until_visible("Browse and refresh models").await;
     tty.send("\r").await;
     tty.until_model_row("other", "lab").await;
     tty.send("\x0c").await;
     tty.until_visible("Providers (1/1)").await;
-    tty.send("\x1b[27u").await;
+    tty.send("\x03").await;
     tty.until_frame("restored filter", |frame| {
         frame.lines().any(|line| line.trim() == "beta")
     })
@@ -352,6 +359,8 @@ async fn model_picker_returns_from_providers_and_list_edits_with_its_filter_and_
     tty.until_visible("› ✓ 3. beta").await;
     tty.send("\r\x1b[27u").await;
     tty.until_model_row("beta", "local").await;
+    tty.send("\x1b[27u").await;
+    tty.until_visible("Search models…").await;
     tty.send("\x1b[27u").await;
     tty.until_visible(" draft").await;
     tty.send("\x15/quit\r").await;

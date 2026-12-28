@@ -102,7 +102,7 @@ fn arrival_does_not_redirect_menu_input_or_queued_draft_keys() {
     let menu = app.menu.as_ref().unwrap();
     assert_eq!(menu.kind, MenuKind::Prompts);
     assert_eq!(menu.query, "hi");
-    app.key(BACK);
+    app.key(CANCEL);
     app.refresh_decision(None);
 
     let mut burst = "typing"

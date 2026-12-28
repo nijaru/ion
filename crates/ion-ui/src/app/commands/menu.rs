@@ -29,6 +29,12 @@ impl Menu {
         )
     }
 
+    pub(in crate::app) fn filtered(&self) -> bool {
+        !self.query.is_empty()
+            && self.filterable()
+            && !matches!(self.kind, MenuKind::Question(_) | MenuKind::ControlInput)
+    }
+
     pub fn placeholder(&self) -> &'static str {
         match self.kind {
             MenuKind::Model | MenuKind::Scoped => "Search models…",
@@ -212,13 +218,9 @@ impl Menu {
         };
         if self.kind == MenuKind::Model {
             if let Some(provider) = &self.models.filter {
-                if self.providers().any(|p| p == provider) {
-                    rows.retain(|row| {
-                        matches!(&row.id, Choice::Model(id) if id.split_once('/').is_some_and(|(p,_)| p == provider))
-                    });
-                } else {
-                    self.models.filter = None;
-                }
+                rows.retain(|row| {
+                    matches!(&row.id, Choice::Model(id) if id.split_once('/').is_some_and(|(p,_)| p == provider))
+                });
             }
             self.models.measure_rows(&rows);
         } else if self.kind == MenuKind::Scoped {
@@ -326,13 +328,11 @@ impl Menu {
             && self.query.is_empty()
             && key == Key::Char(' '))
             || (self.kind == MenuKind::Settings && matches!(key, OFF | ON))
-            || (matches!(key, EFFORT | Key::Backspace)
-                && self.kind == MenuKind::Thinking
-                && self.staged().is_none())
+            || (key == Key::Backspace && self.kind == MenuKind::Thinking && self.staged().is_none())
             || matches!(
                 (self.kind, key),
                 (_, ACCEPT)
-                    | (MenuKind::Model, FAVORITE | MOVE_UP | MOVE_DOWN)
+                    | (MenuKind::Model, Key::Right | FAVORITE | MOVE_UP | MOVE_DOWN)
                     | (MenuKind::Model | MenuKind::Thinking | MenuKind::Speed, SAVE)
                     | (MenuKind::Changes, REVISE)
             )
@@ -347,23 +347,6 @@ impl Menu {
         // permission to change a tool. Enter toggles with or without a filter.
         if self.kind == MenuKind::Settings && self.confirms(key) {
             return Some(self.picker.painted_selection()?.id.clone());
-        }
-        if self.kind == MenuKind::Thinking && self.staged().is_none() {
-            if key == EFFORT && !self.models.navigated {
-                self.picker.painted_selection()?;
-                let (position, count) = self.picker.position()?;
-                return Some(self.picker.rows()[position % count].id.clone());
-            }
-            let before = self.picker.position();
-            let result = self
-                .picker
-                .key(if matches!(key, EFFORT | SAVE | Key::Backspace) {
-                    ACCEPT
-                } else {
-                    key
-                });
-            self.models.navigated |= before != self.picker.position();
-            return result;
         }
         if self.confirms(key) {
             if self.kind == MenuKind::ControlInput

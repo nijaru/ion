@@ -83,7 +83,7 @@ impl Command {
         Self::new(
             Kind::Thinking,
             "/thinking",
-            "Set reasoning effort (Shift+Tab)",
+            "Choose thinking effort or set a model default",
             true,
         ),
         Self::new(Kind::Settings, "/settings", "Change preferences", false),
@@ -536,7 +536,22 @@ impl TuiApp {
         true
     }
 
-    pub(super) fn thinking_menu(&mut self) {
+    pub(super) fn cycle_effort(&mut self) {
+        if !self.can_think() {
+            return;
+        }
+        let active = self.session.settings.as_ref().and_then(|s| s.effort);
+        let levels = self.session.meta.thinking_choices();
+        let first = levels.clone().next();
+        let next = levels
+            .skip_while(|&level| level != active)
+            .nth(1)
+            .or(first)
+            .flatten();
+        self.actions.push_back(Action::Think(next));
+    }
+
+    fn thinking_menu(&mut self) {
         if !self.can_think() {
             return;
         }
@@ -633,14 +648,8 @@ impl TuiApp {
             self.status = None;
             menu.warning = None;
         }
-        if !menu.query.is_empty()
-            && matches!(
-                (menu.kind, key),
-                (MenuKind::Settings, BACK) | (MenuKind::Scoped, CANCEL)
-            )
-        {
-            menu.query.clear();
-            menu.query_changed();
+        if key == BACK && menu.filtered() {
+            menu.key(CLEAR);
         } else if matches!(key, BACK | CANCEL)
             || (menu.kind == MenuKind::ModelProvider && matches!(key, SCOPE | PROVIDER))
         {
@@ -714,18 +723,25 @@ impl TuiApp {
             let action = match choice {
                 Choice::ModelProvider(provider) => {
                     if let Some(mut parent) = menu.parent.take() {
-                        if parent.models.filter != provider {
-                            parent.models.filter = provider;
-                            parent.query_changed();
-                        }
+                        parent.filter_provider(provider);
                         self.menu = Some(*parent);
                     }
                     return true;
                 }
                 Choice::Model(id) => {
-                    let level = models::resolve(&menu.all_rows, &menu.query).effort;
-                    self.pick_model(id, level, save);
-                    return true;
+                    let effort = models::resolve(&menu.all_rows, &menu.query).effort;
+                    let pinned = matches!(&menu.default_model, Some(Choice::Model(default)) if *default == id);
+                    if key == Key::Right {
+                        self.model_options(id, effort, pinned);
+                        return true;
+                    }
+                    Action::Model {
+                        id,
+                        effort,
+                        save: models::model_save(save, pinned),
+                        // Let the host resolve the route's saved speed, as for /model ID.
+                        fast: None,
+                    }
                 }
                 Choice::Pick(mut pick) => {
                     pick.save |= save;
@@ -765,7 +781,7 @@ impl TuiApp {
                     return true;
                 }
                 Choice::Browse(id) => {
-                    self.start_models(&format!("{id}/"));
+                    self.browse_provider(id);
                     return true;
                 }
                 Choice::Connect(id) => Action::Login {
@@ -823,10 +839,7 @@ impl TuiApp {
                 Choice::Recall(recall) => {
                     self.menu = None;
                     if !self.composer.recall_entry(recall.entry.clone()) {
-                        self.status = Some(
-                            "Send or undo the edited recall (Ctrl+-) before choosing another"
-                                .into(),
-                        );
+                        self.status = Some(prompts::EDITED_RECALL.into());
                     }
                     self.dismiss_complete();
                     return true;

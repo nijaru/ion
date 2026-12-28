@@ -99,14 +99,16 @@ fn prompt_hints_follow_the_filtered_history_and_navigation_bounds() {
     app.key(Key::Char('x'));
     let empty = hints(&mut app);
     assert!(
-        empty.contains("Ctrl+U clear") && !empty.contains("Enter"),
+        empty.contains("Esc clear") && empty.contains("Ctrl+C close") && !empty.contains("Enter"),
         "{empty}"
     );
     app.key(Key::Ctrl('u'));
     app.key(Key::Char('c'));
     let single = hints(&mut app);
     assert!(
-        single.contains("Enter recall") && !single.contains("older"),
+        single.contains("Enter recall")
+            && single.contains("Esc clear")
+            && !single.contains("older"),
         "{single}"
     );
 }
@@ -286,7 +288,7 @@ fn model_hints_offer_management_without_matches_and_filter_only_multiple_provide
             "{hints}"
         );
         assert!(
-            hints.contains("Ctrl+U clear") && hints.contains("Ctrl+L providers"),
+            hints.contains("Esc clear") && hints.contains("Ctrl+L providers"),
             "{hints}"
         );
         assert!(!hints.contains("Enter"), "{hints}");
@@ -420,6 +422,49 @@ fn phone_docks_reserve_the_caret_failure_and_primary_action_before_chrome() {
 }
 
 #[test]
+fn searchable_menus_share_clear_back_and_cancel_keys_and_hints() {
+    let mut app = TuiApp::new(120, 24);
+    let hints = |app: &mut TuiApp| {
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        row(&frame, layout.footer.start)
+    };
+    for kind in [
+        MenuKind::Model,
+        MenuKind::Scoped,
+        MenuKind::ModelProvider,
+        MenuKind::Settings,
+        MenuKind::Sessions,
+        MenuKind::Fork,
+        MenuKind::Tree,
+        MenuKind::Providers,
+        MenuKind::Login,
+        MenuKind::Logout,
+        MenuKind::Commands,
+        MenuKind::Changes,
+        MenuKind::Prompts,
+        MenuKind::Help,
+        MenuKind::SessionInfo,
+    ] {
+        if kind == MenuKind::Scoped {
+            app.scoped_models(&()).unwrap();
+        } else {
+            app.open_menu(kind, vec![], None);
+        }
+        for key in [Key::Escape, Key::Ctrl('u')] {
+            app.key(Key::Char('x'));
+            assert!(hints(&mut app).contains("Esc clear"), "{kind:?}");
+            app.key(key);
+            assert!(app.menu.as_ref().unwrap().query.is_empty(), "{kind:?}");
+            assert!(hints(&mut app).contains("Esc close"), "{kind:?}");
+        }
+        app.key(Key::Char('x'));
+        app.key(Key::Ctrl('c'));
+        assert!(app.menu.is_none(), "{kind:?}");
+    }
+}
+
+#[test]
 fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
     let mut app = TuiApp::new(80, 40);
     let mut out = ShadowDiff::new(Vec::new());
@@ -465,7 +510,7 @@ fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
         app.next_action(),
         Some(crate::Action::Model {
             id: "local/two".into(),
-            fast: Some(false),
+            fast: None,
             effort: None,
             save: crate::ModelSave::Pin,
         })
@@ -1773,7 +1818,7 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
         app.next_action(),
         Some(Action::Model {
             id: "beta/two".into(),
-            fast: Some(false),
+            fast: None,
             effort: None,
             save: crate::ModelSave::Remember
         })
@@ -1783,7 +1828,7 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
 
 #[test]
 fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcuts() {
-    let exact = "openai-codex/gpt-6.3-astra · unpin default";
+    let exact = "openai-codex/gpt-6.3-astra · high · unpin default";
     let exact_width = width(exact, 100) as u16 + 4; // margins and marker
     for (w, h) in [(40, 12), (40, 17), (exact_width, 17), (48, 17), (55, 17)] {
         let mut app = TuiApp::new(w, h);
@@ -1855,7 +1900,7 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         let column = |line: &str, name: &str| width(line.split_once(name).unwrap().0, w);
         assert_eq!(column(current, "gpt-"), column(other, "muse-"));
         assert_eq!(column(current, "openai"), column(other, "desktop"));
-        // Keep one line even at 40x12. Unadvertised Ctrl+S still stages a pin.
+        // Keep one line even at 40x12.
         let layout = app.dock_layout();
         let hints = layout
             .footer
@@ -1879,16 +1924,8 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         }
 
         // Thinking advances to Speed; only the final confirmation persists the choice.
-        app.step(TermEvent::Key(Key::Ctrl('s')), None).unwrap();
+        app.step(TermEvent::Key(Key::Right), None).unwrap();
         app.render(Instant::now(), &mut out).unwrap();
-        if w == exact_width {
-            let layout = app.dock_layout();
-            let Body::Picker { description, .. } = layout.dock.unwrap().body else {
-                panic!()
-            };
-            assert_eq!(description.len(), 1);
-            assert_eq!(row(out.shadow().unwrap(), description.start).trim(), exact);
-        }
         assert!(
             app.dock_layout()
                 .footer
@@ -1897,12 +1934,19 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         );
         app.step(TermEvent::Key(Key::End), None).unwrap();
         app.render(Instant::now(), &mut out).unwrap();
-        app.step(TermEvent::Key(Key::Enter), None).unwrap();
+        app.step(TermEvent::Key(Key::Ctrl('s')), None).unwrap();
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
         let screen = (0..h).map(|y| row(frame, y)).collect::<Vec<_>>().join("\n");
         assert!(screen.contains("unpin default"), "{w}x{h}:\n{screen}");
         let layout = app.dock_layout();
+        if w == exact_width {
+            let Body::Picker { description, .. } = layout.dock.unwrap().body else {
+                panic!()
+            };
+            assert_eq!(description.len(), 1);
+            assert_eq!(row(frame, description.start).trim(), exact);
+        }
         let hints = layout
             .footer
             .clone()

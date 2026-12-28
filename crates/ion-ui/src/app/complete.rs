@@ -351,6 +351,10 @@ impl Complete {
         }
     }
 
+    pub(super) fn file_open(&self) -> bool {
+        matches!(self.token, Some(Token::File { .. })) && self.len() > 0
+    }
+
     pub(super) fn selected_file(&self) -> Option<&str> {
         match self.choices.get(self.selected)? {
             Choice::File(i) => self.files.as_ref()?.get(*i).map(String::as_str),

@@ -54,7 +54,7 @@ Recall 22×18 cursor=Some((1, 11))
 │──────────────────────
 │ Ctrl+R older
 │ Enter recall
-│ Esc cancel
+│ Esc close
 Settings 22×18 cursor=Some((1, 1))
 │─── Settings (1/15) ──
 │ Type to filter · to…

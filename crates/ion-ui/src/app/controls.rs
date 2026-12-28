@@ -376,10 +376,23 @@ impl TuiApp {
                     TermEvent::Key(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
                         | TermEvent::Repeat(Key::Up | Key::Down | Key::PageUp | Key::PageDown)
                 ) || !self.inline() && matches!(event, TermEvent::MouseWheel(_)));
-            let pressed = matches!(event, TermEvent::Key(SEND | QUEUE));
+            // Buffered presses belong to the original surface, even if its
+            // confirmation would normally allow a fresh Enter immediately.
+            let mut burst = None;
+            if let TermEvent::Key(key @ (SEND | QUEUE)) = event
+                && (picker
+                    || surface == Surface::Draft
+                        && (self.composer.browsing() || self.complete.file_open()))
+            {
+                while matches!(input.front(), Some(TermEvent::Key(k) | TermEvent::Repeat(k)) if *k == key)
+                {
+                    input.pop_front();
+                    burst = Some(key);
+                }
+            }
             self.step(event, None)?;
-            if pressed && let Some((key, _)) = self.repeat_guard {
-                while input.pop_front_if(|e| *e == TermEvent::Key(key)).is_some() {}
+            if let Some(key) = burst {
+                self.repeat_guard = Some((key, Instant::now()));
             }
             // Let the renderer acknowledge locally filtered or navigated rows
             // before consuming a bundled confirmation. Async replacements still
@@ -407,9 +420,9 @@ impl TuiApp {
     pub(super) fn key(&mut self, key: Key) -> bool {
         // Consume the arm before any early return, even for an ignored key.
         let armed = self.disarm();
-        // Legacy terminals send plain CR for both a press and auto-repeat.
-        // Treat a rapid succession across reads as one confirmation when
-        // the previous selection just exposed a draft.
+        // Legacy terminals encode auto-repeat as plain CR. Guard burst tails,
+        // executable recalls and unrelated drafts uncovered by a selection.
+        // A single prompt recall just prepares the text the user wants to send.
         let surface = self.surface();
         let previous = self.repeat_guard.take();
         if matches!(key, SEND | QUEUE) {
@@ -419,9 +432,9 @@ impl TuiApp {
                     key == last && now.duration_since(at) < Duration::from_millis(500)
                 });
             if repeated
-                || surface == Surface::Picker
-                || (surface == Surface::Draft
-                    && (self.composer.browsing() || self.complete.selected_file().is_some()))
+                || (surface == Surface::Picker
+                    && self.menu.as_ref().is_some_and(|m| !m.recalls_prompt()))
+                || (surface == Surface::Draft && self.composer.browsing())
             {
                 self.repeat_guard = Some((key, now));
             }
@@ -475,8 +488,12 @@ impl TuiApp {
         if self.complete_key(key) {
             return true;
         }
-        if key == BACK && self.file_scan().is_some() {
+        // A hidden popup must not steal Esc from a running turn.
+        if key == BACK && self.complete.file_open() {
             self.dismiss_complete();
+            if !self.busy() {
+                return true;
+            }
         }
         match key {
             IMAGE => self.begin_image(),
@@ -493,7 +510,7 @@ impl TuiApp {
             DEQUEUE => self.dequeue(),
             EDIT => self.actions.push_back(Action::EditDraft),
             COPY_REPLY => self.copy_answer(),
-            EFFORT => self.thinking_menu(),
+            EFFORT => self.cycle_effort(),
             BACK if self.busy() => self.request_stop(),
             BACK if self.composer.cancel_preview() => {}
             BACK if self.composer.text().is_empty() => {

@@ -234,7 +234,7 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.wait_for("Shortcuts and commands");
     pty.send("compact");
     pty.wait_for("/compact");
-    pty.send("\x1b[27u/compact keep the seed\r");
+    pty.send("\x03/compact keep the seed\r");
     pty.wait_for("Compacting context");
     pty.send("after compact\x1b[13;3u");
     pty.wait_visible("1 queued");
@@ -258,12 +258,14 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("\x1b[27u/thinking high\r");
     pty.wait_for("high");
     pty.wait_for("\x1b[?2026l");
-    pty.send("\x1b[Z\x1b[B");
+    pty.send("\x1b[Z");
+    pty.wait_visible("Thinking level: xhigh");
+    pty.send("/thinking\r");
     pty.wait_visible("Thinking (7/7)");
     pty.send("\x1b[A");
     pty.wait_visible("› high");
-    pty.send("\x1b[Z");
-    pty.wait_for("\x1b[?25h");
+    pty.send("\r");
+    pty.wait_visible("Thinking level: high");
     pty.send("/settings\r");
     pty.wait_for("Settings (1/");
     pty.send("tokens");

@@ -383,11 +383,11 @@ async fn paused_mcp_catalog_is_restored_only_on_explicit_recovery() {
     tty.reply_cursor().await;
     tty.until("/recover").await;
     tty.send("\x0f").await;
-    tty.until("Tool output expanded").await;
+    tty.until_visible("Tool output expanded").await;
     assert_eq!(h.rev().unwrap(), rev);
     assert_eq!(starts(), "x");
     tty.send("\x0f").await;
-    tty.until("Tool output collapsed").await;
+    tty.until_visible("Tool output collapsed").await;
     tty.send("/recover\r").await;
     tty.until("disconnected before replying").await;
     assert_eq!(starts(), "xx");

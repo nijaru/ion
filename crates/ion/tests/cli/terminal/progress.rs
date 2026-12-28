@@ -766,7 +766,7 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     assert!(!cli.path().join("beta").exists());
     tty.send("\x12local-value").await;
     tty.until_visible("No matches").await;
-    tty.send("\x1b[27u\r").await;
+    tty.send("\x03\r").await;
     let (mut conn, req) = request(&sock).await;
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
@@ -981,10 +981,11 @@ async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
     tty.send("\r again\x1b[B").await;
     tty.until_visible("check parser again").await;
     tty.send("\x12").await;
-    tty.until_visible("Enter recall").await;
+    tty.until_frame("edited recall stays in the composer", |frame| {
+        frame.contains("Send or undo the edited recall") && !frame.contains("Prompt history")
+    })
+    .await;
     tty.send("\r").await;
-    tty.until_visible("Send or undo the edited recall").await;
-    tty.confirm_draft().await;
     let (mut conn, req) = request(&sock).await;
     assert_eq!(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
@@ -996,6 +997,21 @@ async fn prompt_search_recalls_for_editing_then_returns_to_the_draft() {
         frame.contains("rechecked") && frame.contains("parked draft")
     })
     .await;
+    tty.send("\x12parser").await;
+    tty.until_visible("Enter recall").await;
+    tty.send("\r").await;
+    tty.until_frame("recalled prompt ready to send", |frame| {
+        !frame.contains("Prompt history") && frame.lines().any(|s| s.trim() == "check parser again")
+    })
+    .await;
+    tty.send("\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "check parser again"
+    );
+    say(&mut conn, "confirmed").await;
+    tty.until_idle("confirmed").await;
     tty.send("\x15/quit\r").await;
     tty.done().await;
 }

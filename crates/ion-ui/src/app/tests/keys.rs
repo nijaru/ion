@@ -97,8 +97,9 @@ fn history_search_previews_without_dispatch_and_restores_the_parked_draft() {
     assert_eq!(app.composer.text(), prompt);
     assert!(app.composer.literal());
     assert_eq!(app.next_action(), None);
-    // After a pause, an intentional Enter still works without editing.
-    app.repeat_guard.as_mut().unwrap().1 -= std::time::Duration::from_secs(1);
+    // A held key isn't another press. A fresh Enter can send immediately.
+    app.step(TermEvent::Repeat(Key::Enter), None).unwrap();
+    assert_eq!(app.next_action(), None);
     feed(&mut app, b"\r");
     assert_eq!(
         app.next_action(),
@@ -110,6 +111,20 @@ fn history_search_previews_without_dispatch_and_restores_the_parked_draft() {
     assert_eq!((app.composer.text(), app.composer.caret()), ("draft🐈", 5));
     feed(&mut app, b"\x1f");
     assert!(app.composer.text().is_empty());
+}
+
+#[test]
+fn edited_recall_blocks_search_before_opening_the_picker() {
+    let mut app = TuiApp::new(80, 24);
+    app.composer.remember("previous".into()).unwrap();
+    feed(&mut app, b"draft\x1b[A\x1b[A!\x12");
+    assert!(app.menu.is_none());
+    assert_eq!(app.composer.text(), "!previous");
+    assert!(app.status.as_deref().unwrap().contains("edited recall"));
+    feed(&mut app, b"\x1f\x12");
+    assert!(app.menu.is_some());
+    feed(&mut app, b"\x03\x1b[27u");
+    assert_eq!(app.composer.text(), "draft");
 }
 
 #[test]
@@ -309,20 +324,22 @@ fn discarded_paste_stays_with_the_draft_under_history() {
 }
 
 #[test]
-fn repeated_enter_in_history_only_recalls_the_command() {
-    let mut app = TuiApp::new(80, 24);
-    app.composer.remember("!!echo previous".into()).unwrap();
-    feed(&mut app, b"unsent\x12");
-    let mut out = crate::ShadowDiff::new(Vec::new());
-    app.render(std::time::Instant::now(), &mut out).unwrap();
-    let mut events = Decoder::default().feed(b"\r\r").into();
-    app.input(&mut events).unwrap();
-    assert!(events.is_empty());
-    app.step(TermEvent::Resize(90, 28), None).unwrap();
-    app.input(&mut Decoder::default().feed(b"\r").into())
-        .unwrap();
-    assert_eq!(app.composer.text(), "!!echo previous");
-    assert_eq!(app.next_action(), None);
+fn repeated_enter_in_history_only_recalls_the_entry() {
+    for text in ["previous prompt", "!!echo previous", "/quit"] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.remember(text.into()).unwrap();
+        feed(&mut app, b"unsent\x12");
+        let mut out = crate::ShadowDiff::new(Vec::new());
+        app.render(Instant::now(), &mut out).unwrap();
+        let mut events = Decoder::default().feed(b"\r\r").into();
+        app.input(&mut events).unwrap();
+        assert!(events.is_empty());
+        app.step(TermEvent::Resize(90, 28), None).unwrap();
+        app.input(&mut Decoder::default().feed(b"\r").into())
+            .unwrap();
+        assert_eq!(app.composer.text(), text);
+        assert_eq!(app.next_action(), None);
+    }
 }
 
 #[test]
@@ -490,7 +507,9 @@ fn mandatory_thinking_never_offers_off() {
             .ends_with("Available: default, low, high")
     );
     app.key(Key::ShiftTab);
-    assert_eq!(app.next_action(), None);
+    assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Low))));
+    assert!(app.menu.is_none());
+    feed(&mut app, b"/thinking\r");
     assert_eq!(app.menu.as_ref().unwrap().picker.len(), 3);
 }
 
@@ -524,22 +543,10 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
             "{status}"
         );
     }
-    let mut out = crate::ShadowDiff::new(Vec::new());
-    app.key(Key::ShiftTab);
-    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.composer.insert("keep draft");
     app.key(Key::ShiftTab);
     assert!(app.menu.is_none());
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Off))));
-    app.key(Key::ShiftTab);
-    app.key(Key::Down);
-    app.key(Key::Up);
-    app.render(std::time::Instant::now(), &mut out).unwrap();
-    app.key(Key::ShiftTab);
-    assert_eq!(app.next_action(), Some(Action::Think(None)));
-    app.composer.insert("keep draft");
-    app.key(Key::ShiftTab);
-    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 6);
-    app.key(Key::Escape);
     assert_eq!(app.composer.text(), "keep draft");
     app.key(Key::Ctrl('u'));
     feed(&mut app, b"/thinking\r");
@@ -552,10 +559,10 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
 }
 
 #[test]
-fn thinking_shortcut_stays_visible_alongside_the_save_action() {
+fn explicit_thinking_picker_uses_enter_and_advertises_the_save_action() {
     let mut app = TuiApp::new(52, 20);
     app.session.meta.efforts = Some([ion_ai::Effort::High].into_iter().collect());
-    feed(&mut app, b"\x1b[Z\x1b[B");
+    feed(&mut app, b"/thinking\r\x1b[B");
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
     let layout = app.dock_layout();
@@ -566,16 +573,19 @@ fn thinking_shortcut_stays_visible_alongside_the_save_action() {
         .map(|cell| cell.ch)
         .collect();
     assert!(
-        screen.contains("Shift+Tab / Enter select") && screen.contains("Ctrl+S save default"),
+        screen.contains("Enter select")
+            && screen.contains("Ctrl+S save default")
+            && !screen.contains("Shift+Tab"),
         "{screen}"
     );
     feed(&mut app, b"\x1b[Z");
+    assert!(app.menu.is_some());
+    assert_eq!(app.next_action(), None);
+    feed(&mut app, b"\r");
     assert_eq!(
         app.next_action(),
         Some(Action::Think(Some(ion_ai::Effort::High)))
     );
-    feed(&mut app, b"\x1b[Z");
-    assert!(app.menu.is_some());
 }
 
 #[test]
@@ -586,7 +596,8 @@ fn help_shows_draft_aliases_and_contextual_actions() {
     for hint in [
         "Ctrl+Shift+P / Alt+P · Previous model",
         "Ctrl+L again for providers",
-        "Shift+Tab · Choose thinking effort; press again to cycle and close",
+        "Shift+Tab · Cycle thinking effort",
+        "/model: → · Choose thinking effort and speed",
         "/model: Tab / Ctrl+P · Toggle provider filter menu",
         "Alt+I · Attach or remove a local image; Alt+S sends with text",
         "/resume: Ctrl+S · Sort",

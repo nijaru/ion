@@ -51,7 +51,7 @@ Recall 48×17 cursor=Some((1, 12))
 │ › Keep cart totals nonnegative after discounts.
 │   /settings
 │────────────────────────────────────────────────
-│ Ctrl+R older    Enter recall    Esc cancel
+│ Ctrl+R older    Enter recall    Esc close
 Settings 48×17 cursor=Some((1, 1))
 │─── Settings (1/15) ────────────────────────────
 │ Type to filter · tools display status context

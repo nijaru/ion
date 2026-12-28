@@ -100,7 +100,7 @@ async fn reload_applies_new_prices_only_to_subsequent_usage() {
         tty.until("Session tokens").await;
         tty.send("cost").await;
         tty.until(&format!("Cost {cost}")).await;
-        tty.send("\x1b[27u").await;
+        tty.send("\x03").await;
     }
     tty.send("/quit\r").await;
     tty.done().await;
@@ -183,7 +183,7 @@ async fn reload_picks_up_external_changes_after_saving_the_model_list() {
         home.load().unwrap().enabled_models,
         ["local/alpha", "local/beta"]
     );
-    tty.send("\x1b[27u").await;
+    tty.send("\x03").await;
     tty.check_model("local/alpha").await;
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.enabled_models = vec!["local/gamma".into()];
@@ -283,33 +283,33 @@ async fn model_shortcuts_round_trip_on_a_tall_screen() {
 }
 
 #[tokio::test]
-async fn shift_tab_cycles_closes_and_reopens_on_the_new_effort() {
+async fn shift_tab_cycles_without_opening_a_picker_and_wraps_to_default() {
     let cli = Cli::new();
     save(&cli, vec![route("base", "127.0.0.1:1")]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--thinking", "high"]));
     tty.ready().await;
     tty.send("/help\rshift+tab").await;
     tty.until_frame("thinking shortcut in help", |frame| {
-        frame.contains("shift+tab")
-            && frame.contains("Shift+Tab · Choose thinking effort; press again to cycle and close")
+        frame.contains("shift+tab") && frame.contains("Shift+Tab · Cycle thinking effort")
     })
     .await;
-    tty.send("\x1b[27u\x1b[Z").await;
-    tty.until_visible("Shift+Tab cycle").await;
-    tty.send("\x1b[Z").await;
-    tty.until_frame("cycled and closed", |frame| {
-        frame.contains("Thinking level: xhigh") && !frame.contains("Shift+Tab cycle")
+    tty.send("\x03\x1b[Z").await;
+    tty.until_frame("cycled directly", |frame| {
+        frame.contains("Thinking level: xhigh") && !frame.contains("Thinking (")
     })
     .await;
-    tty.send("\x1b[Z").await;
-    tty.until_frame("reopened at xhigh", |frame| {
-        frame.contains("Shift+Tab cycle")
+    tty.send("/thinking\r").await;
+    tty.until_frame("explicit picker at xhigh", |frame| {
+        frame.contains("Enter select")
+            && !frame.contains("Shift+Tab")
             && frame
                 .lines()
                 .any(|line| line.contains('›') && line.contains("xhigh"))
     })
     .await;
-    tty.send("\x1b[27u/quit\r").await;
+    tty.send("\x1b[27u\x1b[Z").await;
+    tty.until_visible("Thinking level: default").await;
+    tty.send("/quit\r").await;
     tty.done().await;
 }
 
@@ -345,7 +345,7 @@ async fn model_favorites_save_immediately_and_last_removal_restores_all() {
         home.load().unwrap().enabled_models,
         ["local/beta", "local/alpha"]
     );
-    tty.send("\x1b[27u\x0c").await;
+    tty.send("\x03\x0c").await;
     tty.until_frame("favorites in saved order", |frame| {
         frame.contains("Model (2/2)")
             && frame.contains("Ctrl+F unfavorite")
@@ -401,7 +401,7 @@ async fn model_favorites_leave_overrides_and_patterns_to_the_editor() {
             tty.until_visible("2 enabled").await;
             tty.send("beta\r").await;
             tty.until_visible("1 enabled").await;
-            tty.send("\x1b[27u").await;
+            tty.send("\x03").await;
         }
         tty.send("\x0c").await;
         tty.until_model_row("alpha", "local").await;
@@ -432,7 +432,7 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.until_visible("3 enabled").await;
     tty.send("local b\x1b[1;3A").await;
     tty.until_visible("2. b").await;
-    tty.send("\x1b[27u").await;
+    tty.send("\x03").await;
     assert!(home.load().unwrap().enabled_models.is_empty());
     tty.send("\x10").await;
     tty.check_model("local/b").await;
@@ -506,7 +506,7 @@ async fn scoped_models_edit_filtered_matches_and_a_whole_provider_in_place() {
         home.load().unwrap().enabled_models,
         ["local/alpha", "lab/alpha", "lab/gamma"]
     );
-    tty.send("\x1b[27u/quit\r").await;
+    tty.send("\x03/quit\r").await;
     tty.done().await;
 }
 
@@ -564,9 +564,9 @@ async fn missing_favorite_can_be_removed_from_the_list_editor() {
     tty.send("\x13").await;
     tty.until_visible("saved to config.json").await;
     assert_eq!(home.load().unwrap().enabled_models, ["local/a"]);
-    tty.send("\x1b[27u").await;
+    tty.send("\x03").await;
     tty.until_visible("No matches").await;
-    tty.send("\x1b[27u/quit\r").await;
+    tty.send("\x03/quit\r").await;
     tty.done().await;
 }
 
@@ -630,7 +630,7 @@ async fn selected_models_keep_dynamic_groups_across_edits_and_new_routes() {
         home.load().unwrap().enabled_models,
         ["local/*", "offline/*", "lab/extra"]
     );
-    tty.send("\x1b[27u/quit\r").await;
+    tty.send("\x03/quit\r").await;
     tty.done().await;
 
     home.update_config::<_, ConfigError>(|cfg| {
@@ -665,7 +665,7 @@ async fn selected_models_keep_dynamic_groups_across_edits_and_new_routes() {
         home.load().unwrap().enabled_models,
         ["local/a", "local/c", "offline/*", "lab/extra"]
     );
-    tty.send("\x1b[27u/quit\r").await;
+    tty.send("\x03/quit\r").await;
     tty.done().await;
 }
 
@@ -750,7 +750,7 @@ async fn unsupported_saved_effort_can_be_removed_without_applying_it() {
     let home = save(&cli, vec![base]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
-    tty.send("\x1b[Z").await;
+    tty.send("/thinking\r").await;
     tty.until_frame("saved max unavailable", |frame| {
         frame.contains("saved max unavailable") && frame.contains("Backspace remove default")
     })
@@ -778,7 +778,7 @@ async fn thinking_picker_does_not_overwrite_a_concurrent_preference() {
     let home = save(&cli, vec![base.clone()]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
-    tty.send("\x1b[Z").await;
+    tty.send("/thinking\r").await;
     tty.until_visible("Backspace remove default").await;
     home.update_config::<_, ConfigError>(|cfg| {
         base.default_effort = Some(Effort::Low);
@@ -791,7 +791,7 @@ async fn thinking_picker_does_not_overwrite_a_concurrent_preference() {
     assert_eq!(active(&home).default_effort, Some(Effort::Low));
     tty.send("\x1b[27u/reload\r").await;
     tty.until_visible("Reloaded configuration").await;
-    tty.send("\x1b[Z").await;
+    tty.send("/thinking\r").await;
     tty.until_visible("low  default").await;
     tty.send("\x13").await;
     tty.until_visible("Backspace remove default").await;
@@ -1102,7 +1102,7 @@ async fn filtered_efforts_apply_to_launch_picker_and_child_requests() {
     tty.until_visible("Available: default, low, high").await;
     tty.send("/thinking low\r").await;
     tty.until_visible("Thinking level: low").await;
-    tty.send("\x1b[Z").await;
+    tty.send("/thinking\r").await;
     tty.until_visible("Ctrl+S save default").await;
     tty.send("\x1b[B").await;
     tty.until_visible("› high").await;
@@ -1175,7 +1175,7 @@ async fn thinking_preferences_are_independent_of_session_effort() {
     tty.ready().await;
     tty.send("/thinking low\r").await;
     tty.until_visible("Thinking level: low").await;
-    tty.send("\x1b[Z").await;
+    tty.send("/thinking\r").await;
     tty.until_visible("Ctrl+S save default").await;
     tty.send("\x1b[B").await;
     tty.until_visible("› medium").await;
@@ -1287,7 +1287,7 @@ async fn bare_model_stays_ambiguous_without_catalog_credentials() {
     tty.send("/model gpt-6.3-astra:low\r").await;
     tty.until("Model (").await;
     tty.until_model_row("gpt-6.3-astra", "openai").await;
-    tty.send("\x1b[27u/quit\r").await;
+    tty.send("\x03/quit\r").await;
     tty.done().await;
 }
 
@@ -1326,7 +1326,7 @@ async fn qualified_model_preserves_case_when_folded_ids_collide() {
     tty.send("/model LOCAL/TEST\r").await;
     tty.until("Model (").await;
     assert_eq!(active(&home).model, "test");
-    tty.send("\x1b[27u/quit\r").await;
+    tty.send("\x03/quit\r").await;
     tty.done().await;
 }
 
@@ -1376,7 +1376,7 @@ async fn missing_qualified_model_does_not_silently_select_a_proxy() {
         tty.send("\r\x13x").await;
         tty.until_visible(&format!("{id}x")).await;
         assert_eq!(active(&home), first);
-        tty.send("\x1b[27u").await;
+        tty.send("\x03").await;
     }
     tty.send("/model vendor/test\r").await;
     tty.until("Model: proxy/vendor/test").await;
@@ -1502,7 +1502,7 @@ async fn model_browsing_groups_providers_and_preserves_version_order_during_sear
     }
     tty.send("local/qwen4.").await;
     tty.until_visible("›   qwen4.10").await;
-    tty.send("\x1b[27u/model qwen4.\t").await;
+    tty.send("\x03/model qwen4.\t").await;
     tty.until_visible("/model local/qwen4.10").await;
     tty.send("\x15/quit\r").await;
     tty.done().await;
@@ -1580,7 +1580,7 @@ async fn fast_completions_and_model_search_preserve_intent() {
         model_row(s, "alpha", "local") && model_row(s, "alpha", "other")
     })
     .await;
-    tty.send("\x1b[27u\x0calpha\r").await;
+    tty.send("\x03\x0calpha\r").await;
     tty.until_visible("Model: local/alpha").await;
     tty.send("@src/").await;
     tty.until_visible("src/two.rs").await;
@@ -1654,7 +1654,7 @@ async fn selected_models_refresh_preserves_edits_and_a_cleared_list() {
         tty.until_visible(discovered).await;
         tty.send("\r\x13").await;
         tty.until_visible("saved to config.json").await;
-        tty.send("\x1b[27u").await;
+        tty.send("\x03").await;
         if discovered == "new-one" {
             assert_eq!(
                 home.load().unwrap().enabled_models,
@@ -1740,7 +1740,7 @@ async fn check_connection_conflict(same_server: bool) {
     }
     tty.until_visible("conflict: ion use PROVIDER MODEL --endpoint URL")
         .await;
-    tty.send("\x13\x1b[27u\x10").await;
+    tty.send("\x13\x03\x10").await;
     tty.until_visible("No other model available").await;
     assert_eq!(active(&home), first);
     assert!(home.load().unwrap().route("local", "shared").is_none());

@@ -12,6 +12,14 @@ pub(in crate::app) struct Pick {
     fast: Option<bool>,
 }
 
+pub(super) fn model_save(save: bool, pinned: bool) -> crate::ModelSave {
+    match (save, pinned) {
+        (false, _) => crate::ModelSave::Remember,
+        (true, true) => crate::ModelSave::Unpin,
+        (true, false) => crate::ModelSave::Pin,
+    }
+}
+
 impl Pick {
     pub(in crate::app) fn enter_label(&self) -> &'static str {
         if self.fast.is_none() {
@@ -100,8 +108,24 @@ impl super::Menu {
         }
     }
 
+    pub(super) fn filter_provider(&mut self, provider: Option<String>) {
+        // The explicit filter replaces a known namespace, not a vendor path
+        // inside a model ID. Keep the original search text and effort suffix.
+        if resolve(&self.all_rows, &self.query).provider.is_some()
+            && let Some((_, model)) = self.query.split_once('/')
+        {
+            self.query = model.to_owned();
+        } else if self.models.filter == provider {
+            return;
+        }
+        self.models.filter = provider;
+        self.query_changed();
+    }
+
     pub(super) fn model_source(&self) -> &[PickerRow<Choice>] {
-        if self.query.trim().is_empty() {
+        // A provider filter is an explicit search, even before typing. Its
+        // catalog may be entirely offline until the user signs in.
+        if self.models.filter.is_none() && self.query.trim().is_empty() {
             &self.all_rows[..self.browse_len]
         } else {
             &self.all_rows
@@ -122,7 +146,14 @@ impl super::Menu {
             .is_some_and(|first| providers.any(|p| p != first))
     }
 
-    pub(super) fn providers(&self) -> impl Iterator<Item = &str> {
+    fn has_filter_provider(&self) -> bool {
+        self.models
+            .filter
+            .as_ref()
+            .is_some_and(|id| self.providers().any(|p| p == id))
+    }
+
+    fn providers(&self) -> impl Iterator<Item = &str> {
         self.model_source().iter().filter_map(|r| match &r.id {
             Choice::Model(id) => id.split_once('/').map(|(p, _)| p),
             _ => None,
@@ -164,27 +195,29 @@ impl TuiApp {
         }
     }
 
-    pub(super) fn pick_model(&mut self, id: String, effort: Option<ion_ai::Effort>, save: bool) {
+    pub(super) fn model_options(
+        &mut self,
+        id: String,
+        effort: Option<ion_ai::Effort>,
+        pinned: bool,
+    ) {
         let Some(menu) = self.menu.as_ref() else {
             return;
         };
-        let facts = menu.models.facts.get(&id);
-        let default_effort = facts
-            .and_then(|f| f.controls)
-            .and_then(|m| m.effective_default());
+        let Some(facts) = menu.models.facts.get(&id) else {
+            return;
+        };
+        let default_effort = facts.controls.and_then(|m| m.effective_default());
         let pick = Pick {
             id: id.clone(),
             effort,
             default_effort,
-            pinned: menu.default_model.as_ref() == Some(&Choice::Model(id.clone())),
-            saved_fast: facts.and_then(|f| f.controls).is_some_and(|m| m.fast),
-            save,
-            fast: (!facts.is_some_and(|f| f.priority)).then_some(false),
+            pinned,
+            saved_fast: facts.controls.is_some_and(|m| m.fast),
+            save: false,
+            fast: (!facts.priority).then_some(false),
         };
-        if effort.is_none()
-            && let Some(meta) = facts.and_then(|f| f.controls)
-            && meta.levels().count() > 1
-        {
+        if let Some(meta) = facts.controls.filter(|m| m.levels().count() > 1) {
             // Default is the initial cursor for a new route, not an active setting.
             let active = (menu.active.as_ref() == Some(&Choice::Model(id))).then(|| {
                 Choice::Pick(Pick {
@@ -211,7 +244,12 @@ impl TuiApp {
                 })
                 .collect();
             self.stage(MenuKind::Thinking, rows, active);
-        } else {
+            if effort.is_some()
+                && let Some(menu) = &mut self.menu
+            {
+                menu.filter(Some(Choice::Pick(pick)));
+            }
+        } else if facts.priority {
             self.finish_pick(pick);
         }
     }
@@ -222,11 +260,7 @@ impl TuiApp {
             self.actions.push_back(super::Action::Model {
                 id: pick.id,
                 effort: pick.effort,
-                save: match (pick.save, pick.pinned) {
-                    (false, _) => crate::ModelSave::Remember,
-                    (true, true) => crate::ModelSave::Unpin,
-                    (true, false) => crate::ModelSave::Pin,
-                },
+                save: model_save(pick.save, pick.pinned),
                 fast: Some(fast),
             });
             return;
@@ -256,6 +290,13 @@ impl TuiApp {
         })
         .collect();
         self.stage(MenuKind::Speed, rows, active);
+    }
+
+    pub(in crate::app) fn browse_provider(&mut self, provider: String) {
+        self.start_models("");
+        if let Some(menu) = &mut self.menu {
+            menu.models.filter = Some(provider);
+        }
     }
 
     pub(in crate::app) fn start_models(&mut self, query: &str) {
@@ -382,13 +423,19 @@ impl TuiApp {
         menu.default_model = default;
         menu.models.facts = facts;
         if rows != menu.all_rows || menu.browse_len != browse_len {
-            menu.browse_len = browse_len;
             let selected = menu
                 .picker
                 .selected()
                 .filter(|_| menu.models.navigated || !menu.query.trim().is_empty())
                 .map(|row| row.id.clone());
+            // Only a catalog refresh can remove a provider. Don't silently
+            // fall back to unrelated models while the first results load.
+            let known = menu.has_filter_provider();
+            menu.browse_len = browse_len;
             menu.all_rows = rows;
+            if known && !menu.has_filter_provider() {
+                menu.models.filter = None;
+            }
             if let Some(id) = selected {
                 menu.filter(Some(id));
             } else {

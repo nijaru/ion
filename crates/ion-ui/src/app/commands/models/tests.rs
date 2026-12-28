@@ -139,6 +139,57 @@ fn case_distinct_routes_can_be_selected_by_their_full_id() {
 }
 
 #[test]
+fn selection_and_pinning_use_route_defaults_without_staging_options() {
+    for (key, pinned, save) in [
+        (Key::Enter, false, crate::ModelSave::Remember),
+        (Key::Ctrl('s'), false, crate::ModelSave::Pin),
+        (Key::Ctrl('s'), true, crate::ModelSave::Unpin),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.composer.insert("draft");
+        app.start_models("");
+        let id = "lab/fast";
+        let mut catalog = crate::ModelCatalog::from(vec![row(id)]);
+        catalog.facts.insert(
+            id.into(),
+            crate::ModelFacts {
+                controls: Some(crate::ModelMeta {
+                    default_effort: Some(ion_ai::Effort::High),
+                    fast: true,
+                    ..Default::default()
+                }),
+                priority: true,
+                ..Default::default()
+            },
+        );
+        app.model_rows(
+            &(),
+            app.models_request().unwrap(),
+            Ok(catalog),
+            Some(Ok(())),
+        );
+        app.menu.as_mut().unwrap().default_model = pinned.then(|| Choice::Model(id.into()));
+        app.render(
+            std::time::Instant::now(),
+            &mut crate::ShadowDiff::new(Vec::new()),
+        )
+        .unwrap();
+        app.key(key);
+        assert!(app.menu.is_none());
+        assert_eq!(
+            app.next_action(),
+            Some(crate::Action::Model {
+                id: id.into(),
+                effort: None,
+                fast: None,
+                save,
+            })
+        );
+        assert_eq!(app.composer.text(), "draft");
+    }
+}
+
+#[test]
 fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
     let mut app = TuiApp::new(80, 24);
     app.composer.insert("draft");
@@ -163,10 +214,11 @@ fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
     app.model_rows(&(), token, Ok(catalog), Some(Ok(())));
     let mut out = crate::ShadowDiff::new(Vec::new());
     for key in [
+        Key::Right, // No options for a/local: don't select it.
         Key::Ctrl('p'),
         Key::End,
         Key::Enter,
-        Key::Enter,
+        Key::Right,
         Key::End,
         Key::Enter,
         Key::Escape,
@@ -218,7 +270,7 @@ fn confirmation_preserves_effort_but_refresh_can_reveal_a_literal_id() {
                     "local/same"
                 }
                 .into(),
-                fast: Some(false),
+                fast: None,
                 effort: (!literal).then_some(ion_ai::Effort::Low),
                 save: crate::ModelSave::Remember,
             })
@@ -582,6 +634,66 @@ fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
 }
 
 #[test]
+fn browsing_a_provider_does_not_lock_the_query_to_its_namespace() {
+    struct Host;
+    impl crate::TuiHost for Host {
+        fn providers(&self) -> Result<Vec<crate::ProviderInfo>, String> {
+            Ok(["lab", "peer"]
+                .map(|id| crate::ProviderInfo {
+                    id: id.into(),
+                    access: crate::ProviderAccess::NoKey,
+                    saved: false,
+                })
+                .to_vec())
+        }
+    }
+    let mut app = TuiApp::new(80, 24);
+    app.providers(&Host, None);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    for kind in [MenuKind::Providers, MenuKind::Manage] {
+        assert_eq!(app.menu.as_ref().unwrap().kind, kind);
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        app.key(Key::Enter);
+    }
+    let rows = vec![row("lab/alpha"), row("peer/beta")];
+    app.model_rows(
+        &(),
+        app.models_request().unwrap(),
+        Ok(rows.into()),
+        Some(Ok(())),
+    );
+    let menu = app.menu.as_ref().unwrap();
+    assert!(menu.query.is_empty());
+    assert_eq!(menu.models.filter.as_deref(), Some("lab"));
+    assert_eq!(menu.picker.len(), 1);
+    choose_provider(&mut app, "peer");
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(menu.picker.len(), 1);
+    assert_eq!(menu.picker.selected().unwrap().label, "peer/beta");
+    app.key(Key::Escape);
+    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Manage);
+}
+
+#[test]
+fn switching_provider_strips_only_a_known_prefix_and_keeps_effort() {
+    for query in ["LAB/vendor/beta:low", "vendor/beta:low"] {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models(query);
+        let rows = vec![row("lab/vendor/beta"), row("peer/vendor/beta")];
+        app.model_rows(
+            &(),
+            app.models_request().unwrap(),
+            Ok(rows.into()),
+            Some(Ok(())),
+        );
+        choose_provider(&mut app, "peer");
+        let menu = app.menu.as_ref().unwrap();
+        assert_eq!(menu.query, "vendor/beta:low");
+        assert_eq!(menu.picker.selected().unwrap().label, "peer/vendor/beta");
+    }
+}
+
+#[test]
 fn provider_menu_preserves_search_and_requires_confirmation() {
     let mut app = TuiApp::new(45, 14);
     app.composer.insert("draft");
@@ -705,7 +817,7 @@ fn returning_from_staged_picker_requires_repaint_before_confirming() {
     app.model_rows(&(), token, Ok(catalog), Some(Ok(())));
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
+    app.step(crate::TermEvent::Key(Key::Right), None).unwrap();
     assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Thinking);
     app.render(std::time::Instant::now(), &mut out).unwrap();
 
@@ -722,14 +834,16 @@ fn returning_from_staged_picker_requires_repaint_before_confirming() {
         .unwrap();
     assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
 
+    app.step(crate::TermEvent::Key(Key::Right), None).unwrap();
+    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
     // Once painted and acknowledged, confirmation advances normally.
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
+    app.step(crate::TermEvent::Key(Key::Right), None).unwrap();
     assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Thinking);
 }
 
 #[test]
-fn cancelling_provider_selection_keeps_highlight_and_offline_filter_clears_on_empty_query() {
+fn cancelling_provider_selection_keeps_highlight_and_clearing_search_keeps_provider() {
     let mut app = TuiApp::new(80, 24);
     app.start_models("");
     let token = app.models_request().unwrap();
@@ -751,6 +865,12 @@ fn cancelling_provider_selection_keeps_highlight_and_offline_filter_clears_on_em
         app.key(if key == Key::Escape { Key::Tab } else { key });
         assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
         app.menu.as_mut().unwrap().paste("offline");
+        if key == Key::Escape {
+            app.key(key);
+            let menu = app.menu.as_ref().unwrap();
+            assert_eq!(menu.kind, MenuKind::ModelProvider);
+            assert!(menu.query.is_empty());
+        }
         app.key(key);
         assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
         assert_eq!(
@@ -766,9 +886,13 @@ fn cancelling_provider_selection_keeps_highlight_and_offline_filter_clears_on_em
         app.menu.as_ref().unwrap().models.filter.as_deref(),
         Some("offline")
     );
-    // Clearing the query returns to the ready-only browse domain and clears the offline filter.
+    // Only clearing the provider filter returns to ready-only browsing.
     app.key(Key::Ctrl('u'));
-    assert_eq!(app.menu.as_ref().unwrap().models.filter, None);
+    let menu = app.menu.as_ref().unwrap();
+    assert_eq!(menu.models.filter.as_deref(), Some("offline"));
+    assert_eq!(menu.picker.selected().unwrap().label, "offline/m1");
+    choose_provider(&mut app, "All providers");
+    assert_eq!(app.menu.as_ref().unwrap().picker.len(), 2);
 }
 
 #[test]
@@ -817,9 +941,8 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(std::time::Instant::now(), &mut out).unwrap();
 
-    // Ctrl+S into Thinking shows the known route default on the Default row.
-    app.step(crate::TermEvent::Key(Key::Ctrl('s')), None)
-        .unwrap();
+    // Right opens options without committing to a pin.
+    app.step(crate::TermEvent::Key(Key::Right), None).unwrap();
     let thinking = app.menu.as_ref().unwrap();
     assert_eq!(thinking.kind, MenuKind::Thinking);
     assert_eq!(thinking.picker.rows()[0].label, "default (high)");
@@ -827,10 +950,11 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     assert_eq!(selected.label, "high");
     assert_eq!(thinking.active.as_ref(), Some(&selected.id));
 
-    // Selecting Default (no explicit effort) into Speed says "pin default", not "+ effort".
+    // Ctrl+S on Default stages the pin until speed is confirmed.
     app.step(crate::TermEvent::Key(Key::Home), None).unwrap();
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    app.step(crate::TermEvent::Key(Key::Enter), None).unwrap();
+    app.step(crate::TermEvent::Key(Key::Ctrl('s')), None)
+        .unwrap();
     let speed = app.menu.as_ref().unwrap();
     assert_eq!(speed.kind, MenuKind::Speed);
     let selected = speed.picker.selected().unwrap();
@@ -843,7 +967,7 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     assert!(detail.contains("pin default"), "{detail}");
     assert!(!detail.contains("effort"), "{detail}");
 
-    // Revising effort keeps the pending pin.
+    // Back cancels the pending pin along with the speed choice.
     app.step(crate::TermEvent::Key(Key::Escape), None).unwrap();
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.step(crate::TermEvent::Key(Key::Down), None).unwrap();
@@ -859,7 +983,7 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         .lines(MenuKind::Speed, 36, 2)
         .join(" | ");
     assert!(detail.contains("low"), "{detail}");
-    assert!(detail.contains("pin default"), "{detail}");
+    assert!(!detail.contains("pin default"), "{detail}");
 }
 
 #[test]

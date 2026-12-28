@@ -516,9 +516,11 @@ fn short_fork_picker_keeps_the_action_or_clear_hint() {
     key(&mut app, Key::Char('x'));
     let empty = screen(&mut app);
     assert!(
-        empty.contains("Ctrl+U clear") && !empty.contains("Enter"),
+        empty.contains("Esc clear") && !empty.contains("Enter"),
         "{empty}"
     );
+    key(&mut app, Key::Escape);
+    assert!(screen(&mut app).contains("› second prompt"));
 }
 
 #[test]

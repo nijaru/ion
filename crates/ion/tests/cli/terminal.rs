@@ -628,8 +628,6 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
         req["messages"].as_array().unwrap().last().unwrap()["content"],
         "kept draft"
     );
-    tty.send("\x1b[Z").await;
-    tty.until_visible("Enter select").await;
     assert_eq!(
         home.load()
             .unwrap()
@@ -650,12 +648,11 @@ async fn busy_model_switch_leaves_config_unchanged_then_cycles_and_saves_effort(
             .default_effort,
         Some(Effort::High)
     );
-    tty.send("\x1b[Z").await;
+    tty.send("/thinking\r").await;
     tty.until_visible("Enter select").await;
     tty.send("\x1b").await;
-    // The earlier stop notice can still be visible behind the picker.
     tty.until_frame("thinking picker dismissed", |frame| {
-        frame.contains("Turn stopped") && !frame.contains("Enter select")
+        frame.contains("xhigh") && !frame.contains("Enter select")
     })
     .await;
     tty.send("\x10").await;
@@ -694,7 +691,7 @@ async fn ambiguous_model_needs_confirmation_but_qualified_id_routes_typeahead() 
     tty.send("/model same\r").await;
     tty.until_model_row("same", "peer").await;
     assert_eq!(active(&home), first);
-    tty.send("\x1b[27u/model peer/same\rwhich route?\r").await;
+    tty.send("\x03/model peer/same\rwhich route?\r").await;
     // Discovery from the cancelled picker may already have contacted either fixture.
     let req = timeout(WAIT, async {
         loop {
@@ -809,9 +806,6 @@ async fn model_discovery_merges_in_place_and_persists_runtime_windows() {
     tty.send("\x1b[F").await;
     tty.until_visible("›   qwen-variant").await;
     tty.send("\r").await;
-    tty.until_visible("Thinking (").await;
-    assert_eq!(active(&home).model, "qwen-base");
-    tty.send("\r").await;
     tty.until("Model: local/qwen-variant").await;
     assert_eq!(active(&home).model, "qwen-base");
     let sock = sock.into_std().unwrap();
@@ -883,15 +877,15 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     tty.until("explicit-codex").await;
     tty.until_visible("check /login or /providers").await;
     tty.until("\x1b[?2026l").await;
-    tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
+    tty.send("\x03/model gpt-6.2-sol\r").await;
     tty.until_model_row("gpt-6.2-sol", "openai-codex").await;
     crate::auth::login_device(&cli).await;
-    tty.send("\x1b[27u/model gpt-6.2-sol\r").await;
+    tty.send("\x03/model gpt-6.2-sol\r").await;
     tty.until_frame("the API and subscription routes need disambiguation", |s| {
         model_row(s, "gpt-6.2-sol", "openai-codex") && model_row(s, "gpt-6.2-sol", "openai")
     })
     .await;
-    tty.send("\x1b[27u/model openai-codex/gpt-6.2-sol\r").await;
+    tty.send("\x03/model openai-codex/gpt-6.2-sol\r").await;
     let home = IonHome::new(cli.home());
     tty.until("Model: openai-codex/gpt-6.2-sol").await;
     assert_eq!(active(&home).model, "initial");
@@ -902,7 +896,7 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
             && model_row(s, "openai/gpt-6.2-sol", "openrouter")
     })
     .await;
-    tty.send("\x13").await;
+    tty.send("\x1b[C").await;
     tty.until_visible("Thinking (").await;
     assert_eq!(active(&home).model, "initial");
     tty.send("\x1b[F\r").await;
@@ -910,7 +904,7 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     assert_eq!(active(&home).model, "initial");
     tty.send("\x1b[27u").await;
     tty.until_visible("Thinking (").await;
-    tty.send("\r").await;
+    tty.send("\x13").await;
     tty.until_frame("aligned speed choices", |frame| {
         let column = |name: &str, description: &str| {
             frame
@@ -935,9 +929,9 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     assert_eq!(route.effective_pricing(), None);
     tty.send("\x0c6.3-astra").await;
     tty.until_model_row("gpt-6.3-astra", "openai").await;
-    tty.send("\x1b[27u\x0cgemini").await;
+    tty.send("\x03\x0cgemini").await;
     tty.until_model_row("gemini-4-neon", "google").await;
-    tty.send("\x1b[27u\x04").await;
+    tty.send("\x03\x04").await;
     tty.done().await;
 
     let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
@@ -945,6 +939,13 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     tty.send("\x0c").await;
     tty.until_model_row("gpt-6.2-sol", "openai-codex").await;
     tty.send("\r").await;
+    tty.until_visible("Model: openai-codex/gpt-6.2-sol · fast")
+        .await;
+    assert!(active(&home).fast);
+    assert_eq!(active(&home).default_effort, Some(Effort::Max));
+    tty.send("\x0c").await;
+    tty.until_model_row("gpt-6.2-sol", "openai-codex").await;
+    tty.send("\x1b[C").await;
     tty.until_visible("› max").await;
     tty.send("\r").await;
     tty.until_visible("› fast").await;

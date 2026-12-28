@@ -501,7 +501,7 @@ fn picker_claims_input_before_an_inflight_admission_completes() {
         assert!(frame.contains(title));
         assert!(frame.contains("type pasted"));
         assert_eq!(app.composer().text(), draft);
-        app.step(TermEvent::Key(Key::Escape), None).unwrap();
+        app.step(TermEvent::Key(Key::Ctrl('c')), None).unwrap();
         assert_eq!(app.next_action(), None);
         app.step(TermEvent::Key(Key::Char('!')), None).unwrap();
         assert_eq!(app.composer().text(), format!("{draft}!"));

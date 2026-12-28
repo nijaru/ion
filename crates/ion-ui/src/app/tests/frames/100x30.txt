@@ -90,7 +90,7 @@ Recall 100×30 cursor=Some((1, 25))
 │ › Keep cart totals nonnegative after discounts.
 │   /settings
 │────────────────────────────────────────────────────────────────────────────────────────────────────
-│ Ctrl+R older    Enter recall    Esc cancel
+│ Ctrl+R older    Enter recall    Esc close
 Settings 100×30 cursor=Some((1, 12))
 │ ┃ Keep cart totals nonnegative after discounts.
 │

@@ -92,7 +92,7 @@ pub(super) async fn login<W: Write>(
                     });
             let msg = reload(session, host, app, provider, msg, CredentialChange::Login).await?;
             if show_models {
-                app.start_models(&format!("{provider}/"));
+                app.browse_provider(provider.to_owned());
             }
             msg
         }

@@ -57,7 +57,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `Ctrl+Z` | Suspend Ion in a Unix shell with job control. Run `fg` to resume. |
 | `Ctrl+L`, `/model` | Open the model picker. Press `Ctrl+L` again to manage providers without losing your draft. |
 | `Ctrl+P` | Cycle models. |
-| `Shift+Tab` | Choose thinking effort. Press again to cycle and close, or navigate and press `Shift+Tab` or `Enter` to select. `Esc` closes. |
+| `Shift+Tab` | Cycle through the model’s supported thinking levels, wrapping to the provider default. Use `/thinking` to pick a level or save a default. |
 | `Ctrl+O` | Expand or collapse tool output without leaving the composer. |
 | `Ctrl+T` | Show or hide reasoning without changing the model’s effort. |
 | `Ctrl+X`, `/copy` | Request a clipboard copy of the latest committed assistant text via OSC 52. |
@@ -115,7 +115,9 @@ longer than the available space, inline shows the end of the block. Press
 Ion doesn't rewrite existing scrollback or rows it can't locate after a resize.
 
 Menus such as `/settings` and prompt history (`Ctrl+R`) use a temporary screen
-so they don't push shell output out of view. Draft completions stay inline.
+so they don't push shell output out of view. In searchable menus, `Esc` clears
+the filter first, then goes back or closes the menu. `Ctrl+C` goes back or
+closes immediately. `Ctrl+U` clears just the filter. Draft completions stay inline.
 
 During a sharp resize, some terminals move drafts or tool previews into
 scrollback before Ion can repaint them. A stale preview doesn't mean the tool
@@ -150,8 +152,10 @@ The lines around the draft change color with reasoning effort and turn amber
 for shell commands.
 
 Use `Tab` to complete slash commands and arguments such as `/model` and `/thinking`.
-Type `@` and part of a path, then press `Tab` to enter a directory or insert a file. The
-completion trigger isn't part of the path. If the filename itself starts with
+Type `@` and part of a path, then press `Tab` or `Enter` to enter a directory or insert a file.
+While file suggestions are open, `Enter` never sends the draft, even during a search
+or when nothing matches. Press `Esc` first to send a literal reference.
+The completion trigger isn't part of the path. If the filename itself starts with
 `@`, Ion inserts `./@types/index.d.ts` to distinguish it from `types/index.d.ts`.
 
 ### Workspace permissions
@@ -352,12 +356,13 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 ### Select a model
 
 - **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names search across providers, including unconfigured catalog entries. Try `astra openai`.
-- **Picker:** Open with `Ctrl+L`. Press `Tab` to open the searchable provider list. Choose a provider to filter models or **All providers** to clear the filter. Changing providers keeps your model query. Choose a model, then a thinking level and speed when offered. `Esc` goes back. The active model changes only on final confirmation.
+- **Picker:** Open with `Ctrl+L`. `Enter` switches immediately using the model’s saved effort and speed unless you specify an effort. Press `→` to choose effort or speed when available. `Esc` backs out of options without switching.
+- **Provider filter:** Press `Tab` to choose a provider or **All providers**. Changing providers replaces a known `provider/` prefix and keeps the rest of your search.
 - **Startup model:** Without a pin, new sessions use your last confirmed picker choice or direct `/model` selection. `Ctrl+S` pins a model as the default; use it again on the pinned model to unpin. With a pin, `Enter` switches only the current session. `Ctrl+P` cycling never changes the startup model. Resuming uses the session's own model.
 - **Speed:** Ion remembers speed per model. On supported Codex models, `standard` uses regular service and `fast` requests priority service, which may increase usage on future runs too.
 - **CLI:** `--model PROVIDER/MODEL` and `--thinking LEVEL` apply at launch and again on `/new` without changing saved preferences. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.
 - **Effort:** Both forms accept `model:effort` (for example, `provider/model:high`). Literal IDs containing colons win first. Qualify discovered IDs such as `local/next:high` with the provider. To request high effort on `local/next` instead, use `--model local/next --thinking high`. An explicit `--thinking` overrides the suffix.
-- **Thinking level:** The picker and `/thinking LEVEL` change only this session. `/thinking default` restores the configured level. In the thinking picker, `Ctrl+S` saves the highlighted level for the model and `Backspace` removes the highlighted default. Neither changes the current effort. If a saved level is no longer supported, Ion ignores it and shows it on the default row, where `Backspace` removes it. During a turn, changes apply to the next request, not one already in progress.
+- **Thinking level:** `Shift+Tab`, the `/thinking` picker and `/thinking LEVEL` change only this session. `/thinking default` restores the configured level. In the thinking picker, `Ctrl+S` saves the highlighted level for the model and `Backspace` removes the highlighted default. Neither changes the current effort. If a saved level is no longer supported, Ion ignores it and shows it on the default row, where `Backspace` removes it. During a turn, changes apply to the next request, not one already in progress.
 
 `--thinking` (`--effort`) accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`,
 or `max`, subject to model support. To narrow the choices for one model, edit its
@@ -378,13 +383,13 @@ level prevents a reload, switch to a permitted level first.
 
 In `/model` (`Ctrl+L`), press `Ctrl+F` to favorite or unfavorite the highlighted model. Press `Alt+↑` or `Alt+↓` to swap it with the previous or next visible favorite. Each change saves immediately without switching models. Favorites appear first in cycle order, followed by the rest of the catalog. Remove the last favorite to cycle through all models again.
 
-For bulk changes, patterns, or a `--models` or session-only override, press `Ctrl+E` in the picker or run `/selected-models`. Direct favoriting won’t overwrite patterns or overrides. `Esc` returns to the previous menu with its filter intact. The editor
+For bulk changes, patterns, or a `--models` or session-only override, press `Ctrl+E` in the picker or run `/selected-models`. Direct favoriting won’t overwrite patterns or overrides. `Ctrl+C` returns to the previous menu with its filter intact. The editor
 shows saved and cached models immediately, then refreshes configured endpoints
 without discarding your edits. Press `Enter` to toggle a model and `Alt+↑` or `Alt+↓` to reorder it.
 `Space` also toggles a model when the search field is empty. Otherwise it adds a space to the query.
 `Ctrl+A` enables all matches, `Ctrl+X` clears them, and `Ctrl+P` toggles the highlighted
 provider. Changes apply to this session. `Ctrl+S` saves without closing the list;
-`Esc` closes without undoing changes. `/reload` discards session-only list edits and reapplies `--models` or the saved list. Clearing every row lets you start a new list;
+`Esc` clears the filter before closing. Closing doesn’t undo changes. `/reload` discards session-only list edits and reapplies `--models` or the saved list. Clearing every row lets you start a new list;
 choose at least one before saving, or press `Ctrl+A` with no filter to reset to all.
 You can also use `--models 'openai-codex/*,local/test'`
 or the `enabled_models` array in `$ION_HOME/config.json`. An empty array includes

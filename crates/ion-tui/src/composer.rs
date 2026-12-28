@@ -101,6 +101,10 @@ impl HistoryEntry {
     pub fn literal(&self) -> bool {
         self.literal
     }
+
+    pub fn is_prompt(&self) -> bool {
+        self.literal || command_prefix(&self.text).is_none()
+    }
 }
 
 impl Composer {
@@ -628,7 +632,7 @@ impl Composer {
             .is_some_and(|saved| saved.preview.text() == self.text)
     }
 
-    fn edited_recall(&self) -> bool {
+    pub fn edited_recall(&self) -> bool {
         self.browsing() && !self.text.is_empty() && !self.previewing()
     }
 

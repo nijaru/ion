@@ -21,6 +21,11 @@ impl Complete {
     // Completion edits the draft, never the session. Only the application
     // can dispatch a command or interpret a key the popup declined.
     pub(super) fn key(&mut self, editor: &mut Composer, key: Key, visible: usize) -> bool {
+        // An explicit file reference owns submission even while scanning, with
+        // no hits, or when a resize leaves no room to paint a suggestion.
+        if matches!(key, SEND | QUEUE) && (visible == 0 || self.choices.is_empty()) {
+            return self.file_open();
+        }
         if visible == 0 {
             return false;
         }
