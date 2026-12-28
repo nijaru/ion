@@ -408,7 +408,7 @@ async fn removing_the_last_favorite_of_a_provider_preserves_the_filter() {
     tty.ready().await;
     tty.send("\x0c").await;
     tty.until_model_row("test", "lab").await;
-    tty.send("\x10").await;
+    tty.send("\t").await;
     tty.until_visible("All providers").await;
     tty.send("lab").await;
     tty.until_visible("Filter by provider (1/1)").await;
@@ -428,7 +428,7 @@ async fn removing_the_last_favorite_of_a_provider_preserves_the_filter() {
 }
 
 #[tokio::test]
-async fn unavailable_selection_can_be_removed_from_the_filtered_picker() {
+async fn missing_favorite_can_be_removed_from_the_list_editor() {
     let cli = Cli::new();
     let home = save(&cli, vec![route("a", "127.0.0.1:1")]);
     home.update_config::<_, ConfigError>(|cfg| {
@@ -439,10 +439,17 @@ async fn unavailable_selection_can_be_removed_from_the_filtered_picker() {
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
     tty.send("\x0cmissing").await;
-    tty.until_visible("unavailable").await;
+    tty.until_visible("No matches").await;
     tty.send("\x05").await;
     tty.until_visible("Selected models").await;
-    tty.send("\r\x13").await;
+    tty.send("missing").await;
+    tty.until_frame("filtered missing favorite", |frame| {
+        frame.contains("unavailable") && frame.lines().any(|line| line.trim() == "missing")
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_visible("session only").await;
+    tty.send("\x13").await;
     tty.until_visible("saved to config.json").await;
     assert_eq!(home.load().unwrap().enabled_models, ["local/a"]);
     tty.send("\x1b[27u").await;

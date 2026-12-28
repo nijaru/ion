@@ -402,10 +402,9 @@ fn unavailable_favorites_do_not_steal_focus_or_promote_offline_models() {
 }
 
 #[test]
-fn provider_cycle_wraps_over_the_whole_catalog_even_with_no_matches() {
+fn provider_list_can_change_or_clear_a_filter_even_with_no_matches() {
     let mut app = TuiApp::new(80, 24);
     app.start_models("beta");
-    app.key(Key::Tab);
     let token = app.models_request().unwrap();
     app.model_rows(
         &(),
@@ -413,15 +412,8 @@ fn provider_cycle_wraps_over_the_whole_catalog_even_with_no_matches() {
         Ok(vec![row("peer/beta"), row("lab/alpha")].into()),
         Some(Ok(())),
     );
-    for (key, provider, count) in [
-        (Key::Tab, Some("lab"), 0),
-        (Key::Tab, Some("peer"), 1),
-        (Key::Tab, None, 1),
-        (Key::ShiftTab, Some("peer"), 1),
-        (Key::ShiftTab, Some("lab"), 0),
-        (Key::ShiftTab, None, 1),
-    ] {
-        app.key(key);
+    for (provider, count) in [(Some("lab"), 0), (Some("peer"), 1), (None, 1)] {
+        choose_provider(&mut app, provider.unwrap_or("All providers"));
         let menu = app.menu.as_ref().unwrap();
         assert_eq!(menu.kind, MenuKind::Model);
         assert_eq!(menu.models.filter.as_deref(), provider);
@@ -445,8 +437,8 @@ fn toggling_a_favorite_follows_the_row_through_filtered_reordering() {
     app.start_models("lab");
     let token = app.models_request().unwrap();
     app.load_models(token, &Host(vec![]), Some(Ok(())));
-    app.key(Key::Tab);
-    app.key(Key::End);
+    choose_provider(&mut app, "lab");
+    app.step(crate::TermEvent::Key(Key::End), None).unwrap();
     for position in [1, 2] {
         app.render(
             std::time::Instant::now(),
@@ -490,7 +482,7 @@ fn provider_menu_preserves_search_and_requires_confirmation() {
 }
 
 fn choose_provider(app: &mut TuiApp, name: &str) {
-    app.key(Key::Ctrl('p'));
+    app.key(Key::Tab);
     app.menu.as_mut().unwrap().paste(name);
     app.key(Key::Enter);
     assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
@@ -630,11 +622,10 @@ fn cancelling_provider_selection_keeps_highlight_and_offline_filter_clears_on_em
         app.menu.as_ref().unwrap().picker.selected().unwrap().label,
         "local/b"
     );
-    app.key(Key::Ctrl('p'));
-    assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
-    app.key(Key::Escape);
-    for key in [Key::Tab, Key::ShiftTab] {
+    for key in [Key::Tab, Key::ShiftTab, Key::Ctrl('p')] {
         app.key(key);
+        assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::ModelProvider);
+        app.key(Key::Escape);
         assert_eq!(app.menu.as_ref().unwrap().kind, MenuKind::Model);
         assert_eq!(
             app.menu.as_ref().unwrap().picker.selected().unwrap().label,

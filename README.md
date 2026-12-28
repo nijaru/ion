@@ -352,7 +352,7 @@ in the editor. Sign in or switch models, then press `Enter` to send it.
 ### Select a model
 
 - **TUI:** Use `/model provider/model` or a unique catalog ID. Partial, ambiguous, or unavailable names search across providers, including unconfigured catalog entries. Try `astra openai`.
-- **Picker:** Open with `Ctrl+L`. Use `Tab` and `Shift+Tab` to cycle through providers and **All providers**, or press `Ctrl+P` to search for a provider. Changing providers keeps your model query. Choose a model, then a thinking level and speed when offered. `Esc` goes back. The active model changes only on final confirmation.
+- **Picker:** Open with `Ctrl+L`. Press `Tab` to open the searchable provider list. Choose a provider to filter models or **All providers** to clear the filter. Changing providers keeps your model query. Choose a model, then a thinking level and speed when offered. `Esc` goes back. The active model changes only on final confirmation.
 - **Startup model:** Without a pin, new sessions use your last confirmed picker choice or direct `/model` selection. `Ctrl+S` pins a model as the default; use it again on the pinned model to unpin. With a pin, `Enter` switches only the current session. `Ctrl+P` cycling never changes the startup model. Resuming uses the session's own model.
 - **Speed:** Ion remembers speed per model. On supported Codex models, `standard` uses regular service and `fast` requests priority service, which may increase usage on future runs too.
 - **CLI:** `--model PROVIDER/MODEL` and `--thinking LEVEL` apply at launch and again on `/new` without changing saved preferences. Unique substrings and unqualified IDs (even `vendor/model`) work. Known provider prefixes take precedence. Qualify ambiguous names.

@@ -690,9 +690,7 @@ impl TuiApp {
             menu.query_changed();
         } else if key == PATH && menu.kind == MenuKind::Sessions {
             menu.show_path = !menu.show_path;
-        } else if menu.kind == MenuKind::Model && matches!(key, SCOPE | Key::ShiftTab) {
-            menu.cycle_provider(key == Key::ShiftTab);
-        } else if menu.kind == MenuKind::Model && key == PROVIDER {
+        } else if menu.kind == MenuKind::Model && matches!(key, SCOPE | Key::ShiftTab | PROVIDER) {
             self.choose_model_provider();
         } else if key == SCOPE && menu.kind == MenuKind::Sessions {
             self.menu_token += 1;

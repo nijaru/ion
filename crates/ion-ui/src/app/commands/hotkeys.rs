@@ -45,12 +45,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
         format!("/model: {} · Pin or unpin the default model", label(SAVE)),
         format!("/model: {} · Toggle favorite", label(FAVORITE)),
         format!("/model: {} · Edit the model list", label(EDIT_LIST)),
-        format!(
-            "/model: {} / {} · Cycle providers; {} · Search providers",
-            label(SCOPE),
-            label(crate::Key::ShiftTab),
-            label(PROVIDER)
-        ),
+        format!("/model: {} · Search and choose a provider", label(SCOPE)),
         format!(
             "/selected-models: {} / {} · Reorder; {} · Save",
             label(MOVE_UP),

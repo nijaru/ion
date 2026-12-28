@@ -112,7 +112,7 @@ fn prompt_hints_follow_the_filtered_history_and_navigation_bounds() {
 }
 
 #[test]
-fn model_hints_offer_provider_cycling_only_when_it_can_change_the_filter() {
+fn model_hints_offer_the_provider_list_even_without_matches() {
     let mut app = TuiApp::new(40, 17);
     for ids in [&["lab/a", "lab/b"][..], &["lab/a", "peer/b"]] {
         let rows = ids
@@ -132,13 +132,9 @@ fn model_hints_offer_provider_cycling_only_when_it_can_change_the_filter() {
             .map(|y| row(&frame, y))
             .collect::<Vec<_>>()
             .join(" ");
-        assert_eq!(
-            hints.contains("Tab provider"),
-            ids[1] == "peer/b",
-            "{hints}"
-        );
+        assert!(!hints.contains("Ctrl+P"), "{hints}");
         assert!(
-            hints.contains("Ctrl+P") && hints.contains("Ctrl+U clear"),
+            hints.contains("Tab provider") && hints.contains("Ctrl+U clear"),
             "{hints}"
         );
         assert!(!hints.contains("Enter"), "{hints}");
@@ -1730,7 +1726,7 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         assert!(hints.contains("Ctrl+F unfavorite"), "{w}x{h}: {hints}");
         if w >= 48 && h >= 17 {
             assert!(
-                hints.contains("Tab provider") && hints.contains("Ctrl+P filter"),
+                hints.contains("Tab provider") && !hints.contains("Ctrl+P"),
                 "{w}x{h}: {hints}"
             );
         }

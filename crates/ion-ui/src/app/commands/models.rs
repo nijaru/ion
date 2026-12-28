@@ -108,37 +108,11 @@ impl super::Menu {
         }
     }
 
-    pub(in crate::app) fn multiple_providers(&self) -> bool {
-        let mut providers = self.providers();
-        providers
-            .next()
-            .is_some_and(|first| providers.any(|p| p != first))
-    }
-
     fn provider_options(&self) -> Vec<Option<&str>> {
         let providers = self.providers().collect::<std::collections::BTreeSet<_>>();
         std::iter::once(None)
             .chain(providers.into_iter().map(Some))
             .collect()
-    }
-
-    pub(super) fn cycle_provider(&mut self, backwards: bool) {
-        let options = self.provider_options();
-        let n = options.len();
-        if n <= 2 {
-            return;
-        }
-        let current = options
-            .iter()
-            .position(|p| *p == self.models.filter.as_deref())
-            .unwrap_or(0);
-        let next = if backwards {
-            current + n - 1
-        } else {
-            current + 1
-        };
-        self.models.filter = options[next % n].map(str::to_owned);
-        self.query_changed();
     }
 
     pub(super) fn providers(&self) -> impl Iterator<Item = &str> {
