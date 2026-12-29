@@ -163,10 +163,21 @@ impl Metadata {
         self.status = Some(status);
         self.retry = limits.observe(self.provider, account, status.as_u16(), headers);
         self.quota = quota_note(headers);
+        // Presence alone vetoes fallback. Never echo a raw billing header.
+        self.usage.reported |= headers.keys().any(|name| {
+            matches!(
+                name.as_str(),
+                "x-usage"
+                    | "x-billing"
+                    | "x-cost"
+                    | "x-cost-usd"
+                    | "x-credits-used"
+                    | "x-billed-units"
+            )
+        });
         for name in [
             "x-request-id",
             "request-id",
-            "x-brave-request-id",
             "x-openai-request-id",
             "x-goog-request-id",
         ] {
@@ -181,12 +192,12 @@ impl Metadata {
             .record(root, self.status.is_some_and(|s| !s.is_success()));
         // OpenRouter reports USD in usage.cost. Don't infer a currency from
         // other providers' unqualified cost or credit counters.
-        if self.provider == Provider::OpenRouter
+        if self.provider == Provider::Native(native::Adapter::OpenRouter)
             && let Some(n) = amount(&root["usage"]["cost"])
         {
             self.usage.cost_usd = Some(n.clone());
         }
-        let ids = if self.provider.is_model() {
+        let ids = if matches!(self.provider, Provider::Native(_)) {
             ["id", "responseId"]
         } else {
             ["search_id", "requestId"]
@@ -201,14 +212,6 @@ impl Metadata {
             self.usage
                 .fields
                 .insert("web_search_requests".into(), count);
-        }
-        if self.provider == Provider::X
-            && let Some(posts) = root["data"].as_array().filter(|a| !a.is_empty())
-        {
-            self.usage.reported = true;
-            self.usage
-                .fields
-                .insert("posts".into(), format!("{} posts", posts.len()));
         }
     }
 
@@ -238,11 +241,8 @@ impl Metadata {
                     return Err(failed("malformed response"));
                 }
             }
-            // A nonempty, unreadable metered response may contain a bill.
-            // Only keyless Firecrawl can use status alone in that case.
-            Err(_)
-                if !status.is_success()
-                    && (self.provider == Provider::Firecrawl || start.is_empty()) => {}
+            // Only keyless Firecrawl can use status alone on an unreadable body.
+            Err(_) if !status.is_success() && self.provider == Provider::Firecrawl => {}
             Err(_) => return Err(failed("malformed response")),
         }
         let reason = refusal(self.provider, status.as_u16()).or_else(|| {

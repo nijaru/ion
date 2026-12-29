@@ -97,7 +97,7 @@ fn clean(mut hit: Hit) -> Hit {
 }
 
 pub(super) fn parse(p: Provider, root: &Value, sources: &mut Sources) -> Result<(), ToolError> {
-    if (p == Provider::OpenAi || root.get("status").is_some()) && root["status"] != "completed" {
+    if root["status"] != "completed" {
         return Err(failed(format!("{} search did not complete", p.label())));
     }
     for item in rows(&root["output"]) {
@@ -115,16 +115,7 @@ pub(super) fn parse(p: Provider, root: &Value, sources: &mut Sources) -> Result<
                     &item["results"],
                 ] {
                     for record in rows(group) {
-                        let mut hit = source(record);
-                        if p == Provider::Meta
-                            && record["type"] == "text_result"
-                            && record["snippet"]
-                                .as_str()
-                                .is_some_and(|s| !s.trim().is_empty())
-                        {
-                            hit.kind = super::Excerpt::Retrieved;
-                        }
-                        sources.add(clean(hit), false)?;
+                        sources.add(clean(source(record)), false)?;
                     }
                 }
             }

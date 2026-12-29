@@ -255,37 +255,51 @@ async fn config_distinguishes_search_routes_from_local_availability() {
         output
     };
     for (available, suffix, status) in [
-        (true, "", "credential set"),
+        (true, "", "ready"),
         (false, " (missing credential)", "missing credential"),
     ] {
         let out = decode(&report(true, available).await);
         assert_eq!(out["search"], cfg["search"]);
+        let search = &out["effective"]["search"];
+        assert_eq!(search["installed"], available);
+        assert_eq!(search["selected"], true);
         assert_eq!(
-            out["effective"]["search"],
-            json!([
-                {"provider":"parallel/fast", "status":status},
-                {"provider":"exa/lite", "status":status},
-                {"provider":null, "status":"local unsupported"}
-            ])
+            search["state"],
+            if available {
+                "On · Parallel Fast"
+            } else {
+                "Unavailable"
+            }
         );
+        assert_eq!(
+            out["effective"]["tools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("web_search")),
+            available
+        );
+        assert_eq!(search["routes"][0]["status"], status);
+        assert_eq!(search["routes"][1]["status"], status);
+        assert_eq!(search["routes"][2]["status"], "local unsupported");
         let text = report(false, available).await;
         assert!(text.contains(&format!("Search providers: Parallel Fast{suffix} → Exa Lite [EXA_WORK_API_KEY]{suffix} → Native (local unsupported)\n")), "{text}");
     }
     success(cli.run(&["use", "openai", "fixture"]).await);
     for (available, suffix, status) in [
-        (true, "", "available"),
-        (false, " · missing credential", "missing credential"),
+        (true, "", "ready"),
+        (false, " (missing credential)", "missing credential"),
     ] {
         let out = decode(&report(true, available).await);
         assert_eq!(out["search"], cfg["search"]);
         assert_eq!(
-            out["effective"]["search"][2],
-            json!({"provider":"openai", "status":status})
+            out["effective"]["search"]["routes"][2]["provider"],
+            "openai"
         );
+        assert_eq!(out["effective"]["search"]["routes"][2]["status"], status);
         assert!(
             report(false, available)
                 .await
-                .contains(&format!("→ Native (OpenAI{suffix})\n"))
+                .contains(&format!("→ Native (OpenAI){suffix}\n"))
         );
     }
 }
@@ -299,9 +313,10 @@ async fn config_shows_defaults_and_saved_settings_without_credentials() {
     assert_eq!(out["saved"], false);
     assert!(out["active"].is_null());
     assert_eq!(out["search"], json!({"providers":["native"]}));
+    assert_eq!(out["effective"]["search"]["state"], "Unavailable");
     assert_eq!(
-        out["effective"]["search"],
-        json!([{"provider":null,"status":"no active model"}])
+        out["effective"]["search"]["routes"][0]["status"],
+        "no active model"
     );
     assert_eq!(out["ui"]["show_thinking"], false);
     assert_eq!(out["ui"]["group_tools"], true);

@@ -159,7 +159,10 @@ async fn model_switch_publishes_the_same_tools_the_next_request_uses() {
     for (name, update, expected) in [
         (
             "overlay",
-            ToolUpdate::Overlay(catalog("added")),
+            ToolUpdate::Patch {
+                remove: vec![],
+                install: catalog("added"),
+            },
             vec!["added", "staged"],
         ),
         (
@@ -775,6 +778,7 @@ async fn dropped_blocking_wait_keeps_custody_until_the_effect_exits() {
 
 #[tokio::test]
 async fn changing_cwd_http_route_or_tool_implementation_refuses_pending_recovery() {
+    use ion_agent::ToolUpdate;
     let dir = tempdir().unwrap();
     let other = tempdir().unwrap();
     let path = dir.path().join("session.db");
@@ -824,6 +828,32 @@ async fn changing_cwd_http_route_or_tool_implementation_refuses_pending_recovery
     }
     let rev = db.head().unwrap().rev;
     drop(db);
+    // Credential repair may change membership on a passive turn. It cannot
+    // authorize the original intent under that altered catalog.
+    let session = rt.open_existing(&path).await.unwrap();
+    session
+        .refresh_providers_with_tools(
+            None,
+            None,
+            Some(ToolUpdate::Patch {
+                remove: vec!["effect".into()],
+                install: ToolCatalog::default(),
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(session.catalog().active().spec("effect").is_none());
+    let proof = ExecutionId {
+        session_id: session.id().clone(),
+        turn: ion_agent::TurnId(1),
+        generation: 1,
+    };
+    assert!(matches!(
+        session.resume(proof, Default::default()).await,
+        Err(RuntimeError::Machine(MachineError::AuthorityMismatch))
+    ));
+    assert_eq!(session.status().await.unwrap().0, rev);
+    session.close().await.unwrap();
     for rt in [
         build(other.path(), 10000, "original"),
         build(dir.path(), 10001, "original"),

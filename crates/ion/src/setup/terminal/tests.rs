@@ -158,17 +158,21 @@ async fn search_authority_follows_accepted_settings_through_toggle_switch_and_re
             .tool("web_search")
             .cloned()
     };
-    let native = identity().unwrap();
+    assert!(identity().is_none());
+    assert_eq!(host.search_settings().unwrap().state, "Unavailable");
+    assert!(session.catalog().active().spec("web_fetch").is_some());
     let fire = SearchSettings::new(vec![SearchRoute::new(SearchProvider::Firecrawl)]).unwrap();
     host.set_search(&session, fire.clone()).await.unwrap();
     let direct = identity().unwrap();
-    assert_ne!(native, direct);
+    assert_eq!(host.search_settings().unwrap().state, "On · Firecrawl");
     host.set_tool(&session, WebSearch, false).await.unwrap();
     host.set_search(&session, SearchSettings::default())
         .await
         .unwrap();
     assert!(identity().is_none());
     host.set_search(&session, fire).await.unwrap();
+    assert!(identity().is_none());
+    assert_eq!(host.search_settings().unwrap().state, "Off");
     host.set_tool(&session, WebSearch, true).await.unwrap();
     assert_eq!(identity(), Some(direct.clone()));
     home.update_config::<_, ConfigError>(|cfg| {
@@ -181,14 +185,15 @@ async fn search_authority_follows_accepted_settings_through_toggle_switch_and_re
         .unwrap();
     assert_eq!(identity(), Some(direct));
     host.reload(&session).await.unwrap();
-    assert_eq!(identity(), Some(native));
+    assert!(identity().is_none());
+    assert_eq!(host.search_settings().unwrap().state, "Unavailable");
     session.close().await.unwrap();
     host.close_resources().await.unwrap();
 }
 
 #[tokio::test]
 async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env_is_unchanged() {
-    use ion_harness::{auth::AuthStore, config::SearchProvider};
+    use ion_harness::auth::AuthStore;
     use ion_ui::{CredentialChange, ToolSetting::WebSearch};
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().join("ion"));
@@ -241,40 +246,34 @@ async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env
             .get("web_search")
             .map(|t| t.execution_identity())
     };
-    let status = || {
-        host.search_settings()
-            .unwrap()
-            .describe(SearchProvider::Native)
-            .unwrap()
-            .to_owned()
-    };
+    let status = || host.search_settings().unwrap().state;
     let first = id().unwrap();
-    assert!(status().contains("openai/first"));
+    assert_eq!(status(), "On · Native (OpenAI)");
     host.switch_model(&session, "openai/second", Default::default())
         .await
         .unwrap();
     assert_ne!(first, id().unwrap());
-    assert!(status().contains("openai/second"));
+    assert_eq!(status(), "On · Native (OpenAI)");
     host.switch_model(&session, "google/gemini", Default::default())
         .await
         .unwrap();
     let google = id().unwrap();
     assert_ne!(first, google);
-    assert!(status().contains("available · google/gemini"));
+    assert_eq!(status(), "On · Native (Gemini)");
     assert!(host.scope.borrow().current().env.same_binding(&setup.env));
     store.remove_api_key("google").await.unwrap();
     host.credentials_changed(&session, "google", CredentialChange::Logout, String::new())
         .await
         .unwrap();
     assert!(!session.settings().await.unwrap().model_available);
-    assert!(status().contains("missing credential"));
+    assert!(id().is_none());
+    assert_eq!(status(), "Unavailable");
     assert!(
         host.switch_model(&session, "google/gemini", Default::default())
             .await
             .is_err()
     );
-    assert!(status().contains("missing credential"));
-    host.set_tool(&session, WebSearch, false).await.unwrap();
+    assert_eq!(status(), "Unavailable");
     store
         .save_api_key("google", "rotated-secret".into())
         .await
@@ -283,33 +282,30 @@ async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env
         .await
         .unwrap();
     assert!(session.settings().await.unwrap().model_available);
-    assert!(status().contains("available · google/gemini") && !status().contains("secret"));
-    assert!(id().is_none());
-    host.set_tool(&session, WebSearch, true).await.unwrap();
+    assert_eq!(status(), "On · Native (Gemini)");
     assert_eq!(id(), Some(google));
     host.set_tool(&session, WebSearch, false).await.unwrap();
     host.switch_model(&session, "proxy/gemini", Default::default())
         .await
         .unwrap();
     host.set_tool(&session, WebSearch, true).await.unwrap();
-    assert_eq!(status(), "proxy does not support native web search");
-    let explicit = serde_json::from_value(serde_json::json!({"providers":["openrouter"]})).unwrap();
-    host.set_search(&session, explicit).await.unwrap();
-    let settings = host.search_settings().unwrap();
-    assert_eq!(settings.chain(), "OpenRouter");
-    let desc = settings.describe(SearchProvider::OpenRouter).unwrap();
-    assert!(
-        desc.contains("available · openrouter/google/gemini · chat · https://openrouter.ai/api/v1")
-    );
-    assert!(!desc.contains("secret"));
-    assert_eq!(home.load().unwrap().search, settings.settings);
-    host.set_search(&session, Default::default()).await.unwrap();
+    assert_eq!(status(), "Unavailable");
+    assert!(id().is_none());
+    host.switch_model(&session, "openrouter/google/gemini", Default::default())
+        .await
+        .unwrap();
+    assert_eq!(status(), "On · Native (OpenRouter)");
+    assert!(id().is_some());
+    host.switch_model(&session, "proxy/gemini", Default::default())
+        .await
+        .unwrap();
+    assert!(id().is_none());
     host.switch_model(&session, "openai/first", Default::default())
         .await
         .unwrap();
     assert_eq!(id(), Some(first));
     host.reload(&session).await.unwrap();
-    assert!(status().contains("openai/first"));
+    assert_eq!(status(), "On · Native (OpenAI)");
     session.close().await.unwrap();
     host.close_resources().await.unwrap();
 }

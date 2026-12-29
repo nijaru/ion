@@ -6,7 +6,7 @@ use crate::{
     BashTool, ChildEnv, EditTool, FindTool, GrepTool, LsTool, ReadTool, WebTools, WriteTool,
 };
 
-type BuildTool = fn(&ChildEnv, &WebTools) -> Arc<dyn Tool>;
+type BuildTool = fn(&ChildEnv, &WebTools) -> Option<Arc<dyn Tool>>;
 
 // Presets share constructors, not tool instances or generated schemas.
 #[derive(Clone, Copy)]
@@ -19,18 +19,21 @@ const fn tool(name: &'static str, build: BuildTool) -> Builtin {
     Builtin { name, build }
 }
 
-const READ: Builtin = tool("read", |_, _| Arc::new(ReadTool::default()));
-const WRITE: Builtin = tool("write", |_, _| Arc::new(WriteTool::default()));
-const EDIT: Builtin = tool("edit", |_, _| Arc::new(EditTool::default()));
+const READ: Builtin = tool("read", |_, _| Some(Arc::new(ReadTool::default())));
+const WRITE: Builtin = tool("write", |_, _| Some(Arc::new(WriteTool::default())));
+const EDIT: Builtin = tool("edit", |_, _| Some(Arc::new(EditTool::default())));
 const BASH: Builtin = tool("bash", |env, _| {
-    Arc::new(BashTool::with_env(Default::default(), env.clone()))
+    Some(Arc::new(BashTool::with_env(
+        Default::default(),
+        env.clone(),
+    )))
 });
-const GREP: Builtin = tool("grep", |_, _| Arc::new(GrepTool::default()));
-const FIND: Builtin = tool("find", |_, _| Arc::new(FindTool::default()));
-const LS: Builtin = tool("ls", |_, _| Arc::new(LsTool::default()));
+const GREP: Builtin = tool("grep", |_, _| Some(Arc::new(GrepTool::default())));
+const FIND: Builtin = tool("find", |_, _| Some(Arc::new(FindTool::default())));
+const LS: Builtin = tool("ls", |_, _| Some(Arc::new(LsTool::default())));
 #[cfg(feature = "code-mode")]
 const CODE: Builtin = tool("codemode", |_, _| {
-    Arc::new(crate::code_mode::CodeExecTool::default())
+    Some(Arc::new(crate::code_mode::CodeExecTool::default()))
 });
 
 const STOCK: &[Builtin] = &[
@@ -39,12 +42,12 @@ const STOCK: &[Builtin] = &[
     EDIT,
     BASH,
     tool("web_search", |_, web| web.search()),
-    tool("web_fetch", |_, web| web.fetch()),
-    tool("compact", |_, _| Arc::new(CompactTool)),
+    tool("web_fetch", |_, web| Some(web.fetch())),
+    tool("compact", |_, _| Some(Arc::new(CompactTool))),
 ];
 const SEARCH: &[Builtin] = &[GREP, FIND, LS];
 const EXTRA: &[Builtin] = &[
-    tool("message", |_, _| Arc::new(crate::MessageTool)),
+    tool("message", |_, _| Some(Arc::new(crate::MessageTool))),
     #[cfg(feature = "code-mode")]
     CODE,
 ];
@@ -89,13 +92,13 @@ pub(super) fn builtin(name: &str) -> Option<BuildTool> {
 pub fn builtin_tools(env: &ChildEnv, web: &WebTools, names: &[&str]) -> Option<Vec<Arc<dyn Tool>>> {
     names
         .iter()
-        .map(|name| builtin(name).map(|build| build(env, web)))
+        .map(|name| builtin(name).and_then(|build| build(env, web)))
         .collect()
 }
 
 fn build(preset: &[Builtin], env: &ChildEnv) -> Vec<Arc<dyn Tool>> {
     let web = WebTools::default();
-    preset.iter().map(|b| (b.build)(env, &web)).collect()
+    preset.iter().filter_map(|b| (b.build)(env, &web)).collect()
 }
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
@@ -106,7 +109,7 @@ pub fn tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
     #[cfg(feature = "code-mode")]
     {
         let mut tools = base_tools_with_env(env);
-        tools.push((CODE.build)(&ChildEnv::default(), &WebTools::default()));
+        tools.extend((CODE.build)(&ChildEnv::default(), &WebTools::default()));
         tools
     }
     #[cfg(not(feature = "code-mode"))]
@@ -144,12 +147,10 @@ mod tests {
         let mut names = std::collections::HashSet::new();
         for tool in STOCK.iter().chain(SEARCH).chain(EXTRA) {
             assert!(names.insert(tool.name));
-            assert_eq!(
-                (tool.build)(&ChildEnv::default(), &WebTools::default())
-                    .spec()
-                    .name,
-                tool.name
-            );
+            match (tool.build)(&ChildEnv::default(), &WebTools::default()) {
+                Some(t) => assert_eq!(t.spec().name, tool.name),
+                None => assert_eq!(tool.name, "web_search"),
+            }
         }
     }
 }

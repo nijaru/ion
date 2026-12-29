@@ -1,4 +1,4 @@
-use super::{ToolError, failed};
+use super::{ToolError, failed, fetch::unsupported};
 use encoding_rs::{Encoding, UTF_8};
 use reqwest::{Client, Response, header};
 use std::{net::IpAddr, sync::LazyLock};
@@ -62,11 +62,16 @@ pub(super) async fn text(response: Response, max: usize) -> Result<TextResponse,
         {
             TextKind::Plain
         }
-        _ => {
-            return Err(failed(
-                "Unsupported content type; expected a textual response",
-            ));
+        "application/pdf" | "application/x-pdf" => return Err(unsupported("PDF document")),
+        m if m == "application/msword"
+            || m.starts_with("application/vnd.openxmlformats-officedocument.")
+            || m.starts_with("application/vnd.ms-")
+            || m.starts_with("application/vnd.oasis.opendocument.") =>
+        {
+            return Err(unsupported("Office document"));
         }
+        "application/octet-stream" | "" => TextKind::Plain,
+        _ => return Err(unsupported("Binary or unsupported content")),
     };
     let charset = parts.find_map(|part| {
         let (key, value) = part.split_once('=')?;
@@ -75,12 +80,31 @@ pub(super) async fn text(response: Response, max: usize) -> Result<TextResponse,
             .then(|| value.trim().trim_matches(['"', '\'']).as_bytes())
     });
     let bytes = body(response, max).await?;
+    if bytes.trim_ascii_start().starts_with(b"%PDF-") {
+        return Err(unsupported("PDF document"));
+    }
+    if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+        || (bytes.starts_with(b"PK\x03\x04")
+            && bytes[..bytes.len().min(4096)]
+                .windows(19)
+                .any(|s| s == b"[Content_Types].xml"))
+    {
+        return Err(unsupported("Office document"));
+    }
+    if mime.is_empty() || mime == "application/octet-stream" || bytes.starts_with(b"PK\x03\x04") {
+        return Err(unsupported("Binary or unsupported content"));
+    }
     let charset = charset.or_else(|| match kind {
         TextKind::Html => html_charset(&bytes),
         _ => None,
     });
     let encoding = charset.and_then(Encoding::for_label).unwrap_or(UTF_8);
     let text = encoding.decode(&bytes).0.into_owned();
+    // Check decoded text so UTF-16 pages are not mistaken for binary data.
+    let prefix = &text.as_bytes()[..text.len().min(4096)];
+    if prefix.iter().filter(|&&b| b == 0).count() * 16 > prefix.len() {
+        return Err(unsupported("Binary content"));
+    }
     Ok(TextResponse {
         kind,
         content_type,

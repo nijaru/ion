@@ -171,7 +171,10 @@ impl Selection {
             }
         };
         Ok(Resolved {
-            search: SearchModels::new(&home, &cfg, self.search.clone()),
+            search: match self.source {
+                Source::Agent(_) => SearchModels::Peer,
+                Source::Native(..) => SearchModels::new(&home, self.search.clone()),
+            },
             request,
             home,
             opts,

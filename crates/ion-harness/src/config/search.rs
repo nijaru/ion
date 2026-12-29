@@ -24,33 +24,17 @@ macro_rules! products {
 }
 products! {
     Native => "native", "Native";
-    ParallelTurbo => "parallel/turbo", "Parallel Turbo";
     ParallelFast => "parallel/fast", "Parallel Fast";
-    ParallelBasic => "parallel/basic", "Parallel Basic";
-    ParallelAdvanced => "parallel/advanced", "Parallel Advanced";
     ExaLite => "exa/lite", "Exa Lite";
-    ExaAuto => "exa/auto", "Exa Auto";
-    Brave => "brave", "Brave";
-    DeepSeek => "deepseek", "DeepSeek";
     Firecrawl => "firecrawl", "Firecrawl";
-    X => "x", "X";
-    Codex => "openai-codex", "OpenAI Codex";
-    OpenAi => "openai", "OpenAI";
-    Anthropic => "anthropic", "Anthropic";
-    Gemini => "gemini", "Gemini";
-    Meta => "meta", "Meta";
-    OpenRouter => "openrouter", "OpenRouter";
 }
 
 impl SearchProvider {
     pub fn default_key(self) -> Option<&'static str> {
         use SearchProvider::*;
         Some(match self {
-            ParallelTurbo | ParallelFast | ParallelBasic | ParallelAdvanced => "PARALLEL_API_KEY",
-            ExaAuto | ExaLite => "EXA_API_KEY",
-            Brave => "BRAVE_API_KEY",
-            DeepSeek => "DEEPSEEK_API_KEY",
-            X => "X_API_BEARER_TOKEN",
+            ParallelFast => "PARALLEL_API_KEY",
+            ExaLite => "EXA_API_KEY",
             _ => return None,
         })
     }
@@ -59,21 +43,13 @@ impl SearchProvider {
         match self {
             Self::Firecrawl => "keyless",
             Self::Native => "subscription or metered",
-            Self::Codex => "subscription",
             _ => "metered",
         }
     }
-
-    pub(crate) fn batch(self) -> bool {
-        matches!(
-            self,
-            Self::ParallelTurbo | Self::ParallelFast | Self::ParallelBasic | Self::ParallelAdvanced
-        )
-    }
 }
 
-// Provider-specific account names only. An arbitrary environment reference
-// could send an unrelated service's credential to a search endpoint.
+// Keep scrubbing older provider variables from child processes, even for
+// products we no longer offer. Route overrides also require a matching prefix.
 pub(crate) fn search_key(name: &str) -> bool {
     let Some((prefix, rest)) = name.split_once('_') else {
         return false;
@@ -123,16 +99,6 @@ impl SearchRoute {
     }
     pub fn credential(&self) -> Option<&str> {
         self.credential.as_deref().or(self.provider.default_key())
-    }
-    pub fn availability(&self) -> &'static str {
-        match self.credential() {
-            Some(name) if std::env::var(name).is_ok_and(|v| !v.trim().is_empty()) => {
-                "credential set"
-            }
-            Some(_) => "missing credential",
-            None if self.provider == SearchProvider::Firecrawl => "available",
-            None => "adapter unavailable",
-        }
     }
 }
 
@@ -222,7 +188,10 @@ impl SearchSettings {
             return Err("search.providers must be nonempty".into());
         }
         let mut seen = std::collections::HashSet::new();
-        if let Some(i) = providers.iter().position(|route| !seen.insert(route)) {
+        if let Some(i) = providers
+            .iter()
+            .position(|route| !seen.insert(route.provider()))
+        {
             return Err(format!("search.providers[{i}]: duplicate search route"));
         }
         Ok(Self { providers })
@@ -293,9 +262,26 @@ mod tests {
             serde_json::to_value(SearchSettings::default()).unwrap(),
             json!({"providers":["native"]})
         );
-        let routes = json!({"providers":["native","parallel/fast","exa/lite",{"provider":"exa/lite","credential":"EXA_WORK_API_KEY"},"x"]});
+        let routes = json!({"providers":["native","parallel/fast",{"provider":"exa/lite","credential":"EXA_WORK_API_KEY"},"firecrawl"]});
         let settings: SearchSettings = serde_json::from_value(routes.clone()).unwrap();
         assert_eq!(serde_json::to_value(settings).unwrap(), routes);
+        for id in [
+            "brave",
+            "x",
+            "meta",
+            "parallel/turbo",
+            "parallel/basic",
+            "parallel/advanced",
+            "exa/auto",
+            "openai-codex",
+            "openai",
+            "anthropic",
+            "gemini",
+            "deepseek",
+            "openrouter",
+        ] {
+            assert!(serde_json::from_value::<SearchSettings>(json!({"providers":[id]})).is_err());
+        }
         for bad in [
             r#"[]"#,
             r#"{"enabled":true}"#,
@@ -307,9 +293,10 @@ mod tests {
             r#"{"providers":[{"native":null}]}"#,
             r#"{"providers":[{"provider":"x"}]}"#,
             r#"{"providers":["native"],"providers":["firecrawl"]}"#,
-            r#"{"providers":["brave",{"provider":"brave","credential":"BRAVE_API_KEY"}]}"#,
-            r#"{"providers":[{"provider":"exa/auto","credential":"EXA_API_KEY","foo":1}]}"#,
-            r#"{"providers":[{"provider":"exa/auto","provider":"exa/lite","credential":"EXA_API_KEY"}]}"#,
+            r#"{"providers":["exa/lite",{"provider":"exa/lite","credential":"EXA_WORK_API_KEY"}]}"#,
+            r#"{"providers":[{"provider":"parallel/fast","credential":"EXA_API_KEY"}]}"#,
+            r#"{"providers":[{"provider":"exa/lite","credential":"EXA_API_KEY","foo":1}]}"#,
+            r#"{"providers":[{"provider":"exa/lite","provider":"exa/lite","credential":"EXA_API_KEY"}]}"#,
             r#"{"providers":[{"provider":"native","credential":"BRAVE_API_KEY"}]}"#,
             r#"{"providers":[{"provider":"firecrawl","credential":"FIRECRAWL_API_KEY"}]}"#,
             r#"{"providers":[{"provider":"x","credential":"EXA_API_KEY"}]}"#,

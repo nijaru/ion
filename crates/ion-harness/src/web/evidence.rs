@@ -1,10 +1,9 @@
 use super::{
     failed,
-    providers::{Metadata, Ranking},
+    providers::{Metadata, Provider},
     public_url,
-    search::{Mode, Request, instant},
+    search::{Request, instant},
 };
-use crate::config::SearchProvider as Provider;
 use chrono::{DateTime, Utc};
 use ion_agent::{ToolError, ToolOutput};
 use ion_session::ToolEvidence;
@@ -74,7 +73,6 @@ impl Hit {
 }
 pub(super) struct Report {
     pub provider: Provider,
-    pub ranking: Ranking,
     pub attempted: Vec<&'static str>,
     pub warnings: Vec<String>,
     pub request_id: Option<String>,
@@ -114,6 +112,7 @@ impl Report {
         let p = self.provider;
         let mut discarded = 0;
         let mut filtered = 0;
+        let mut undated = 0;
         let mut unique: Vec<Hit> = Vec::new();
         let (from, to) = r.date_range.bounds();
         let total = self.results.len();
@@ -139,6 +138,9 @@ impl Report {
                     filtered += 1;
                     continue;
                 }
+            } else if r.date_range.any() {
+                undated += 1;
+                continue;
             } else {
                 hit.published = None;
             }
@@ -165,26 +167,14 @@ impl Report {
                 "Removed {filtered} results outside requested domains or dates"
             ))
         }
-        if r.date_range.any() && self.results.iter().any(|h| h.published.is_none()) {
-            self.warnings
-                .push("Could not verify publication dates of undated results".into())
+        if undated > 0 {
+            self.warnings.push(format!(
+                "Excluded {undated} results without verifiable publication dates"
+            ));
         }
-        if r.objective.is_some() && !self.ranking.objective {
+        if r.objective.is_some() && !matches!(p, Provider::ParallelFast | Provider::ExaLite) {
             self.warnings
                 .push("Ranking objective not supported by this provider".into())
-        }
-        if r.mode != Mode::Auto && !self.ranking.mode {
-            self.warnings
-                .push("Requested ranking mode not supported by this provider".into())
-        }
-        if p == Provider::DeepSeek
-            && [&r.date_range.from, &r.date_range.to]
-                .into_iter()
-                .flatten()
-                .any(|s| s.contains('T'))
-        {
-            self.warnings
-                .push("Day-level search; exact times checked locally when reported".into())
         }
         Ok(())
     }
@@ -232,22 +222,18 @@ impl Report {
             add(format!("\n{note}"));
         }
         let mut applied = vec!["max_results"];
-        if self.ranking.mode {
-            applied.push("mode")
-        }
         if r.has_domains() {
             applied.push("domains")
         }
         if r.date_range.any() {
             applied.push("date_range")
         }
-        if r.x.is_some() {
-            applied.push("x")
-        }
         if r.query.len() > 1 {
             applied.push("batch")
         }
-        if self.ranking.objective {
+        if r.objective.is_some()
+            && matches!(self.provider, Provider::ParallelFast | Provider::ExaLite)
+        {
             applied.push("objective")
         }
         add(format!("\nApplied: {}", applied.join(", ")));

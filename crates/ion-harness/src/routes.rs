@@ -81,7 +81,11 @@ impl ModelBinding {
             Arc::new(provider)
         } else {
             search = crate::SearchTarget::bound(route, &ep, env, None);
-            Arc::new(HttpProvider::new(ep)?.with_efforts(model.model.0.clone(), efforts))
+            Arc::new(
+                HttpProvider::new(ep)?
+                    .with_credential_env(env)
+                    .with_efforts(model.model.0.clone(), efforts),
+            )
         };
         Ok(Self {
             client: (provider, model),

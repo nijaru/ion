@@ -67,6 +67,12 @@ The actor publishes active tools from the installed profile. The settings menu r
 prepares the catalog, commits the selection, then installs the provider and
 tools. A later stage made during the commit survives for the next request.
 Credential refresh can repair a paused session without changing its model.
+The harness resolves `web_search` from launch policy, saved preference and
+eligible routes. A catalog patch can add or remove it without replacing other
+registrations. Its execution identity includes ordered eligible bindings, not
+secret values or transient cooldowns. Children on a different model connection
+inherit only selected direct routes. Recovery checks the resulting authority
+against the journal before allowing further work.
 
 A client leaving drops its own waits. On quit the CLI requests stop before
 the final redraw and joins after terminal restoration. An embedding host

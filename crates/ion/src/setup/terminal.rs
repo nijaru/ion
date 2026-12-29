@@ -335,7 +335,14 @@ impl TuiHost for Host<'_> {
     fn search_settings(&self) -> Option<ion_harness::SearchStatus> {
         let scope = self.scope.borrow();
         let current = scope.current();
-        Some(current.web.status(current.cfg.search.clone()))
+        let defaults = current.cfg.default_tools.join(",");
+        Some(
+            current.web.status(
+                self.setup
+                    .opts
+                    .tool_selection((!defaults.is_empty()).then_some(&defaults)),
+            ),
+        )
     }
 
     async fn set_search(

@@ -471,16 +471,8 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
     let cli = Cli::new();
     cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
         .await;
-    let without_compact = &["bash", "edit", "read", "web_fetch", "web_search", "write"][..];
-    let core = &[
-        "bash",
-        "compact",
-        "edit",
-        "read",
-        "web_fetch",
-        "web_search",
-        "write",
-    ][..];
+    let without_compact = &["bash", "edit", "read", "web_fetch", "write"][..];
+    let core = &["bash", "compact", "edit", "read", "web_fetch", "write"][..];
     let read_only = &["find", "grep", "ls", "read"][..];
     for (extra, names) in [
         (&[][..], core),
@@ -491,15 +483,7 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
         ),
         (
             &["-t", "+grep,-bash"],
-            &[
-                "compact",
-                "edit",
-                "grep",
-                "read",
-                "web_fetch",
-                "web_search",
-                "write",
-            ],
+            &["compact", "edit", "grep", "read", "web_fetch", "write"],
         ),
         (
             &["--tools", "grep,read,ls", "--exclude-tools", "grep"],
@@ -514,7 +498,6 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
                 "read",
                 "subagent",
                 "web_fetch",
-                "web_search",
                 "write",
             ],
         ),
@@ -604,7 +587,6 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
                 "read",
                 "subagent",
                 "web_fetch",
-                "web_search",
                 "write",
             ][..],
         ),

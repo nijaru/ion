@@ -3,6 +3,11 @@ use std::sync::Arc;
 use super::{Activation, SessionActor, command::Reconfigure};
 use crate::{RuntimeError, RuntimeProfile, ToolUpdate};
 
+struct Update {
+    next: Activation,
+    restorer: Option<Arc<dyn crate::RestoreTools>>,
+}
+
 impl SessionActor {
     /// Owner-only configuration changes. Complete every fallible check and
     /// required journal write before installing any part of the change.
@@ -33,18 +38,7 @@ impl SessionActor {
                 };
                 // Snapshot before the commit. Publishing the selection must not
                 // consume a new catalog staged while the writer was busy.
-                let tools = tools.map(|update| {
-                    let staged = self.catalog.staged();
-                    let (catalog, restorer) = match update {
-                        ToolUpdate::Replace(catalog, restorer) => (catalog, restorer),
-                        ToolUpdate::Overlay(additions) => {
-                            let base = staged.as_deref().unwrap_or(&self.profile.tools);
-                            (base.overlay(additions), self.profile.restorer.clone())
-                        }
-                    };
-                    let tools = catalog.for_policy(&self.profile.policy);
-                    (Activation { staged, tools }, restorer)
-                });
+                let tools = tools.map(|update| self.prepare_update(update));
                 self.store
                     .commit(move |s| {
                         let head = s.journal().head()?;
@@ -60,16 +54,15 @@ impl SessionActor {
                 profile.model = model;
                 profile.compaction.context_window = context_window;
                 profile.effort = effort;
-                if let Some((next, restorer)) = tools {
-                    profile.restorer = restorer;
-                    self.install(next);
+                if let Some(update) = tools {
+                    self.install_update(update);
                 }
                 self.provider_changed();
             }
             Reconfigure::Providers {
                 active,
                 summary,
-                tool,
+                tools,
             } => {
                 if active.as_ref().is_some_and(|(_, m)| {
                     *m != self.profile.model || self.profile.backend.provider().is_none()
@@ -88,10 +81,7 @@ impl SessionActor {
                     Ok(()) | Err(RuntimeError::PassiveTurn(_)) => {}
                     Err(err) => return Err(err),
                 }
-                let next = tool
-                    .map(|tool| self.prepare_rebind(tool))
-                    .transpose()?
-                    .flatten();
+                let next = tools.map(|update| self.prepare_update(update));
                 if let Some((provider, model)) = &active {
                     RuntimeProfile::validate_effort(provider.as_ref(), model, self.profile.effort)?;
                 }
@@ -106,8 +96,8 @@ impl SessionActor {
                     profile.backend = crate::ExecutionBackend::Model(provider);
                     self.provider_changed();
                 }
-                if let Some(next) = next {
-                    self.install(next);
+                if let Some(update) = next {
+                    self.install_update(update);
                 }
             }
             Reconfigure::Reload(mut profile) => {
@@ -142,12 +132,10 @@ impl SessionActor {
                 self.owner.requests = Default::default();
                 self.hint = Default::default();
             }
-            Reconfigure::Rebind(tool) => {
+            Reconfigure::Update(update) => {
                 self.require_idle_root("tool changes require an idle root session")
                     .await?;
-                if let Some(next) = self.prepare_rebind(tool)? {
-                    self.install(next);
-                }
+                self.install_update(self.prepare_update(update));
             }
             Reconfigure::Tools { tools, enabled } => {
                 self.require_idle_root("tool changes require an idle root session")
@@ -156,7 +144,8 @@ impl SessionActor {
                 next.tools = if enabled {
                     next.tools.with_tools(tools, &self.profile.policy)?
                 } else {
-                    next.tools.without_tools(tools)
+                    next.tools
+                        .without_tools(tools.into_iter().map(|t| t.spec().name))
                 };
                 self.install(next);
             }
@@ -164,19 +153,28 @@ impl SessionActor {
         Ok(())
     }
 
-    fn prepare_rebind(
-        &self,
-        tool: Arc<dyn crate::Tool>,
-    ) -> Result<Option<Activation>, RuntimeError> {
-        let mut next = self.prepare_tools();
-        if next.tools.spec(&tool.spec().name).is_none() {
-            return Ok(None);
+    fn prepare_update(&self, update: ToolUpdate) -> Update {
+        let staged = self.catalog.staged();
+        let (catalog, restorer) = match update {
+            ToolUpdate::Replace(catalog, restorer) => (catalog, restorer),
+            ToolUpdate::Patch { remove, install } => {
+                let base = staged.as_deref().unwrap_or(&self.profile.tools);
+                (
+                    base.clone().without_tools(remove).overlay(install),
+                    self.profile.restorer.clone(),
+                )
+            }
+        };
+        let tools = catalog.for_policy(&self.profile.policy);
+        Update {
+            next: Activation { staged, tools },
+            restorer,
         }
-        next.tools = next
-            .tools
-            .without_tools(vec![tool.clone()])
-            .with_tools(vec![tool], &self.profile.policy)?;
-        Ok(Some(next))
+    }
+
+    fn install_update(&mut self, update: Update) {
+        Arc::make_mut(&mut self.profile).restorer = update.restorer;
+        self.install(update.next);
     }
 
     async fn require_idle_root(&self, message: &str) -> Result<(), RuntimeError> {

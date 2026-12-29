@@ -325,6 +325,13 @@ impl ToolContext {
 
 pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput, ToolError>> + Send + 'a>>;
 
+/// A tool may narrow its grants for a child on another model connection.
+pub enum ChildBinding {
+    Inherit,
+    Omit,
+    Replace(Arc<dyn Tool>),
+}
+
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
 
@@ -360,6 +367,10 @@ pub trait Tool: Send + Sync {
     /// Explain why this capability is parent-only, even for an explicit child list.
     fn child_restriction(&self) -> Option<&'static str> {
         None
+    }
+
+    fn for_other_model(&self) -> ChildBinding {
+        ChildBinding::Inherit
     }
 
     /// Opt this tool's active runs into discovery and attributed peer inputs.

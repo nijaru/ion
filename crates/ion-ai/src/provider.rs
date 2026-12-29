@@ -191,6 +191,15 @@ impl HttpProvider {
         }
     }
 
+    /// Distinguish a named credential source from the saved account on the
+    /// same endpoint. Key rotation within that source does not change authority.
+    pub fn with_credential_env(mut self, name: Option<&str>) -> Self {
+        if let Some(name) = name {
+            self.route = serde_json::json!([self.route, {"env":name}]).to_string();
+        }
+        self
+    }
+
     /// Bind the accepted levels (including Off, if supported) to this model.
     pub fn with_efforts(mut self, model: String, levels: crate::EffortSet) -> Self {
         self.efforts = Some((model, levels));
@@ -466,6 +475,19 @@ mod tests {
             HttpProvider::from_client(client)
         };
         let a = provider("a", "one", true);
+        let named = |key, name| provider("a", key, true).with_credential_env(Some(name));
+        assert_ne!(
+            a.execution_identity(),
+            named("one", "WORK").execution_identity()
+        );
+        assert_ne!(
+            named("one", "PERSONAL").execution_identity(),
+            named("one", "WORK").execution_identity()
+        );
+        assert_eq!(
+            named("one", "WORK").execution_identity(),
+            named("two", "WORK").execution_identity()
+        );
         assert_ne!(
             a.execution_identity(),
             provider("b", "one", true).execution_identity()

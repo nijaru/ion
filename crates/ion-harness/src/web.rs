@@ -33,8 +33,8 @@ impl WebTools {
     pub fn models(&self) -> &SearchModels {
         &self.search.models
     }
-    pub fn status(&self, settings: SearchSettings) -> SearchStatus {
-        self.models().status(settings)
+    pub fn status(&self, selection: crate::ToolSelection<'_>) -> SearchStatus {
+        self.search.status(selection)
     }
     pub fn with_search(&self, settings: &SearchSettings, models: SearchModels) -> Self {
         Self {
@@ -46,8 +46,10 @@ impl WebTools {
             fetch: self.fetch.clone(),
         }
     }
-    pub fn search(&self) -> Arc<dyn Tool> {
-        self.search.clone()
+    pub fn search(&self) -> Option<Arc<dyn Tool>> {
+        self.search
+            .eligible()
+            .then(|| self.search.clone() as Arc<dyn Tool>)
     }
     pub fn fetch(&self) -> Arc<dyn Tool> {
         self.fetch.clone()

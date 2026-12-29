@@ -13,7 +13,7 @@ pub(crate) enum Reconfigure {
     Providers {
         active: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
         summary: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
-        tool: Option<Arc<dyn crate::Tool>>,
+        tools: Option<crate::ToolUpdate>,
     },
     Model {
         backend: crate::ExecutionBackend,
@@ -23,7 +23,7 @@ pub(crate) enum Reconfigure {
         tools: Option<crate::ToolUpdate>,
     },
     Reload(Arc<RuntimeProfile>),
-    Rebind(Arc<dyn crate::Tool>),
+    Update(crate::ToolUpdate),
     Tools {
         tools: Vec<Arc<dyn crate::Tool>>,
         enabled: bool,

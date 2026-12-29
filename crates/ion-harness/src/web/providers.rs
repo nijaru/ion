@@ -1,7 +1,8 @@
 //! Only these fixed endpoints can receive search credentials. Adapters plan one
 //! request, never dispatch, retry, or choose a different product.
-use super::{ToolError, evidence::Hit, failed, models::Account, search::Request};
-use crate::config::SearchProvider as Provider;
+use super::{ToolError, evidence::Hit, failed, search::Request};
+use crate::config::SearchProvider;
+use native::Adapter;
 use reqwest::{
     Client, RequestBuilder,
     header::{HeaderMap, HeaderValue},
@@ -13,8 +14,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::time::Instant;
-use url::Url;
-mod brave;
+
 mod deepseek;
 mod exa;
 mod firecrawl;
@@ -22,57 +22,54 @@ mod metadata;
 pub(super) use metadata::{Metadata, Reply, retry_note};
 pub(super) mod native;
 mod parallel;
-mod x;
 
-pub(super) struct Ranking {
-    pub mode: bool,
-    pub objective: bool,
+pub(super) type Account = [u8; 32];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Provider {
+    Native(Adapter),
+    ParallelFast,
+    ExaLite,
+    Firecrawl,
+}
+impl Provider {
+    pub fn route(self) -> SearchProvider {
+        match self {
+            Self::Native(_) => SearchProvider::Native,
+            Self::ParallelFast => SearchProvider::ParallelFast,
+            Self::ExaLite => SearchProvider::ExaLite,
+            Self::Firecrawl => SearchProvider::Firecrawl,
+        }
+    }
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Native(adapter) => adapter.id(),
+            _ => self.route().id(),
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Native(adapter) => adapter.label(),
+            _ => self.route().label(),
+        }
+    }
 }
 
 pub(super) enum Plan {
-    Model {
-        adapter: &'static native::Adapter,
-        prefer_recent: bool,
-    },
-    Get(Url),
+    Model(Adapter),
     Post(&'static str, Value),
 }
 impl Plan {
-    pub fn model(&self) -> Option<&'static native::Adapter> {
-        match self {
-            Self::Model { adapter, .. } => Some(*adapter),
-            Self::Get(_) | Self::Post(..) => None,
-        }
-    }
-
-    pub fn ranking(&self, r: &Request) -> Ranking {
-        // Parallel and Exa combine both hints into the outgoing objective.
-        let objective = matches!(self, Self::Post(_, body) if body.get("objective").is_some());
-        Ranking {
-            mode: matches!(
-                self,
-                Self::Model {
-                    prefer_recent: true,
-                    ..
-                }
-            ) || (objective && r.mode != super::search::Mode::Auto),
-            objective: objective && r.objective.is_some(),
-        }
-    }
-
-    pub fn request(
-        self,
-        client: &Client,
-        key: Option<&(&'static str, HeaderValue)>,
-    ) -> RequestBuilder {
-        let request = match self {
-            Self::Model { .. } => unreachable!("model requests need a bound connection"),
-            Self::Get(url) => client.get(url),
-            Self::Post(url, body) => client.post(url).json(&body),
-        }
-        .header(reqwest::header::ACCEPT, "application/json");
+    pub fn request(self, client: &Client, key: Option<&HeaderValue>) -> RequestBuilder {
+        let Self::Post(url, body) = self else {
+            unreachable!("model requests need a bound connection")
+        };
+        let request = client
+            .post(url)
+            .json(&body)
+            .header(reqwest::header::ACCEPT, "application/json");
         match key {
-            Some((header, value)) => request.header(*header, value.clone()),
+            Some(value) => request.header("x-api-key", value.clone()),
             None => request,
         }
     }
@@ -80,30 +77,13 @@ impl Plan {
 
 pub(super) fn plan(p: Provider, r: &Request) -> Result<Plan, &'static str> {
     use Provider::*;
-    if r.query.len() > 1 && !p.batch() {
-        return Err("requires one query");
-    }
-    if r.x.is_some() != (p == X) {
-        return Err(if r.x.is_some() {
-            "not an X search route"
-        } else {
-            "requires x: {} for recent posts"
-        });
-    }
-    if matches!(p, Firecrawl | Brave) && r.date_range.any() {
-        return Err("cannot filter dates");
-    }
     match p {
-        ParallelTurbo => parallel::plan(r, "turbo"),
-        ParallelFast => parallel::plan(r, "fast"),
-        ParallelBasic => parallel::plan(r, "basic"),
-        ParallelAdvanced => parallel::plan(r, "advanced"),
-        ExaLite => Ok(exa::plan(r, "lite")),
-        ExaAuto => Ok(exa::plan(r, "auto")),
+        ParallelFast => parallel::plan(r),
+        _ if r.query.len() > 1 => Err("requires one query"),
+        ExaLite => Ok(exa::plan(r)),
+        Firecrawl if r.date_range.any() => Err("cannot filter dates"),
         Firecrawl => firecrawl::plan(r),
-        Brave => brave::plan(r),
-        X => x::plan(r),
-        _ => p.adapter().ok_or("no search adapter")?.plan(r),
+        Native(adapter) => adapter.plan(r),
     }
 }
 
@@ -144,17 +124,11 @@ fn text(value: &Value) -> Option<String> {
 
 pub(super) fn parse(p: Provider, root: &Value) -> Result<Vec<Hit>, ToolError> {
     use Provider::*;
-    if p == X {
-        return x::parse(root);
-    }
     let (array, parse): (&Value, fn(&Value) -> Hit) = match p {
         Firecrawl if root["success"] == true => (&root["data"]["web"], firecrawl::hit),
-        Brave => (&root["web"]["results"], brave::hit),
-        DeepSeek => (&root["results"], deepseek::hit),
-        ExaLite | ExaAuto => (&root["results"], exa::hit),
-        ParallelTurbo | ParallelFast | ParallelBasic | ParallelAdvanced => {
-            (&root["results"], parallel::hit)
-        }
+        Native(Adapter::DeepSeek) => (&root["results"], deepseek::hit),
+        ExaLite => (&root["results"], exa::hit),
+        ParallelFast => (&root["results"], parallel::hit),
         _ => return Err(failed(format!("Invalid {} response", p.label()))),
     };
     let rows = array
@@ -175,23 +149,17 @@ fn refusal(p: Provider, status: u16) -> Option<&'static str> {
         }
         (_, 401 | 403) => Some("authentication rejected"),
         (_, 429) => Some("quota exhausted (rate limit)"),
-        (
-            ParallelTurbo | ParallelFast | ParallelBasic | ParallelAdvanced | ExaLite | ExaAuto
-            | DeepSeek | X,
-            402,
-        ) => Some("insufficient credits"),
+        (_, 402) => Some("insufficient credits"),
         _ => None,
     }
 }
 
 #[derive(Default)]
 pub(super) struct Limits {
-    // Pace Brave starts globally, but apply quota windows to the accepted account.
-    brave: tokio::sync::Mutex<Option<Instant>>,
     blocked: Mutex<HashMap<Account, Option<Instant>>>,
 }
 impl Limits {
-    fn available(&self, account: &Account) -> Result<(), Duration> {
+    pub fn admit(&self, account: &Account) -> Result<(), Duration> {
         let blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         match blocked.get(account) {
@@ -199,20 +167,6 @@ impl Limits {
             Some(Some(until)) if *until > now => Err(*until - now),
             _ => Ok(()),
         }
-    }
-    pub async fn admit(&self, p: Provider, account: &Account) -> Result<(), Duration> {
-        self.available(account)?;
-        if p == Provider::Brave {
-            let mut next = self.brave.lock().await;
-            if let Some(start) = *next
-                && start > Instant::now()
-            {
-                tokio::time::sleep_until(start).await;
-            }
-            self.available(account)?;
-            *next = Some(Instant::now() + Duration::from_secs(1));
-        }
-        Ok(())
     }
     fn observe(
         &self,
@@ -224,7 +178,6 @@ impl Limits {
         let now = SystemTime::now();
         let retry = retry_after(headers, now);
         let delay = match p {
-            Provider::Brave => brave::delay(headers, now, retry),
             Provider::Firecrawl if refusal(p, status).is_some() => Some(
                 retry
                     .unwrap_or(Duration::from_secs(60))
@@ -240,7 +193,7 @@ impl Limits {
             self.blocked
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .entry(account.clone())
+                .entry(*account)
                 .and_modify(|old| *old = old.zip(until).map(|(a, b)| a.max(b)))
                 .or_insert(until);
         }

@@ -225,6 +225,66 @@ async fn literal_find_uses_source_offsets_merges_nearby_hits_and_ignores_fenced_
     assert!(page(&tool, args).await.is_err());
 }
 #[tokio::test]
+async fn find_fits_complete_matches_and_resumes_at_the_first_omitted_hit() {
+    let tool = Fetch::default();
+    let text = format!(
+        "needle one {}needle two {}needle three",
+        "-".repeat(1200),
+        "🦀".repeat(1200)
+    );
+    for cap in [640, 1100] {
+        let first = fetch(
+            &tool,
+            json!({"url":URL,"find":"needle"}),
+            "text/plain",
+            text.clone(),
+            cap,
+        )
+        .await
+        .unwrap();
+        assert!(first.truncated && first.model_view.len() <= cap);
+        assert!(
+            first.model_view.contains("needle one") && !first.model_view.contains("needle two")
+        );
+        let next = cursor(&first);
+        assert_eq!(next["offset"], text.find("needle two").unwrap());
+        assert!(
+            page(&tool, next)
+                .await
+                .unwrap()
+                .model_view
+                .contains("needle two")
+        );
+    }
+}
+
+#[tokio::test]
+async fn unsupported_documents_explain_that_no_conversion_ran() {
+    for (mime, body, kind) in [
+        ("application/pdf; version=1.4", "", "PDF document"),
+        ("application/octet-stream", "%PDF-1.7", "PDF document"),
+        (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "",
+            "Office document",
+        ),
+        ("application/msword", "", "Office document"),
+        ("text/plain", "data\0data", "Binary content"),
+    ] {
+        let err = fetch(
+            &Fetch::default(),
+            json!({"url":URL}),
+            mime,
+            body.into(),
+            1024,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains(&format!("{kind} detected. web_fetch currently extracts HTML, Markdown and text. No document conversion was performed.")));
+    }
+}
+
+#[tokio::test]
 async fn html_provenance_and_warnings_survive_paging_and_find() {
     for (html, warning) in [
         (

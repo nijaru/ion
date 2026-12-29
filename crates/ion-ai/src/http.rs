@@ -10,6 +10,8 @@ mod retry;
 pub use client::{build_client, format_transport_error};
 pub use endpoint::Endpoint;
 pub use headers::RequestAuth;
+
+pub const CODEX_ORIGINATOR: &str = "ion";
 pub use retry::HttpRetryConfig;
 
 use diagnostic::{Secrets, status};

@@ -159,7 +159,11 @@ pub trait RestoreTools: Send + Sync {
 
 pub enum ToolUpdate {
     Replace(ToolCatalog, Option<Arc<dyn RestoreTools>>),
-    Overlay(ToolCatalog),
+    /// Remove names, then install registrations over the staged or active catalog.
+    Patch {
+        remove: Vec<String>,
+        install: ToolCatalog,
+    },
 }
 
 /// Unique lifecycle and runtime configuration authority for a native session.
@@ -264,22 +268,22 @@ impl Session {
         active: Option<(Arc<dyn ModelProvider>, ModelRef)>,
         summary: Option<(Arc<dyn ModelProvider>, ModelRef)>,
     ) -> Result<(), RuntimeError> {
-        self.refresh_providers_with_tool(active, summary, None)
+        self.refresh_providers_with_tools(active, summary, None)
             .await
     }
 
-    /// Install a new credential binding for an already enabled tool in the
-    /// same actor command as the model clients, including on a paused turn.
-    pub async fn refresh_providers_with_tool(
+    /// Install credential-dependent capabilities with the model clients.
+    /// Recovery still requires an exact match to the recorded authority.
+    pub async fn refresh_providers_with_tools(
         &self,
         active: Option<(Arc<dyn ModelProvider>, ModelRef)>,
         summary: Option<(Arc<dyn ModelProvider>, ModelRef)>,
-        tool: Option<Arc<dyn Tool>>,
+        tools: Option<ToolUpdate>,
     ) -> Result<(), RuntimeError> {
         self.reconfigure(Reconfigure::Providers {
             active,
             summary,
-            tool,
+            tools,
         })
         .await
     }
@@ -290,10 +294,9 @@ impl Session {
         self.reconfigure(Reconfigure::Reload(profile)).await
     }
 
-    /// Replace an enabled tool's implementation and declaration atomically.
-    /// Does not enable a tool excluded by launch policy or user preferences.
-    pub async fn rebind_tool(&self, tool: Arc<dyn Tool>) -> Result<(), RuntimeError> {
-        self.reconfigure(Reconfigure::Rebind(tool)).await
+    /// Atomically update an idle root session's catalog.
+    pub async fn update_tools(&self, tools: ToolUpdate) -> Result<(), RuntimeError> {
+        self.reconfigure(Reconfigure::Update(tools)).await
     }
 
     /// Change a tool at an idle boundary without reloading workspace files or other registrations.

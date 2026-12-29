@@ -709,7 +709,7 @@ fn selection_preserves_default_and_read_only_authority() {
     assert_eq!(names(read_only_tools()), read_only_names);
     let read_only_names = ["read", "grep", "find", "ls"];
     let select = |opts| select_tools(ChildEnv::default(), opts, Vec::new()).map(names);
-    let default = vec!["read", "write", "edit", "bash", "web_search", "web_fetch"];
+    let default = vec!["read", "write", "edit", "bash", "web_fetch"];
     assert_eq!(select(ToolSelection::default()).unwrap(), default);
     for compact in [false, true] {
         let selected = select(ToolSelection {
@@ -759,7 +759,7 @@ fn selection_preserves_default_and_read_only_authority() {
         .unwrap()
         .is_empty()
     );
-    let delta = vec!["read", "write", "web_search", "web_fetch", "grep"];
+    let delta = vec!["read", "write", "web_fetch", "grep"];
     assert_eq!(
         select(ToolSelection {
             tools: Some("+grep,-bash"),

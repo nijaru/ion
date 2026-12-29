@@ -2076,9 +2076,11 @@ async fn native_search_settings_follow_model_switch_and_logout() {
     tty.ready().await;
     tty.send("/model google/fixture\r").await;
     tty.until_visible("Model: google/fixture").await;
-    for status in ["available", "missing credential"] {
+    for status in ["ready", "missing credential"] {
         tty.send("/settings\rsearch providers\r").await;
-        tty.until_visible(&format!("1. Native (Gemini) · metered · {status} · google/fixture · gemini · https://generativelanguage.googleapis.com/v1beta")).await;
+        tty.until_visible(&format!("1. Native (Gemini) · metered · {status}"))
+            .await;
+        assert!(!tty.parser.screen().contents().contains("https://"));
         assert!(
             !tty.parser
                 .screen()
@@ -2086,7 +2088,7 @@ async fn native_search_settings_follow_model_switch_and_logout() {
                 .contains("private-google-key")
         );
         tty.send("\x1b[27u\x1b[27u\x1b[27u").await;
-        if status == "available" {
+        if status == "ready" {
             tty.send("/logout google\r").await;
             tty.until_visible("Removed stored API key for google").await;
         }
@@ -2105,15 +2107,26 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
             .env("OPENROUTER_API_KEY", "fixture-router-key"),
     );
     tty.ready().await;
-    // A staged edit cannot affect disclosure until the owner accepts it.
-    tty.send("/settings\rsearch providers\r").await;
-    tty.until_visible("Each fallback may receive").await;
-    tty.until_frame("native status", |frame| {
-        frame.contains("1. Native") && frame.contains("local does not support native web search")
+    // A selected but unavailable tool is not an off preference.
+    tty.send("/settings\rweb").await;
+    tty.until_visible("Unavailable").await;
+    tty.send("\r").await;
+    tty.until_frame("search preference off", |frame| {
+        frame.contains("Web search disabled") && frame.contains("Off")
     })
     .await;
-    tty.send("openrouter").await;
-    tty.until_visible("+ OpenRouter · metered · available · openrouter/")
+    tty.send("\r").await;
+    tty.until_visible("Unavailable").await;
+    // A staged edit cannot affect disclosure until the owner accepts it.
+    tty.send("\x15search providers\r").await;
+    tty.until_frame("native status", |frame| {
+        frame.contains("Each fallback may receive")
+            && frame.contains("1. Native")
+            && frame.contains("local unsupported")
+    })
+    .await;
+    tty.send("parallel").await;
+    tty.until_visible("+ Parallel Fast · metered · missing credential")
         .await;
     assert!(
         !tty.parser
@@ -2142,7 +2155,12 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
         } else {
             "fetch"
         };
-        tty.send(&format!("{filter}\r")).await;
+        tty.send(filter).await;
+        if setting == "Web search" {
+            tty.until_visible(if search { "Off" } else { "On · Firecrawl" })
+                .await;
+        }
+        tty.send("\r").await;
         let state = if search { "enabled" } else { "disabled" };
         tty.until_visible(&format!("{setting} {state}")).await;
         tty.send("\x1b[27u\x1b[27ucheck tools\r").await;

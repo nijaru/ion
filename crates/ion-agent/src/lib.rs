@@ -57,7 +57,7 @@ mod native {
         TurnSummary,
     };
     pub use crate::tool::{
-        CatalogHandle, ChildCompletion, ChildOutcome, ChildSession, ResolvedModel,
+        CatalogHandle, ChildBinding, ChildCompletion, ChildOutcome, ChildSession, ResolvedModel,
         SubagentModelInfo, SubagentRoutes, Tool, ToolCapture, ToolCatalog, ToolContext, ToolFuture,
         ToolOutcome, ToolOutput, ToolSurface, TypedTool, capture_limit, fn_tool, spawn_blocking,
     };

@@ -599,7 +599,7 @@ replaying work. Quitting explicitly clears the record.
 
 ### Tool selection
 
-Full-access sessions start with `read`, `bash`, `edit`, `write`, `web_search`, `web_fetch` and `compact`. The model can search with shell commands. Enable **File search tools** for dedicated `grep`, `find` and `ls` calls.
+Full-access sessions start with `read`, `bash`, `edit`, `write`, `web_fetch` and `compact`, plus `web_search` when a configured route is available. The model can search with shell commands. Enable **File search tools** for dedicated `grep`, `find` and `ls` calls.
 
 Independent reads and searches can run together. Shell commands, edits and
 writes run separately. A multi-file edit can publish some files before
@@ -611,23 +611,17 @@ Web tools require full access. Turn either off in `/settings` or use
 `ion --exclude-tools web_search,web_fetch` to disable both for one launch.
 
 `web_search` uses only the ordered routes in `search.providers`. The default
-is `["native"]`. It follows the active connection: `openai-codex` uses the
-Codex subscription; `openai`, `anthropic`, `gemini` (Google), `meta` and
-`openrouter` use metered APIs. OpenRouter runs its web plugin on the selected
-Chat model. Ion returns source links and excerpts, not the generated answer.
-You can name these products explicitly to use another provider. Ion prefers
-the active compatible connection, then the first saved compatible model,
-then the provider's catalog default. A model name alone never grants search
-access on a custom endpoint.
+is `["native"]`. Native uses only the active connection: OpenAI Codex uses the
+Codex subscription; OpenAI, Anthropic, Gemini (Google), DeepSeek and OpenRouter
+use metered APIs. Ion returns structured sources, not the generated answer.
+It never borrows another saved account. On a local model, choose a direct
+route below to enable search. `/settings` and `ion config` distinguish **Off**
+from **Unavailable** and show the first eligible route when search is on.
 
 Codex and OpenAI accept allowed and blocked domains together. Anthropic
-accepts one list at a time. Gemini, Meta and OpenRouter don't support domain
-filters. None of these routes supports a hard date range or batched queries.
-
-On a DeepSeek Chat connection, `native` calls DeepSeek’s standalone search
-API with the active credential. The explicit `deepseek` route uses the direct
-key below. Both accept domain and date filters within a 128-character query
-limit including the added operators.
+accepts one list at a time. Gemini and OpenRouter don't support domain filters.
+DeepSeek uses its standalone search API with a 128-character query limit
+including domain operators. Native routes don't accept date ranges or batches.
 
 Choose routes under **Search providers** in `/settings` (`Enter` adds or removes,
 `Alt+↑/↓` reorders, `Ctrl+S` saves), or edit `~/.ion/config.json` and `/reload`:
@@ -648,13 +642,10 @@ Empty results, timeouts and uncertain charges stop the search.
 | Direct route | Environment variable |
 | --- | --- |
 | `firecrawl` | None (keyless, IP limits apply) |
-| `parallel/turbo`, `parallel/fast`, `parallel/basic`, `parallel/advanced` | `PARALLEL_API_KEY` |
-| `exa/lite`, `exa/auto` | `EXA_API_KEY` |
-| `brave` | `BRAVE_API_KEY` |
-| `deepseek` | `DEEPSEEK_API_KEY` |
-| `x` (explicit X post searches only) | `X_API_BEARER_TOKEN` |
+| `parallel/fast` | `PARALLEL_API_KEY` |
+| `exa/lite` | `EXA_API_KEY` |
 
-Use environment variable names, never keys, in `credential`. Keep the provider
+List each route at most once. Use variable names, never keys, in `credential`. Keep the provider
 prefix and suffix, as in `EXA_WORK_API_KEY`. Ion excludes these variables from
 child processes. Search never fetches result pages automatically.
 

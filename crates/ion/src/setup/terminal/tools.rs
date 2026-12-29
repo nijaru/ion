@@ -35,6 +35,28 @@ impl Host<'_> {
             .map_err(|err| format!("could not refresh subagent routes: {err}; use /reload"))
     }
 
+    // Resolve from accepted preferences and launch flags, never from the old
+    // catalog: a selected capability can be absent on the previous model.
+    pub(super) fn search_update(
+        &self,
+        cfg: &Config,
+        web: &ion_harness::WebTools,
+        mut install: Vec<Arc<dyn ion_agent::Tool>>,
+    ) -> Result<ToolUpdate, RuntimeError> {
+        let defaults = cfg.default_tools.join(",");
+        let selection = self
+            .setup
+            .opts
+            .tool_selection((!defaults.is_empty()).then_some(&defaults));
+        if selection.selects_search() {
+            install.extend(web.search());
+        }
+        Ok(ToolUpdate::Patch {
+            remove: vec!["web_search".into()],
+            install: ToolCatalog::new(install)?,
+        })
+    }
+
     pub(super) async fn change_search(
         &self,
         session: &Session,
@@ -52,8 +74,11 @@ impl Host<'_> {
             let web = &scope.current().web;
             web.with_search(&settings, web.models().clone())
         };
+        let update = self
+            .search_update(&self.scope.borrow().current().cfg, &web, vec![])
+            .map_err(|e| e.to_string())?;
         session
-            .rebind_tool(web.search())
+            .update_tools(update)
             .await
             .map_err(|err| err.to_string())?;
         self.scope.borrow_mut().set_search(settings.clone(), web);
@@ -83,20 +108,31 @@ impl Host<'_> {
         if self.tool_locked(setting) {
             return Err(format!("{} is fixed by launch options", setting.label()));
         }
-        let setup = self.accepted_setup();
-        let tools: Vec<Arc<dyn ion_agent::Tool>> = match setting {
-            ToolSetting::Subagents => vec![setup.subagent()],
-            _ => ion_harness::builtin_tools(
-                &setup.env,
-                &self.scope.borrow().current().web,
-                setting.names(),
-            )
-            .ok_or_else(|| format!("{} is unavailable in this build", setting.label()))?,
-        };
-        session
-            .set_tools_enabled(tools, enabled)
-            .await
-            .map_err(|e| e.to_string())?;
+        let mut setup = self.accepted_setup();
+        if setting == ToolSetting::WebSearch {
+            Arc::make_mut(&mut setup.cfg).set_optional_tools(setting.names(), enabled);
+            let update = self
+                .search_update(&setup.cfg, &self.scope.borrow().current().web, vec![])
+                .map_err(|e| e.to_string())?;
+            session
+                .update_tools(update)
+                .await
+                .map_err(|e| e.to_string())?;
+        } else {
+            let tools: Vec<Arc<dyn ion_agent::Tool>> = match setting {
+                ToolSetting::Subagents => vec![setup.subagent()],
+                _ => ion_harness::builtin_tools(
+                    &setup.env,
+                    &self.scope.borrow().current().web,
+                    setting.names(),
+                )
+                .ok_or_else(|| format!("{} is unavailable in this build", setting.label()))?,
+            };
+            session
+                .set_tools_enabled(tools, enabled)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         let names = setting.names();
         self.scope.borrow_mut().set_optional_tools(names, enabled);
         self.setup
@@ -228,15 +264,8 @@ impl Host<'_> {
             if subagents {
                 overlay.push(setup.subagent())
             }
-            if session.catalog().active().spec("web_search").is_some() {
-                overlay.push(next.web.search())
-            }
-            let update = if overlay.is_empty() {
-                None
-            } else {
-                Some(ToolUpdate::Overlay(ToolCatalog::new(overlay)?))
-            };
-            return Ok((update, next));
+            let update = self.search_update(&next.cfg, &next.web, overlay)?;
+            return Ok((Some(update), next));
         }
         setup.env = next.env.clone();
         let update = setup.harness(next.mcp().as_ref(), &next.web)?.into_update();

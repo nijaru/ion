@@ -17,7 +17,7 @@ async fn keyless_refusals_advance_and_expire_even_without_json() {
             "quota refusal: private message",
             r#"{"error":"private message"}"#,
         ] {
-            let s = bind(&["firecrawl", "exa/auto"], true);
+            let s = bind(&["firecrawl", "exa/lite"], true);
             let input = json!({"query":"q"});
             let exa = || response(200, json!({"results":[]}));
             let (calls, result) = script(&s, input.clone(), vec![refusal(code, body), exa()]).await;
@@ -50,7 +50,7 @@ async fn keyless_outages_advance_but_reported_usage_always_stops() {
         r#"{"usage":{}}"#,
     ] {
         let (calls, out) = script(
-            &bind(&["firecrawl", "exa/auto"], true),
+            &bind(&["firecrawl", "exa/lite"], true),
             json!({"query":"q"}),
             vec![refusal(503, body), response(200, json!({"results":[]}))],
         )
@@ -100,9 +100,9 @@ async fn exa_preserves_reported_cost_on_refusal_malformed_and_unusable_evidence(
 
 #[tokio::test]
 async fn unreadable_metered_refusal_and_reflected_ids_fail_closed() {
-    for body in [r#"{"costDollars":"#, "private", "[]"] {
+    for body in [r#"{"costDollars":"#, "private", "[]", "", "  "] {
         let (calls, out) = script(
-            &bind(&["exa/auto", "firecrawl"], true),
+            &bind(&["exa/lite", "firecrawl"], true),
             json!({"query":"q"}),
             vec![refusal(402, body)],
         )
@@ -114,6 +114,19 @@ async fn unreadable_metered_refusal_and_reflected_ids_fail_closed() {
         }
         assert!(!message.contains("private"));
     }
+    let reply = http::Response::builder()
+        .status(429)
+        .header("x-credits-used", "0")
+        .body("{}")
+        .unwrap()
+        .into();
+    let (calls, out) = script(
+        &bind(&["parallel/fast", "firecrawl"], true),
+        json!({"query":"test"}),
+        vec![reply],
+    )
+    .await;
+    assert!(calls.len() == 1 && out.is_err());
     for id in ["mock-secret", "unsafe id", &"x".repeat(129)] {
         let reply = http::Response::builder()
             .status(402)
@@ -122,7 +135,7 @@ async fn unreadable_metered_refusal_and_reflected_ids_fail_closed() {
             .unwrap()
             .into();
         let (_, out) = script(
-            &bind(&["exa/auto", "firecrawl"], true),
+            &bind(&["exa/lite", "firecrawl"], true),
             json!({"query":"q"}),
             vec![reply],
         )
@@ -134,11 +147,11 @@ async fn unreadable_metered_refusal_and_reflected_ids_fail_closed() {
 
 #[tokio::test(start_paused = true)]
 async fn failed_chain_keeps_refusals_billing_and_remaining_cooldown() {
-    let s = bind(&["parallel/basic", "firecrawl", "brave", "exa/auto"], true);
+    let s = bind(&["parallel/fast", "firecrawl", "exa/lite"], true);
     let input = json!({"query":"q"});
     let (_, out) = script(&s, input.clone(), vec![
         response(402, json!({"error":"private"})), refusal(403, "private"),
-        response(401, json!({})), response(200, json!({"requestId":"billed", "usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"costUsd":0.1}})),
+        response(200, json!({"requestId":"billed", "usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"costUsd":0.1}})),
     ]).await;
     let message = out.unwrap_err().to_string();
     for expected in [
@@ -148,9 +161,8 @@ async fn failed_chain_keeps_refusals_billing_and_remaining_cooldown() {
         "output_tokens=2",
         "total_tokens=12",
         "costUsd=0.1",
-        "earlier attempts: parallel/basic: insufficient credits",
+        "earlier attempts: parallel/fast: insufficient credits",
         "firecrawl: keyless access refused",
-        "brave: authentication rejected",
     ] {
         assert!(message.contains(expected), "{message}");
     }
@@ -159,17 +171,12 @@ async fn failed_chain_keeps_refusals_billing_and_remaining_cooldown() {
     let (_, out) = script(
         &s,
         input,
-        vec![
-            response(403, json!({})),
-            response(429, json!({})),
-            response(503, json!({})),
-        ],
+        vec![response(403, json!({})), response(503, json!({}))],
     )
     .await;
     let message = out.unwrap_err().to_string();
     for expected in [
         "authentication rejected",
-        "quota exhausted",
         "quota cooldown; retry in 70s",
         "uncertain billing",
     ] {

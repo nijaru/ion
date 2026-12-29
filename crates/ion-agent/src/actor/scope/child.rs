@@ -101,14 +101,17 @@ fn select_model(
     effort: Option<ion_ai::Effort>,
 ) -> Result<(), RuntimeError> {
     if let Some(route) = route {
-        // Even a switch back to the parent's model starts at its configured default.
-        if previous.is_some_and(|model| *model != route.model)
-            || profile.model != route.model
+        let changed = profile.model != route.model
             || profile
                 .backend
                 .provider()
-                .is_none_or(|p| p.execution_identity() != route.provider.execution_identity())
-        {
+                .is_none_or(|p| p.execution_identity() != route.provider.execution_identity());
+        if changed {
+            // Narrow before authority is frozen, including on saved child resume.
+            profile.tools = profile.tools.for_other_model(&profile.policy)?;
+        }
+        // Even a switch back to the parent's model starts at its configured default.
+        if changed || previous.is_some_and(|model| *model != route.model) {
             profile.effort = route.effort;
         }
         profile.backend = crate::ExecutionBackend::Model(route.provider);

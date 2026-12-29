@@ -211,7 +211,7 @@ impl Endpoint {
                 out.entry("openai-beta")
                     .or_insert(HeaderValue::from_static("responses=experimental"));
                 out.entry("originator")
-                    .or_insert(HeaderValue::from_static("ion"));
+                    .or_insert(HeaderValue::from_static(super::CODEX_ORIGINATOR));
                 out.entry(USER_AGENT)
                     .or_insert(HeaderValue::from_static(concat!(
                         "ion/",

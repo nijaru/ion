@@ -84,6 +84,11 @@ impl ToolSelection<'_> {
             && self.exclude_tools.is_none()
     }
 
+    /// Selection is independent of whether this model has a usable binding.
+    pub fn selects_search(&self) -> bool {
+        resolve(*self, |_| true).is_ok_and(|names| names.contains(&"web_search"))
+    }
+
     /// An explicit allowlist or a launch flag targeting this tool wins over saved edits.
     pub fn locks(&self, tool: &str) -> bool {
         self.access == Access::ReadOnly
@@ -126,9 +131,9 @@ pub(crate) fn select_with_web(
     let external = |name: &str| optional.iter().find(|(n, _)| n == name).map(|(_, t)| t);
     resolve(opts, |name| external(name).is_some())?
         .into_iter()
-        .map(|name| match builtin(name) {
-            Some(build) => Ok(build(&env, web)),
-            None => external(name).cloned().ok_or_else(|| unavailable(name)),
+        .filter_map(|name| match builtin(name) {
+            Some(build) => build(&env, web).map(Ok),
+            None => Some(external(name).cloned().ok_or_else(|| unavailable(name))),
         })
         .collect()
 }

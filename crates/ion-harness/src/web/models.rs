@@ -1,26 +1,13 @@
-//! Search authority comes from accepted connections, never from a model name
-//! or from finding an API key in the environment.
-use super::providers::native::ADAPTERS;
+//! Native search follows the accepted model connection, not the saved catalog.
+use super::providers::native::Adapter;
 use crate::{
-    auth::{AuthStatus, AuthStore, OAuthEndpoints, codex_endpoint_override},
-    config::{
-        Config, Credentials, IonHome, Route, SearchProvider as Provider, SearchRoute,
-        SearchSettings, default_model,
-    },
+    auth::{AuthStore, OAuthEndpoints},
+    config::{Credentials, IonHome, Route, SearchProvider, SearchRoute, SearchSettings},
 };
 use ion_ai::{WireFormat, http::Endpoint};
+use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use url::Url;
-
-/// The accepted credential source, never the secret or an inferred default
-/// variable. The saved API key and keyless routes each have one slot per provider.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) enum Account {
-    Provider(Provider),
-    Environment(String),
-    Codex(String),
-}
 
 #[derive(Clone)]
 enum Auth {
@@ -79,27 +66,6 @@ impl SearchTarget {
             && !(self.route.wire == WireFormat::Anthropic && key.trim().starts_with("sk-ant-oat"))
     }
 
-    fn explicit(home: &IonHome, route: &Route, credentials: Credentials) -> Option<Self> {
-        let Ok((mut ep, env)) = home.bind_endpoint(route, credentials) else {
-            return Self::unavailable(route);
-        };
-        let mut codex = None;
-        if ep.wire == WireFormat::CodexResponses {
-            match codex_endpoint_override() {
-                Ok(Some(url)) => ep.base_url = url,
-                Ok(None) => (),
-                Err(_) => return Self::unavailable(route),
-            }
-            if let AuthStatus::Ready { account_id, .. } | AuthStatus::RefreshDue { account_id, .. } =
-                AuthStore::new(home.clone()).status()
-                && let Ok(oauth) = OAuthEndpoints::from_env()
-            {
-                codex = Some((account_id, oauth));
-            }
-        }
-        Self::bound(route, &ep, env, codex)
-    }
-
     pub(super) fn matches(&self, active: &ion_ai::ModelRef) -> bool {
         active.provider.0 == self.route.provider && active.model.0 == self.route.model
     }
@@ -108,17 +74,7 @@ impl SearchTarget {
         self.route.wire == WireFormat::CodexResponses && self.base.scheme() == "http"
     }
 
-    pub(super) fn account(&self, product: Provider) -> Account {
-        match &self.auth {
-            Some(Auth::Api { env: Some(name) }) => Account::Environment(name.clone()),
-            Some(Auth::Codex { account, .. }) => Account::Codex(account.clone()),
-            _ => Account::Provider(product),
-        }
-    }
-
     pub(super) fn identity(&self) -> Value {
-        // The same configured variable may resolve to an environment key or
-        // fall back to the saved slot. Only the first aliases a direct grant.
         let account = match &self.auth {
             Some(Auth::Api { env }) => env.as_deref(),
             Some(Auth::Codex { account, .. }) => Some(account.as_str()),
@@ -134,8 +90,8 @@ impl SearchTarget {
         ])
     }
 
-    // Never retain a bearer in a frozen catalog. Recheck the credential source
-    // (and Codex account under its refresh lock) immediately before dispatch.
+    // Recheck the accepted source (and Codex account under its refresh lock)
+    // before dispatch. A logout must not reveal another saved account.
     pub(super) async fn credential(
         &self,
         home: &IonHome,
@@ -166,244 +122,125 @@ impl SearchTarget {
 }
 
 #[derive(Clone, Default)]
-enum Active {
+pub enum SearchModels {
     #[default]
-    None,
-    Unsupported(String),
-    Bound(Provider),
-}
-
-#[derive(Clone, Default)]
-pub struct SearchModels {
-    home: Option<IonHome>,
-    active: Active,
-    targets: HashMap<Provider, SearchTarget>,
+    Unbound,
+    Peer,
+    Active(Box<SearchTarget>, IonHome),
 }
 
 impl SearchModels {
-    pub fn new(home: &IonHome, cfg: &Config, active: Option<SearchTarget>) -> Self {
-        Self::bind(home, cfg, active, |_| true)
+    pub fn new(home: &IonHome, active: Option<SearchTarget>) -> Self {
+        match active {
+            Some(target) => Self::Active(Box::new(target), home.clone()),
+            None => Self::Unbound,
+        }
     }
-
-    fn bind(
-        home: &IonHome,
-        cfg: &Config,
-        active: Option<SearchTarget>,
-        include: impl Fn(Provider) -> bool,
-    ) -> Self {
-        let mut models = Self {
-            home: Some(home.clone()),
-            ..Self::default()
+    pub(crate) fn configured(home: &IonHome, cfg: &crate::config::Config) -> Self {
+        let id = cfg
+            .default_model
+            .as_deref()
+            .or(cfg.last_model.as_deref())
+            .and_then(|id| id.split_once('/'));
+        if id.is_some_and(|(provider, _)| cfg.acp.iter().any(|p| p.id == provider)) {
+            return Self::Peer;
+        }
+        let active = id
+            .and_then(|(p, m)| cfg.bound_route(p, m))
+            .and_then(|route| {
+                Adapter::resolve(&route)
+                    .and_then(|_| crate::routes::ModelBinding::current(home, &route).ok())
+                    .and_then(|b| b.search)
+                    .or_else(|| SearchTarget::unavailable(&route))
+            });
+        Self::new(home, active)
+    }
+    pub fn refresh(&mut self, active: Option<SearchTarget>) {
+        if let Self::Active(target, _) = self {
+            if let Some(next) = active {
+                **target = next;
+            } else {
+                target.auth = None;
+            }
+        }
+    }
+    pub(super) fn native(&self) -> Option<(Adapter, &SearchTarget, &IonHome)> {
+        let Self::Active(target, home) = self else {
+            return None;
         };
-        if let Some(target) = active {
-            models.active = match ADAPTERS.iter().find(|a| a.matches(&target.route)) {
-                Some(adapter) => {
-                    models.targets.insert(adapter.product, target);
-                    Active::Bound(adapter.product)
-                }
-                None => Active::Unsupported(target.route.provider),
+        target.auth.as_ref()?;
+        Some((Adapter::resolve(&target.route)?, target, home))
+    }
+    pub(super) fn describe(&self, route: &SearchRoute, ready: bool) -> RouteStatus {
+        let p = route.provider();
+        let mut entry = RouteStatus {
+            provider: Some(p.id()),
+            label: route.label(),
+            billing: p.billing(),
+            status: if ready { "ready" } else { "missing credential" }.into(),
+        };
+        if p == SearchProvider::Native {
+            entry.provider = None;
+            let Self::Active(target, _) = self else {
+                entry.status = "no active model".into();
+                return entry;
+            };
+            let Some(adapter) = Adapter::resolve(&target.route) else {
+                entry.status = format!("{} unsupported", target.route.provider);
+                return entry;
+            };
+            entry.provider = Some(adapter.id());
+            entry.label = format!("Native ({})", adapter.label());
+            entry.billing = if adapter == Adapter::Codex {
+                "subscription"
+            } else {
+                "metered"
             };
         }
-        // Explicit products can use another accepted model. Prefer the saved
-        // connection over the catalog default, even when its key is missing.
-        for adapter in ADAPTERS {
-            let provider = adapter.product;
-            if !adapter.is_model() || !include(provider) || models.targets.contains_key(&provider) {
-                continue;
-            }
-            let id = adapter.provider;
-            let route = cfg
-                .routes()
-                .find(|r| adapter.matches(r))
-                .or_else(|| cfg.bound_route(id, default_model(id)?))
-                .filter(|r| adapter.matches(r));
-            if let Some(target) =
-                route.and_then(|r| SearchTarget::explicit(home, &r, Credentials::Current))
-            {
-                models.targets.insert(provider, target);
-            }
-        }
-        models
-    }
-
-    pub fn refresh(&mut self, id: &str, active: Option<SearchTarget>, credentials: Credentials) {
-        let Some((&p, target)) = self.targets.iter().find(|(_, t)| t.route.provider == id) else {
-            return;
-        };
-        let next = if self.active() == Some(p) {
-            active
-                .filter(|t| p.adapter().is_some_and(|a| a.matches(&t.route)))
-                .or_else(|| SearchTarget::unavailable(&target.route))
-        } else {
-            self.home
-                .as_ref()
-                .and_then(|home| SearchTarget::explicit(home, &target.route, credentials))
-        };
-        if let Some(next) = next {
-            self.targets.insert(p, next);
-        }
-    }
-
-    pub(super) fn active(&self) -> Option<Provider> {
-        match self.active {
-            Active::Bound(p) => Some(p),
-            _ => None,
-        }
-    }
-
-    pub(super) fn unsupported(&self, active: Option<&ion_ai::ModelRef>) -> String {
-        let provider = active
-            .map(|m| m.provider.0.as_str())
-            .or(match &self.active {
-                Active::Unsupported(id) => Some(id),
-                _ => None,
-            });
-        match provider {
-            Some(id) => format!("{id} does not support native web search"),
-            None => "unsupported active model".into(),
-        }
-    }
-
-    pub(super) fn target(&self, p: Provider) -> Option<(&SearchTarget, &IonHome)> {
-        Some((self.targets.get(&p)?, self.home.as_ref()?))
-    }
-
-    pub(super) fn status(&self, settings: SearchSettings) -> SearchStatus {
-        SearchStatus {
-            settings,
-            active: self.active(),
-            unsupported: self.active().is_none().then(|| self.unsupported(None)),
-            targets: self
-                .targets
-                .iter()
-                .map(|(&p, t)| {
-                    let state = if t.auth.is_some() {
-                        "available"
-                    } else {
-                        "missing credential"
-                    };
-                    let wire = json!(t.route.wire);
-                    (
-                        p,
-                        TargetStatus {
-                            state,
-                            description: format!(
-                                "{state} · {}/{} · {} · {}",
-                                t.route.provider,
-                                t.route.model,
-                                wire.as_str().unwrap_or_default(),
-                                t.base
-                            ),
-                        },
-                    )
-                })
-                .collect(),
-        }
+        entry
     }
 }
 
-/// Display-only snapshot. No credential values or account identifiers.
-#[derive(Clone, Default)]
+#[derive(Clone, Serialize)]
+pub struct RouteStatus {
+    pub provider: Option<&'static str>,
+    pub label: String,
+    pub status: String,
+    pub billing: &'static str,
+}
+
+/// Display-only snapshot of the same frozen bindings used for installation.
+#[derive(Clone, Serialize)]
 pub struct SearchStatus {
+    #[serde(skip)]
     pub settings: SearchSettings,
-    pub active: Option<Provider>,
-    unsupported: Option<String>,
-    targets: HashMap<Provider, TargetStatus>,
+    pub selected: bool,
+    pub installed: bool,
+    pub state: String,
+    pub routes: Vec<RouteStatus>,
+    #[serde(skip)]
+    pub(super) options: Vec<(SearchRoute, RouteStatus)>,
 }
-
-#[derive(Clone)]
-struct TargetStatus {
-    state: &'static str,
-    description: String,
-}
-
 impl SearchStatus {
-    /// Inspect the saved selection without starting a session or refreshing tokens.
-    pub fn configured(home: &IonHome, cfg: &Config) -> Self {
-        // Unlike the picker, the report doesn't need credentials for products
-        // outside the saved chain.
-        let selected = |p| cfg.search.providers().iter().any(|r| r.provider() == p);
-        let active = cfg
-            .active()
-            .filter(|route| {
-                ADAPTERS.iter().any(|a| {
-                    a.matches(route)
-                        && (selected(Provider::Native) || (a.is_model() && selected(a.product)))
-                })
-            })
-            .and_then(|route| SearchTarget::explicit(home, &route, Credentials::Current));
-        let mut status = SearchModels::bind(home, cfg, active, selected).status(cfg.search.clone());
-        if status.active.is_none() {
-            status.unsupported = Some(
-                match cfg.default_model.as_ref().or(cfg.last_model.as_ref()) {
-                    Some(id) => format!("{} unsupported", id.split('/').next().unwrap_or_default()),
-                    None => "no active model".into(),
-                },
-            );
-        }
-        status
+    pub fn options(&self) -> &[(SearchRoute, RouteStatus)] {
+        &self.options
     }
-
-    pub fn resolved(&self, route: &SearchRoute) -> Option<Provider> {
-        match route.provider() {
-            Provider::Native => self.active,
-            p => Some(p),
-        }
-    }
-
-    pub fn availability(&self, route: &SearchRoute) -> &str {
-        let Some(p) = self.resolved(route) else {
-            return self.unsupported();
-        };
-        if route.provider() != Provider::Native && !p.is_model() {
-            return route.availability();
-        }
-        self.targets
-            .get(&p)
-            .map_or("no compatible model", |t| t.state)
-    }
-
     pub fn chain(&self) -> String {
-        self.settings
-            .providers()
+        self.routes
             .iter()
-            .map(|route| {
-                let state = self.availability(route);
-                match (route.provider(), self.active, state) {
-                    (Provider::Native, None, _) => format!("Native ({state})"),
-                    (Provider::Native, Some(p), "available") => format!("Native ({})", p.label()),
-                    (Provider::Native, Some(p), _) => format!("Native ({} · {state})", p.label()),
-                    (_, _, "available" | "credential set") => route.label(),
-                    _ => format!("{} ({state})", route.label()),
+            .map(|r| {
+                if r.status == "ready" {
+                    r.label.clone()
+                } else {
+                    format!("{} ({})", r.label, r.status)
                 }
             })
             .collect::<Vec<_>>()
             .join(" → ")
     }
-
-    fn unsupported(&self) -> &str {
-        self.unsupported
-            .as_deref()
-            .unwrap_or("unsupported active model")
-    }
-
-    pub fn describe(&self, p: Provider) -> Option<&str> {
-        if p == Provider::Native && self.active.is_none() {
-            return Some(self.unsupported());
-        }
-        // A direct route uses its own configured key, even when native can
-        // reach the same product with the active model's credentials.
-        if p != Provider::Native && !p.is_model() {
-            return None;
-        }
-        let p = if p == Provider::Native {
-            self.active?
-        } else {
-            p
-        };
-        self.targets
-            .get(&p)
-            .map(|target| target.description.as_str())
-            .or_else(|| p.is_model().then_some("no compatible model"))
+}
+impl Default for SearchStatus {
+    fn default() -> Self {
+        super::WebTools::default().status(Default::default())
     }
 }

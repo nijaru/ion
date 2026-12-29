@@ -126,6 +126,12 @@ impl Fetch {
     }
 }
 
+pub(super) fn unsupported(kind: &str) -> ToolError {
+    failed(format!(
+        "{kind} detected. web_fetch currently extracts HTML, Markdown and text. No document conversion was performed."
+    ))
+}
+
 async fn download(
     source: Url,
     format: Format,

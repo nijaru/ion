@@ -354,7 +354,13 @@ fn reported_tools_match_execution_order_and_access() {
             )
             .unwrap();
             let actual: Vec<_> = tools.iter().map(|tool| tool.spec().name).collect();
-            assert_eq!(cfg.effective_tools().unwrap(), actual);
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(
+                cfg.effective_tools(&IonHome::new(dir.path().into()))
+                    .unwrap()
+                    .0,
+                actual
+            );
         }
     }
 }

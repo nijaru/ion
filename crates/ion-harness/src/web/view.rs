@@ -68,6 +68,7 @@ fn end(text: &str, chars: usize) -> usize {
 struct Passage {
     start: usize,
     hit: usize,
+    after: usize,
     end: usize,
 }
 fn passages(
@@ -75,6 +76,8 @@ fn passages(
     r: &Request,
     needle: &str,
     markdown: bool,
+    budget: usize,
+    continuation: impl Fn(usize) -> String,
 ) -> Result<(String, Option<usize>), ToolError> {
     // Unicode case folding can change length; regex reports original byte positions.
     let pattern = regex::RegexBuilder::new(&regex::escape(needle))
@@ -126,6 +129,7 @@ fn passages(
             ranges.push(Passage {
                 start,
                 hit,
+                after,
                 end: stop,
             })
         }
@@ -133,18 +137,52 @@ fn passages(
     let mut index = headings(text).peekable();
     let mut section = String::new();
     let mut out = String::new();
-    for Passage { start, hit, end } in ranges {
+    let mut ranges = ranges.into_iter().peekable();
+    while let Some(Passage {
+        start,
+        hit,
+        after,
+        end,
+    }) = ranges.next()
+    {
         if markdown {
             while let Some((_, heading)) = index.next_if(|(at, _)| *at <= hit) {
                 section = format!(" {heading}")
             }
         }
-        if !out.is_empty() {
-            out.push_str("\n\n")
+        let separator = if out.is_empty() { "" } else { "\n\n" };
+        let label = format!("{separator}[@{start}{section}]\n");
+        // Reserve a cursor for the first unprinted match, not the end of
+        // its context window. The next page must still contain that match.
+        let following = ranges.peek().map(|p| p.hit).or(next);
+        let reserve = following.map_or(0, |at| continuation(at).len());
+        if out.len() + label.len() + end - start + reserve > budget {
+            if !out.is_empty() {
+                next = Some(hit);
+                break;
+            }
+            // A single merged window can itself exceed the budget. Keep
+            // the complete first match and as much UTF-8 context as fits.
+            next = pattern.find_at(text, after).map(|m| m.start());
+            let label = format!("[@{hit}]\n");
+            let room =
+                budget.saturating_sub(label.len() + next.map_or(0, |at| continuation(at).len()));
+            if room < after - hit {
+                return Err(small());
+            }
+            let stop = text.floor_char_boundary((hit + room).min(next.unwrap_or(end)).min(end));
+            out.push_str(&label);
+            out.push_str(&text[hit..stop]);
+            break;
         }
-        out.push_str(&format!("[@{start}{section}]\n{}", &text[start..end]));
+        out.push_str(&label);
+        out.push_str(&text[start..end]);
     }
     Ok((out, next))
+}
+
+fn small() -> ToolError {
+    failed("Insufficient output budget for web page and continuation")
 }
 
 #[derive(Serialize)]
@@ -207,17 +245,18 @@ pub(super) fn render(
         let json = serde_json::to_string(&args).unwrap_or_else(|_| unreachable!());
         format!("\nContinue with web_fetch: {json}")
     };
-    let small = || failed("Insufficient output budget for web page and continuation");
     let markdown = output == Format::Markdown;
     let more = if let Some(find) = &r.find {
-        let (body, next) = passages(text, r, find, markdown)?;
+        let title = "\nMatching passages (@start offsets):\n";
+        let budget = cap.saturating_sub(header.len() + title.len());
+        let (body, next) = passages(text, r, find, markdown, budget, continuation)?;
         if let Some(offset) = next {
             header.push_str(&continuation(offset))
         }
         header.push_str(if body.is_empty() {
             "\nNo matches in the searched extraction range."
         } else {
-            "\nMatching passages (@start offsets):\n"
+            title
         });
         header.push_str(&body);
         next.is_some()

@@ -1,7 +1,7 @@
 use super::{Hit, Plan, Request, pieces, text};
 use serde_json::{Value, json};
 
-pub(super) fn plan(r: &Request, product: &str) -> Result<Plan, &'static str> {
+pub(super) fn plan(r: &Request) -> Result<Plan, &'static str> {
     if r.date_range.to.is_some() || r.date_range.from.as_ref().is_some_and(|s| s.contains('T')) {
         return Err("supports only a date-only start, not an upper bound or timestamp");
     }
@@ -16,7 +16,7 @@ pub(super) fn plan(r: &Request, product: &str) -> Result<Plan, &'static str> {
         policy["after_date"] = json!(from)
     }
     let mut body = json!({
-        "mode": product,
+        "mode": "fast",
         "search_queries": r.query,
         "advanced_settings": {"max_results":r.max_results},
         "max_chars_total": (r.max_results * 2000).clamp(2000,24000)
@@ -24,7 +24,9 @@ pub(super) fn plan(r: &Request, product: &str) -> Result<Plan, &'static str> {
     if r.has_domains() || r.date_range.any() {
         body["advanced_settings"]["source_policy"] = policy
     }
-    r.ranking(&mut body);
+    if let Some(goal) = &r.objective {
+        body["objective"] = json!(goal);
+    }
     Ok(Plan::Post("https://api.parallel.ai/v1/search", body))
 }
 pub(super) fn hit(row: &Value) -> Hit {

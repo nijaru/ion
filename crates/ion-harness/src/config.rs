@@ -131,7 +131,10 @@ pub struct Config {
 
 impl Config {
     /// Names enabled by saved settings, before launch overrides and MCP discovery.
-    pub fn effective_tools(&self) -> Result<Vec<String>, ion_agent::ToolError> {
+    pub fn effective_tools(
+        &self,
+        home: &IonHome,
+    ) -> Result<(Vec<String>, crate::SearchStatus), ion_agent::ToolError> {
         let defaults = self.default_tools.join(",");
         let opts = crate::ToolSelection {
             defaults: (!self.default_tools.is_empty()).then_some(defaults.as_str()),
@@ -139,8 +142,11 @@ impl Config {
             access: self.access,
             ..Default::default()
         };
-        let names = crate::selection::resolve(opts, |name| name == "subagent")?;
-        Ok(names.into_iter().map(str::to_owned).collect())
+        let mut names = crate::selection::resolve(opts, |name| name == "subagent")?;
+        let models = crate::SearchModels::configured(home, self);
+        let search = crate::WebTools::new(&self.search, models).status(opts);
+        names.retain(|name| *name != "web_search" || search.installed);
+        Ok((names.into_iter().map(str::to_owned).collect(), search))
     }
 
     /// Edit the saved preset without losing unrelated selections.

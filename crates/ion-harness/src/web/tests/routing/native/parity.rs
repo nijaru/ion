@@ -83,8 +83,8 @@ async fn blank_excerpts_do_not_upgrade_provider_text_or_prevent_merging() {
     let url = "https://docs.org/a";
     for (provider, reply) in [
         (
-            "meta",
-            json!({"output":[{"type":"web_search_call","results":[{"type":"text_result","url":url,"snippet":"  ","text":"fallback"}]}]}),
+            "openai",
+            json!({"status":"completed","output":[{"type":"web_search_call","results":[{"url":url,"snippet":"  ","text":"fallback"}]}]}),
         ),
         (
             "anthropic",
@@ -156,7 +156,7 @@ async fn gemini_probes_four_at_a_time_and_preserves_order_and_provenance() {
 }
 
 #[tokio::test]
-async fn deepseek_grants_for_the_same_environment_binding_dispatch_only_once() {
+async fn deepseek_cannot_fall_back_to_a_saved_key_when_its_bound_source_disappears() {
     let f = Fixture::new().await;
     let name = "DEEPSEEK_ION_TEST_API_KEY";
     let mut active = route("deepseek");
@@ -166,34 +166,27 @@ async fn deepseek_grants_for_the_same_environment_binding_dispatch_only_once() {
     ep.api_key = Some("direct-secret".into());
     let target = SearchTarget::bound(&active, &ep, Some(name), None).unwrap();
     assert_ne!(saved.identity(), target.identity());
-    let models = SearchModels::new(&f.home, &f.config, Some(target));
-    let settings = serde_json::from_value(
-        json!({"providers":[{"provider":"deepseek","credential":name},"native"]}),
-    )
-    .unwrap();
-    let s = Search::bind(&settings, Default::default(), models, |_| {
-        Some("direct-secret".into())
-    });
-    let (calls, out) = script(&s, json!({"query":"q"}), vec![response(401, json!({}))]).await;
-    assert_eq!(calls.len(), 1);
-    // The duplicate is removed before even asking for a second credential.
-    let message = out.unwrap_err().to_string();
+    let models = SearchModels::new(&f.home, Some(target));
+    let s = Search::new(&SearchSettings::default(), Default::default(), models);
+    let (calls, out) = script(&s, json!({"query":"q"}), vec![]).await;
+    assert!(calls.is_empty());
     assert!(
-        message.contains("authentication rejected") && !message.contains("skipped"),
-        "{message}"
+        out.unwrap_err()
+            .to_string()
+            .contains("credential source changed")
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn native_and_direct_deepseek_have_separate_account_cooldowns() {
+async fn native_and_direct_routes_have_separate_account_cooldowns() {
     let f = Fixture::new().await;
-    let settings = serde_json::from_value(json!({"providers":["native","deepseek"]})).unwrap();
+    let settings = serde_json::from_value(json!({"providers":["native","exa/lite"]})).unwrap();
     let s = Search::bind(
         &settings,
         Default::default(),
         f.models(&route("deepseek")),
         |name| {
-            assert_eq!(name, "DEEPSEEK_API_KEY");
+            assert_eq!(name, "EXA_API_KEY");
             Some("direct-secret".into())
         },
     );
@@ -211,9 +204,9 @@ async fn native_and_direct_deepseek_have_separate_account_cooldowns() {
         calls[0].headers()["authorization"],
         "Bearer sk-deepseek-secret"
     );
-    assert_eq!(calls[1].headers()["authorization"], "Bearer direct-secret");
+    assert_eq!(calls[1].headers()["x-api-key"], "direct-secret");
     let (calls, _) = script(&s, input.clone(), vec![ok()]).await;
-    assert_eq!(calls[0].headers()["authorization"], "Bearer direct-secret");
+    assert_eq!(calls[0].headers()["x-api-key"], "direct-secret");
     advance(Duration::from_secs(30)).await;
     let (calls, _) = script(&s, input, vec![ok()]).await;
     assert_eq!(

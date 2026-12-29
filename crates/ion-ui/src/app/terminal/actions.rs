@@ -370,8 +370,23 @@ async fn apply(
             app.ui.status = Some("Search providers saved".into());
         }
         Action::SetTool(tool, enabled) => {
-            host.set_tool(session, tool, enabled).await?;
-            let state = if enabled { "enabled" } else { "disabled" };
+            let result = host.set_tool(session, tool, enabled).await;
+            app.ui.search_settings = host.search_settings();
+            result?;
+            let state = if tool == crate::ToolSetting::WebSearch
+                && enabled
+                && app
+                    .ui
+                    .search_settings
+                    .as_ref()
+                    .is_some_and(|s| !s.installed)
+            {
+                "unavailable"
+            } else if enabled {
+                "enabled"
+            } else {
+                "disabled"
+            };
             app.ui.status = Some(format!("{} {state}", tool.label()));
         }
         Action::Think(effort) => {

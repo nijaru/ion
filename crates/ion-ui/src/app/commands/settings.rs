@@ -1,7 +1,7 @@
 use ion_agent::{Session, ToolCatalog};
 use ion_harness::{
     SearchStatus,
-    config::{SearchProvider, SearchRoute, SearchSettings},
+    config::{SearchRoute, SearchSettings},
 };
 
 use super::{Choice, Menu, MenuScreen};
@@ -234,12 +234,16 @@ impl Menu {
                             unreachable!("settings row")
                         };
                         let locked = !row.available;
-                        let value = match setting.enabled(prefs, catalog) {
-                            Some(on) => SettingValue::Toggle { on, locked },
-                            None if setting == Setting::SearchProviders => {
-                                SettingValue::Text(&chain)
+                        let value = if let (Tool(WebSearch), Some(report)) = (setting, search) {
+                            SettingValue::Text(&report.state)
+                        } else {
+                            match setting.enabled(prefs, catalog) {
+                                Some(on) => SettingValue::Toggle { on, locked },
+                                None if setting == Setting::SearchProviders => {
+                                    SettingValue::Text(&chain)
+                                }
+                                None => SettingValue::Custom { locked },
                             }
-                            None => SettingValue::Custom { locked },
                         };
                         SettingsRow {
                             label: &row.label,
@@ -292,7 +296,10 @@ impl TuiApp {
             return;
         }
         let mut prefs = self.ui_prefs();
-        let current = setting.enabled(prefs, &self.ui.catalog.active());
+        let current = match (setting, &self.ui.search_settings) {
+            (Tool(WebSearch), Some(report)) => Some(report.selected),
+            _ => setting.enabled(prefs, &self.ui.catalog.active()),
+        };
         let enabled = requested.unwrap_or(current != Some(true));
         if current == Some(enabled) {
             return;
@@ -391,51 +398,28 @@ fn search_picker_offers_implemented_routes_even_without_credentials() {
             row.available && matches!(&row.id, Choice::SearchRoute(r) if r.provider().id() == id)
         })
     };
-    assert!(offered("exa/lite") && offered("native") && offered("x"));
-    assert!(!offered("xai") && !offered("xai-x") && !offered("cloudflare"));
+    assert_eq!(rows.len(), 4);
+    assert!(
+        ["parallel/fast", "exa/lite", "native", "firecrawl"]
+            .into_iter()
+            .all(offered)
+    );
+    assert!(rows.iter().all(|row| !row.label.contains("://")));
 }
 
 fn route_rows(draft: &[SearchRoute], saved: &SearchStatus) -> Vec<PickerRow<Choice>> {
-    let mut options = draft.to_vec();
-    for route in saved
-        .settings
-        .providers()
-        .iter()
-        .cloned()
-        .chain(SearchProvider::ALL.iter().copied().map(SearchRoute::new))
-    {
-        if !options.contains(&route) {
-            options.push(route)
-        }
-    }
+    let mut options = saved.options().to_vec();
+    options.sort_by_key(|(route, _)| draft.iter().position(|r| r == route).unwrap_or(usize::MAX));
     options
         .into_iter()
         .enumerate()
-        .map(|(i, route)| {
+        .map(|(i, (route, entry))| {
             let n = if i < draft.len() {
                 format!("{}.", i + 1)
             } else {
                 "+".into()
             };
-            let provider = route.provider();
-            let target = if provider == SearchProvider::Native {
-                saved.active
-            } else {
-                None
-            };
-            let title = target.map_or_else(
-                || provider.label().to_owned(),
-                |p| format!("Native ({})", p.label()),
-            );
-            let status = saved
-                .describe(provider)
-                .unwrap_or_else(|| route.availability());
-            let billing = target.unwrap_or(provider).billing();
-            let mut label = format!("{n} {title} · {billing} · {status}");
-            if let Some(name) = route.credential() {
-                label.push_str(" · ");
-                label.push_str(name)
-            }
+            let label = format!("{n} {} · {} · {}", entry.label, entry.billing, entry.status);
             PickerRow {
                 id: Choice::SearchRoute(route),
                 label,

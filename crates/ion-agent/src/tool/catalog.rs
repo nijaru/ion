@@ -115,6 +115,34 @@ impl ToolCatalog {
         Ok(Self(Arc::new(entries)))
     }
 
+    pub(crate) fn for_other_model(&self, policy: &crate::Policy) -> Result<Self, RuntimeError> {
+        use crate::ChildBinding;
+        let mut next = self.clone();
+        for (name, entry) in self.0.iter() {
+            match entry.tool.for_other_model() {
+                ChildBinding::Inherit => (),
+                ChildBinding::Omit => {
+                    Arc::make_mut(&mut next.0).remove(name);
+                }
+                ChildBinding::Replace(tool) => {
+                    let spec = tool.spec();
+                    if spec.name != *name
+                        || !tool.supports_policy(policy)
+                        || tool.child_restriction().is_some()
+                    {
+                        return Err(RuntimeError::InvalidConfig(format!(
+                            "invalid child binding for {name}"
+                        )));
+                    }
+                    let identity = tool.execution_identity();
+                    let entry = Registered::new(tool, spec, identity)?;
+                    Arc::make_mut(&mut next.0).insert(name.clone(), Arc::new(entry));
+                }
+            }
+        }
+        Ok(next)
+    }
+
     pub(crate) fn retain_saved(&mut self, saved: &Authority) {
         Arc::make_mut(&mut self.0).retain(|name, _| saved.tool(name).is_some());
     }
@@ -165,9 +193,9 @@ impl ToolCatalog {
         Ok(self.overlay(additions))
     }
 
-    pub(crate) fn without_tools(mut self, tools: Vec<Arc<dyn Tool>>) -> Self {
-        for tool in tools {
-            Arc::make_mut(&mut self.0).remove(&tool.spec().name);
+    pub(crate) fn without_tools(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        for name in names {
+            Arc::make_mut(&mut self.0).remove(&name);
         }
         self
     }

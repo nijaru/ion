@@ -305,7 +305,8 @@ async fn codex_native_search_refreshes_under_custody_and_publishes_only_sources(
         let mut doc = decode(&fs::read_to_string(&file).unwrap());
         doc["openai_codex"]["expires_at"] = json!(1);
         fs::write(&file, doc.to_string()).unwrap();
-        let args = json!({"query":"rust", "mode":"fresh", "domains":{"include":["docs.org"], "exclude":["old.docs.org"]}});
+        let args =
+            json!({"query":"rust", "domains":{"include":["docs.org"], "exclude":["old.docs.org"]}});
         let event = json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call", "call_id":"search-1", "name":"web_search", "arguments":args.to_string()}]}});
         respond(
             conn,
@@ -327,6 +328,7 @@ async fn codex_native_search_refreshes_under_custody_and_publishes_only_sources(
         assert_eq!(headers["authorization"], format!("Bearer {SECOND}"));
         assert_eq!(headers["chatgpt-account-id"], "cli-account");
         assert_eq!(headers["accept"], "application/json");
+        assert_eq!(headers["originator"], "ion");
         redacted(&body);
         let body = decode(&body);
         assert_eq!(body["model"], "gpt-6.3-astra");
@@ -347,17 +349,19 @@ async fn codex_native_search_refreshes_under_custody_and_publishes_only_sources(
             decode(&body)["input"].as_array().unwrap().last().unwrap()["output"].to_string();
         for expected in [
             "Provider: openai-codex",
-            "Requested ranking mode not supported",
             "Applied: max_results, domains",
             "<https://docs.org/a>",
             "actual snippet",
             "2026-01-01",
-            "<https://docs.org/K_(2)>",
             "total_tokens=5",
         ] {
             assert!(result.contains(expected), "{result}");
         }
-        assert!(!result.contains("made up prose") && !result.contains("old.docs.org"));
+        assert!(
+            !result.contains("made up prose")
+                && !result.contains("K_(2)")
+                && !result.contains("old.docs.org")
+        );
         respond(conn,"200 OK","text/event-stream", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"done\"}\n\ndata: {\"type\":\"response.done\",\"response\":{\"status\":\"completed\"}}\n\n").await;
     });
     assert_eq!(checked(out).trim(), "done");

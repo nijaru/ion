@@ -92,21 +92,24 @@ impl Host<'_> {
                 active = Some(route);
             }
         }
-        // Explicit search routes may use a provider other than either model.
-        // Rebind from accepted resources, never a pending on-disk edit.
-        let (settings, web) = {
-            let scope = self.scope.borrow();
-            let current = scope.current();
-            let settings = current.cfg.search.clone();
-            let mut models = current.web.models().clone();
-            models.refresh(provider, search, credentials);
-            let web = current.web.with_search(&settings, models);
-            (settings, web)
-        };
-        session
-            .refresh_providers_with_tool(active, summarizer, Some(web.search()))
-            .await?;
-        self.scope.borrow_mut().set_search(settings, web);
+        if refresh_active {
+            let (settings, web, update) = {
+                let scope = self.scope.borrow();
+                let current = scope.current();
+                let settings = current.cfg.search.clone();
+                let mut models = current.web.models().clone();
+                models.refresh(search);
+                let web = current.web.with_search(&settings, models);
+                let update = self.search_update(&current.cfg, &web, vec![])?;
+                (settings, web, update)
+            };
+            session
+                .refresh_providers_with_tools(active, summarizer, Some(update))
+                .await?;
+            self.scope.borrow_mut().set_search(settings, web);
+        } else {
+            session.refresh_providers(active, summarizer).await?;
+        }
         if !logout
             && unconfigured
             && session.passive_authority().await?.is_none()
