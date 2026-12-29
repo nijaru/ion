@@ -11,6 +11,8 @@ macro_rules! products {
             fn try_from(id: String) -> Result<Self, Self::Error> {
                 match id.as_str() {
                     $($id => Ok(Self::$name),)+
+                    "parallel" => Ok(Self::ParallelFast),
+                    "exa" => Ok(Self::ExaLite),
                     _ => Err("unknown search product; use e.g. parallel/fast or exa/lite"),
                 }
             }
@@ -24,17 +26,30 @@ macro_rules! products {
 }
 products! {
     Native => "native", "Native";
+    ParallelTurbo => "parallel/turbo", "Parallel Turbo";
     ParallelFast => "parallel/fast", "Parallel Fast";
+    ParallelBasic => "parallel/basic", "Parallel Basic";
+    ParallelAdvanced => "parallel/advanced", "Parallel Advanced";
     ExaLite => "exa/lite", "Exa Lite";
+    ExaAuto => "exa/auto", "Exa Auto";
+    Brave => "brave", "Brave";
     Firecrawl => "firecrawl", "Firecrawl";
+    Codex => "openai-codex", "OpenAI Codex";
+    OpenAi => "openai", "OpenAI";
+    Anthropic => "anthropic", "Anthropic";
+    Gemini => "gemini", "Gemini";
+    DeepSeek => "deepseek", "DeepSeek";
+    OpenRouter => "openrouter", "OpenRouter";
 }
 
 impl SearchProvider {
     pub fn default_key(self) -> Option<&'static str> {
         use SearchProvider::*;
         Some(match self {
-            ParallelFast => "PARALLEL_API_KEY",
-            ExaLite => "EXA_API_KEY",
+            ParallelTurbo | ParallelFast | ParallelBasic | ParallelAdvanced => "PARALLEL_API_KEY",
+            ExaLite | ExaAuto => "EXA_API_KEY",
+            Brave => "BRAVE_API_KEY",
+            DeepSeek => "DEEPSEEK_API_KEY",
             _ => return None,
         })
     }
@@ -43,6 +58,7 @@ impl SearchProvider {
         match self {
             Self::Firecrawl => "keyless",
             Self::Native => "subscription or metered",
+            Self::Codex => "subscription",
             _ => "metered",
         }
     }
@@ -262,32 +278,25 @@ mod tests {
             serde_json::to_value(SearchSettings::default()).unwrap(),
             json!({"providers":["native"]})
         );
-        let routes = json!({"providers":["native","parallel/fast",{"provider":"exa/lite","credential":"EXA_WORK_API_KEY"},"firecrawl"]});
+        let routes = json!({"providers":["native","parallel/turbo","parallel/fast","parallel/basic","parallel/advanced",
+            {"provider":"exa/lite","credential":"EXA_WORK_API_KEY"},"exa/auto",{"provider":"brave","credential":"BRAVE_WORK_API_KEY"},
+            "firecrawl","openai-codex","openai","anthropic","gemini","deepseek","openrouter"]});
         let settings: SearchSettings = serde_json::from_value(routes.clone()).unwrap();
         assert_eq!(serde_json::to_value(settings).unwrap(), routes);
-        for id in [
-            "brave",
-            "x",
-            "meta",
-            "parallel/turbo",
-            "parallel/basic",
-            "parallel/advanced",
-            "exa/auto",
-            "openai-codex",
-            "openai",
-            "anthropic",
-            "gemini",
-            "deepseek",
-            "openrouter",
-        ] {
+        for id in ["x", "meta", "xai", "xai-x", "cloudflare"] {
             assert!(serde_json::from_value::<SearchSettings>(json!({"providers":[id]})).is_err());
         }
+        let bare: SearchSettings = from_str(r#"{"providers":["parallel","exa"]}"#).unwrap();
+        assert_eq!(
+            serde_json::to_value(bare).unwrap(),
+            json!({"providers":["parallel/fast","exa/lite"]})
+        );
         for bad in [
             r#"[]"#,
             r#"{"enabled":true}"#,
             r#"{"providers":[]}"#,
-            r#"{"providers":["exa"]}"#,
-            r#"{"providers":["parallel"]}"#,
+            r#"{"providers":["exa","exa/lite"]}"#,
+            r#"{"providers":["parallel","parallel/fast"]}"#,
             r#"{"providers":["other"]}"#,
             r#"{"providers":["native","native"]}"#,
             r#"{"providers":[{"native":null}]}"#,

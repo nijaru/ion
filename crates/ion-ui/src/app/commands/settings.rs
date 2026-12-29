@@ -398,13 +398,30 @@ fn search_picker_offers_implemented_routes_even_without_credentials() {
             row.available && matches!(&row.id, Choice::SearchRoute(r) if r.provider().id() == id)
         })
     };
-    assert_eq!(rows.len(), 4);
-    assert!(
-        ["parallel/fast", "exa/lite", "native", "firecrawl"]
-            .into_iter()
-            .all(offered)
-    );
+    let ids = [
+        "native",
+        "parallel/turbo",
+        "parallel/fast",
+        "parallel/basic",
+        "parallel/advanced",
+        "exa/lite",
+        "exa/auto",
+        "brave",
+        "firecrawl",
+        "openai-codex",
+        "openai",
+        "anthropic",
+        "gemini",
+        "deepseek",
+        "openrouter",
+    ];
+    assert_eq!(rows.len(), ids.len());
+    assert!(ids.into_iter().all(offered));
     assert!(rows.iter().all(|row| !row.label.contains("://")));
+    assert!(
+        rows.iter()
+            .any(|row| row.label == "+ OpenAI Codex · subscription · missing credential")
+    );
 }
 
 fn route_rows(draft: &[SearchRoute], saved: &SearchStatus) -> Vec<PickerRow<Choice>> {

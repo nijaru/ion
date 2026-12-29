@@ -305,6 +305,35 @@ async fn config_distinguishes_search_routes_from_local_availability() {
 }
 
 #[tokio::test]
+async fn explicit_search_keys_enable_local_models_without_enabling_native() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    for (id, key, label) in [
+        ("openai", "OPENAI_API_KEY", "OpenAI"),
+        ("deepseek", "DEEPSEEK_API_KEY", "DeepSeek"),
+        ("brave", "BRAVE_API_KEY", "Brave"),
+    ] {
+        cfg["search"] = json!({"providers":["native",id]});
+        fs::write(&path, cfg.to_string()).unwrap();
+        let out = decode(&success(
+            run(cli.cmd(["config", "--json"]).env(key, "fixture-secret")).await,
+        ));
+        let status = &out["effective"]["search"];
+        assert_eq!(status["installed"], true);
+        assert_eq!(status["state"], format!("On · {label}"));
+        assert_eq!(status["routes"][0]["status"], "local unsupported");
+        assert_eq!(
+            status["routes"][1],
+            json!({"provider":id,"label":label,"status":"ready","billing":"metered"})
+        );
+        let missing = decode(&success(cli.run(&["config", "--json"]).await));
+        assert_eq!(missing["effective"]["search"]["installed"], false);
+    }
+}
+
+#[tokio::test]
 async fn config_shows_defaults_and_saved_settings_without_credentials() {
     let cli = Cli::new();
     let path = cli.home().join("config.json");

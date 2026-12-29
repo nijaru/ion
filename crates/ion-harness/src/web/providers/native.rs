@@ -322,7 +322,7 @@ fn gemini(root: &Value, sources: &mut Sources, notes: &mut Vec<String>) -> Resul
 
 pub(super) fn search_count(p: Provider, root: &Value) -> Option<String> {
     match p {
-        Provider::Native(Adapter::Anthropic) => {
+        Provider::Anthropic => {
             let reported = root["usage"]["server_tool_use"]["web_search_requests"].as_u64();
             let count = reported.unwrap_or_else(|| {
                 rows(&root["content"])
@@ -332,7 +332,7 @@ pub(super) fn search_count(p: Provider, root: &Value) -> Option<String> {
             });
             (reported.is_some() || count > 0).then(|| format!("web_search_requests={count}"))
         }
-        Provider::Native(Adapter::Gemini) => {
+        Provider::Gemini => {
             let queries: HashSet<_> = rows(&root["candidates"])
                 .iter()
                 .flat_map(|c| rows(&c["groundingMetadata"]["webSearchQueries"]))
@@ -352,7 +352,7 @@ pub(in crate::web) fn parse(
     root: &Value,
     notes: &mut Vec<String>,
 ) -> Result<Vec<Hit>, ToolError> {
-    let p = Provider::Native(adapter);
+    let p = adapter.product();
     let mut sources = Sources::default();
     if !root["error"].is_null() {
         return Err(failed(format!("{} search failed", p.label())));

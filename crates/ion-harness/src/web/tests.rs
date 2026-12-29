@@ -44,12 +44,19 @@ fn restricted_sessions_cannot_inherit_or_enable_network_tools() {
 #[test]
 fn credential_exclusions_beat_explicit_allow_lists_even_before_config_acceptance() {
     let cfg: crate::config::Config = serde_json::from_value(json!({
-        "search":{"providers":["parallel/fast",{"provider":"exa/lite","credential":"EXA_WORK_API_KEY"}]}
+        "search":{"providers":["parallel/fast",{"provider":"exa/lite","credential":"EXA_WORK_API_KEY"},
+            {"provider":"brave","credential":"BRAVE_WORK_API_KEY"}]}
     }))
     .unwrap();
     let names = crate::resources::credential_names(&cfg, None).collect::<Vec<_>>();
-    assert_eq!(names, ["PARALLEL_API_KEY", "EXA_WORK_API_KEY"]);
-    let env = crate::ChildEnv::new(names.clone(), vec![]);
+    assert_eq!(
+        names,
+        ["PARALLEL_API_KEY", "EXA_WORK_API_KEY", "BRAVE_WORK_API_KEY"]
+    );
+    let mut allow = names.clone();
+    allow.push("BRAVE_API_KEY".into());
+    let env = crate::ChildEnv::new(allow, vec![]);
+    assert!(!env.permits("BRAVE_API_KEY".as_ref()));
     for name in &names {
         assert!(!env.permits(name.as_ref()))
     }

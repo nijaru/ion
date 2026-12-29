@@ -1,10 +1,10 @@
 use super::{
-    SearchModels, SearchStatus, evidence, failed, invalid,
+    SearchModels, SearchStatus, SearchTarget, evidence, failed, invalid,
     providers::{self, Account, Limits, Metadata, Plan, Provider, Reply, native},
     transport,
 };
 use crate::{
-    config::{SearchProvider as Id, SearchRoute, SearchSettings},
+    config::{IonHome, SearchRoute, SearchSettings},
     spec,
 };
 use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, ToolSpec};
@@ -19,19 +19,70 @@ pub(super) use request::{Request, instant};
 
 #[derive(Clone)]
 struct Binding {
+    route: Provider,
     product: Provider,
+    identity: [u8; 32],
     account: Account,
-    key: Option<HeaderValue>,
+    auth: Auth,
 }
 
-fn api_key(raw: String) -> Option<HeaderValue> {
+#[derive(Clone)]
+enum Auth {
+    Connection(Arc<SearchTarget>, IonHome),
+    Direct(Option<(&'static str, HeaderValue)>),
+}
+
+impl Binding {
+    fn resolve(
+        route: &SearchRoute,
+        models: &SearchModels,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
+        let id = route.provider();
+        let (product, auth, identity, account) = if let Some(name) = route.credential() {
+            let key = api_key(id, lookup(name)?)?;
+            (
+                id,
+                Auth::Direct(Some(key)),
+                json!(route),
+                Account::Environment(name.into()),
+            )
+        } else if id == Provider::Firecrawl {
+            (id, Auth::Direct(None), json!(route), Account::Keyless)
+        } else {
+            let (adapter, target, home) = models.connection(id)?;
+            (
+                adapter.product(),
+                Auth::Connection(target.clone(), home.clone()),
+                target.identity(),
+                target.account(adapter)?,
+            )
+        };
+        Some(Self {
+            route: id,
+            product,
+            identity: Sha256::digest(identity.to_string()).into(),
+            account,
+            auth,
+        })
+    }
+}
+
+fn api_key(id: Provider, raw: String) -> Option<(&'static str, HeaderValue)> {
     let key = raw.trim();
     if key.is_empty() || !key.is_ascii() || key.bytes().any(|b| b.is_ascii_control()) {
         return None;
     }
-    let mut value = HeaderValue::from_str(key).ok()?;
+    let (name, mut value) = match id {
+        Provider::DeepSeek => (
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {key}")).ok()?,
+        ),
+        Provider::Brave => ("x-subscription-token", HeaderValue::from_str(key).ok()?),
+        _ => ("x-api-key", HeaderValue::from_str(key).ok()?),
+    };
     value.set_sensitive(true);
-    Some(value)
+    Some((name, value))
 }
 
 #[derive(Clone)]
@@ -94,26 +145,7 @@ impl Search {
         let routes = settings
             .providers()
             .iter()
-            .filter_map(|route| {
-                let key = match route.credential() {
-                    Some(name) => Some(api_key(lookup(name)?)?),
-                    None => None,
-                };
-                let (product, identity) = match route.provider() {
-                    Id::Native => {
-                        let (adapter, target, _) = models.native()?;
-                        (Provider::Native(adapter), target.identity())
-                    }
-                    Id::ParallelFast => (Provider::ParallelFast, json!(route)),
-                    Id::ExaLite => (Provider::ExaLite, json!(route)),
-                    Id::Firecrawl => (Provider::Firecrawl, json!(route)),
-                };
-                Some(Binding {
-                    product,
-                    account: Sha256::digest(identity.to_string()).into(),
-                    key,
-                })
-            })
+            .filter_map(|route| Binding::resolve(route, &models, &lookup))
             .collect();
         Self {
             settings: settings.clone(),
@@ -125,8 +157,8 @@ impl Search {
     pub fn eligible(&self) -> bool {
         !matches!(self.models, SearchModels::Peer) && !self.routes.is_empty()
     }
-    fn has(&self, id: Id) -> bool {
-        self.routes.iter().any(|b| b.product.route() == id)
+    fn has(&self, id: Provider) -> bool {
+        self.routes.iter().any(|b| b.route == id)
     }
 
     pub fn status(&self, selection: crate::ToolSelection<'_>) -> SearchStatus {
@@ -148,17 +180,15 @@ impl Search {
         } else {
             "Unavailable".into()
         };
-        let options = Id::ALL
+        let options = Provider::ALL
             .iter()
             .map(|&id| {
                 if let Some(i) = configured.iter().position(|r| r.provider() == id) {
                     return (configured[i].clone(), routes[i].clone());
                 }
                 let route = SearchRoute::new(id);
-                let ready = match route.credential() {
-                    Some(name) => std::env::var(name).ok().and_then(api_key).is_some(),
-                    None => id == Id::Firecrawl || self.models.native().is_some(),
-                };
+                let ready = Binding::resolve(&route, &self.models, |name| std::env::var(name).ok())
+                    .is_some();
                 let status = self.models.describe(&route, ready);
                 (route, status)
             })
@@ -204,6 +234,11 @@ impl Search {
             let p = binding.product;
             let account = &binding.account;
             let id = p.id();
+            // Two grants may authorize the same request. Keep both for status
+            // and child inheritance, but never repeat a refused attempt.
+            if attempted.contains(&(id, account)) {
+                continue;
+            }
             let plan = match providers::plan(p, r) {
                 Ok(plan) => plan,
                 Err(reason) => {
@@ -211,50 +246,44 @@ impl Search {
                     continue;
                 }
             };
-            if let Err(delay) = self.limits.admit(account) {
+            if let Err(delay) = self.limits.admit(p, account).await {
                 reasons.push(format!(
                     "{id}: quota cooldown; {}",
                     providers::retry_note(delay)
                 ));
                 continue;
             }
-            let target = match p {
-                Provider::Native(_) => {
-                    let Some((_, target, home)) = self.models.native() else {
-                        continue;
-                    };
-                    if ctx
-                        .active_model()
-                        .is_some_and(|active| !target.matches(active))
-                    {
-                        reasons.push("native: active model changed".into());
-                        continue;
-                    }
-                    Some((target, home))
-                }
-                _ => None,
-            };
             // Only the auth layer's validated Codex loopback override can be HTTP.
+            let loopback = matches!(&binding.auth, Auth::Connection(t, _) if t.codex_loopback());
             let client = transport::client()
-                .https_only(!target.is_some_and(|(t, _)| t.codex_loopback()))
+                .https_only(!loopback)
                 .build()
                 .map_err(|_| failed("Cannot initialize HTTPS"))?;
             let model = match plan {
                 Plan::Model(a) => Some(a),
-                Plan::Post(..) => None,
+                Plan::Post(..) | Plan::Get(_) => None,
             };
-            let request = if let Some((target, home)) = target {
-                let (key, account) = match target.credential(home).await {
-                    Ok(auth) => auth,
-                    Err(reason) => {
-                        reasons.push(format!("{id}: {reason}"));
+            let request = match &binding.auth {
+                Auth::Direct(key) => plan.request(&client, key.as_ref()),
+                Auth::Connection(target, home) => {
+                    if binding.route == Provider::Native
+                        && ctx
+                            .active_model()
+                            .is_some_and(|active| !target.matches(active))
+                    {
+                        reasons.push("native: active model changed".into());
                         continue;
                     }
-                };
-                native::request(&client, plan, target, r, &key, account.as_deref())
-                    .map_err(failed)?
-            } else {
-                plan.request(&client, binding.key.as_ref())
+                    let (key, account) = match target.credential(home).await {
+                        Ok(auth) => auth,
+                        Err(reason) => {
+                            reasons.push(format!("{id}: {reason}"));
+                            continue;
+                        }
+                    };
+                    native::request(&client, plan, target, r, &key, account.as_deref())
+                        .map_err(failed)?
+                }
             }
             .build()
             .map_err(|_| failed("Cannot construct search request"))?;
@@ -265,7 +294,7 @@ impl Search {
             if Instant::now() >= deadline {
                 return Err(failed("Web search timed out"));
             }
-            attempted.push(id);
+            attempted.push((id, account));
             let meta = history.current.insert(Metadata::new(p, &request));
             let response = match send(client.clone(), request).await {
                 Ok(response) => response,
@@ -306,7 +335,7 @@ impl Search {
             }
             let mut report = evidence::Report {
                 provider: p,
-                attempted,
+                attempted: attempted.iter().map(|(id, _)| *id).collect(),
                 warnings,
                 request_id,
                 elapsed: start.elapsed(),
@@ -336,12 +365,12 @@ impl Search {
 impl Tool for Search {
     fn for_other_model(&self) -> ion_agent::ChildBinding {
         use ion_agent::ChildBinding;
-        if !self.has(Id::Native) {
+        if !self.has(Provider::Native) {
             return ChildBinding::Inherit;
         }
         let mut child = self.clone();
         child.models = SearchModels::default();
-        child.routes.retain(|b| b.product.route() != Id::Native);
+        child.routes.retain(|b| b.route != Provider::Native);
         if child.eligible() {
             ChildBinding::Replace(Arc::new(child))
         } else {
@@ -352,7 +381,7 @@ impl Tool for Search {
         let eligible: Vec<_> = self
             .routes
             .iter()
-            .map(|b| (b.product.id(), b.account))
+            .map(|b| (b.product.id(), b.identity))
             .collect();
         format!(
             "ion:web_search:v6:{:x}",
@@ -370,8 +399,8 @@ impl Tool for Search {
     }
     fn spec(&self) -> ToolSpec {
         let term = json!({"type":"string","minLength":1,"maxLength":2000});
-        let parallel = self.has(Id::ParallelFast);
-        let exa = self.has(Id::ExaLite);
+        let parallel = self.routes.iter().any(|b| b.product.parallel());
+        let exa = self.routes.iter().any(|b| b.product.exa());
         let query = if parallel {
             json!({"anyOf":[term,{"type":"array","items":term,"uniqueItems":true,"minItems":1,"maxItems":3}],"description":"One query or related queries for one ranked result set (2000 characters combined)."})
         } else {

@@ -166,7 +166,18 @@ async fn deepseek_cannot_fall_back_to_a_saved_key_when_its_bound_source_disappea
     ep.api_key = Some("direct-secret".into());
     let target = SearchTarget::bound(&active, &ep, Some(name), None).unwrap();
     assert_ne!(saved.identity(), target.identity());
-    let models = SearchModels::new(&f.home, Some(target));
+    let models = SearchModels::new(&f.home, &f.config, Some(target));
+    let settings = serde_json::from_value(
+        json!({"providers":[{"provider":"deepseek","credential":name},"native"]}),
+    )
+    .unwrap();
+    let both = Search::bind(&settings, Default::default(), models.clone(), |_| {
+        Some("direct-secret".into())
+    });
+    let (calls, out) = script(&both, json!({"query":"q"}), vec![response(401, json!({}))]).await;
+    assert_eq!(calls.len(), 1);
+    // Deduplicate by source before a second credential lookup.
+    assert!(!out.unwrap_err().to_string().contains("skipped"));
     let s = Search::new(&SearchSettings::default(), Default::default(), models);
     let (calls, out) = script(&s, json!({"query":"q"}), vec![]).await;
     assert!(calls.is_empty());
@@ -178,15 +189,15 @@ async fn deepseek_cannot_fall_back_to_a_saved_key_when_its_bound_source_disappea
 }
 
 #[tokio::test(start_paused = true)]
-async fn native_and_direct_routes_have_separate_account_cooldowns() {
+async fn native_and_direct_deepseek_have_separate_account_cooldowns() {
     let f = Fixture::new().await;
-    let settings = serde_json::from_value(json!({"providers":["native","exa/lite"]})).unwrap();
+    let settings = serde_json::from_value(json!({"providers":["native","deepseek"]})).unwrap();
     let s = Search::bind(
         &settings,
         Default::default(),
         f.models(&route("deepseek")),
         |name| {
-            assert_eq!(name, "EXA_API_KEY");
+            assert_eq!(name, "DEEPSEEK_API_KEY");
             Some("direct-secret".into())
         },
     );
@@ -204,9 +215,11 @@ async fn native_and_direct_routes_have_separate_account_cooldowns() {
         calls[0].headers()["authorization"],
         "Bearer sk-deepseek-secret"
     );
-    assert_eq!(calls[1].headers()["x-api-key"], "direct-secret");
+    assert_eq!(calls[1].headers()["authorization"], "Bearer direct-secret");
+    assert!(calls[1].headers()["authorization"].is_sensitive());
+    assert_eq!(calls[0].url(), calls[1].url());
     let (calls, _) = script(&s, input.clone(), vec![ok()]).await;
-    assert_eq!(calls[0].headers()["x-api-key"], "direct-secret");
+    assert_eq!(calls[0].headers()["authorization"], "Bearer direct-secret");
     advance(Duration::from_secs(30)).await;
     let (calls, _) = script(&s, input, vec![ok()]).await;
     assert_eq!(

@@ -71,8 +71,9 @@ The harness resolves `web_search` from launch policy, saved preference and
 eligible routes. A catalog patch can add or remove it without replacing other
 registrations. Its execution identity includes ordered eligible bindings, not
 secret values or transient cooldowns. Children on a different model connection
-inherit only selected direct routes. Recovery checks the resulting authority
-against the journal before allowing further work.
+inherit only explicitly selected routes, never the parent's `native` grant.
+Recovery checks the resulting authority against the journal before allowing
+further work.
 
 A client leaving drops its own waits. On quit the CLI requests stop before
 the final redraw and joins after terminal restoration. An embedding host

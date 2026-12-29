@@ -173,7 +173,7 @@ impl Selection {
         Ok(Resolved {
             search: match self.source {
                 Source::Agent(_) => SearchModels::Peer,
-                Source::Native(..) => SearchModels::new(&home, self.search.clone()),
+                Source::Native(..) => SearchModels::new(&home, &cfg, self.search.clone()),
             },
             request,
             home,

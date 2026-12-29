@@ -189,6 +189,130 @@ async fn parallel_is_one_request_with_exact_product_and_policy() {
     );
 }
 
+#[tokio::test]
+async fn every_tier_selects_its_wire_product_and_advertises_only_its_filters() {
+    for id in [
+        "parallel/turbo",
+        "parallel/fast",
+        "parallel/basic",
+        "parallel/advanced",
+        "exa/lite",
+        "exa/auto",
+    ] {
+        let (family, tier) = id.split_once('/').unwrap();
+        let parallel = family == "parallel";
+        let search = bind(&[id], true);
+        let reference = bind(
+            &[if parallel {
+                "parallel/fast"
+            } else {
+                "exa/lite"
+            }],
+            true,
+        );
+        assert_eq!(search.spec(), reference.spec());
+        let mut input = json!({"query":"rust", "objective":"official docs"});
+        if parallel {
+            input["query"] = json!(["rust", "cargo"]);
+        } else {
+            input["date_range"] = json!({"to":"2025-01-31"});
+        }
+        let (calls, out) = script(&search, input, vec![response(200, json!({"results":[]}))]).await;
+        let body = payload(&calls[0]);
+        assert_eq!(body[if parallel { "mode" } else { "type" }], tier);
+        assert_eq!(body["objective"], "official docs");
+        let view = out.unwrap().model_view;
+        assert!(
+            view.contains(&format!("Provider: {id}")) && view.contains(", objective\n"),
+            "{view}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn tier_cooldowns_follow_the_credential_not_the_product() {
+    let s = bind(&["exa/lite", "exa/auto", "firecrawl"], true);
+    let input = json!({"query":"test"});
+    let refusal = http::Response::builder()
+        .status(429)
+        .header("retry-after", "10")
+        .body("{}")
+        .unwrap()
+        .into();
+    let (calls, out) = script(&s, input.clone(), vec![refusal, fire()]).await;
+    assert!(out.is_ok());
+    assert_eq!(calls[1].url().host_str(), Some("api.firecrawl.dev"));
+    advance(Duration::from_secs(10)).await;
+    let (calls, out) = script(
+        &s,
+        input,
+        vec![
+            response(401, json!({})),
+            response(200, json!({"results":[]})),
+        ],
+    )
+    .await;
+    assert!(out.is_ok());
+    assert_eq!(payload(&calls[1])["type"], "auto");
+}
+
+#[tokio::test(start_paused = true)]
+async fn brave_paces_starts_filters_domains_and_honors_all_quota_windows() {
+    let settings = serde_json::from_value(
+        json!({"providers":[{"provider":"brave","credential":"BRAVE_WORK_API_KEY"},"firecrawl"]}),
+    )
+    .unwrap();
+    let s = Search::bind(&settings, Default::default(), Default::default(), |name| {
+        assert_eq!(name, "BRAVE_WORK_API_KEY");
+        Some("brave-secret".into())
+    });
+    let input = json!({"query":"rust", "max_results":4,"domains":{"include":["a.org","b.org"],"exclude":["old.a.org"]}});
+    let start = Instant::now();
+    let (calls, out) = script(&s, input.clone(), vec![response(200, json!({"web":{"results":[
+        {"url":"https://a.org","description":"found"}, {"url":"https://old.a.org"}, {"url":"https://c.org"}
+    ]}}))]).await;
+    let req = &calls[0];
+    assert_eq!(req.method(), reqwest::Method::GET);
+    assert_eq!(req.url().host_str(), Some("api.search.brave.com"));
+    let params: std::collections::HashMap<_, _> = req.url().query_pairs().collect();
+    assert_eq!(
+        params["q"],
+        "(site:a.org OR site:b.org) rust -site:old.a.org"
+    );
+    assert_eq!(params["count"], "4");
+    assert_eq!(params.len(), 2);
+    assert_eq!(req.headers()["x-subscription-token"], "brave-secret");
+    assert!(req.headers()["x-subscription-token"].is_sensitive());
+    let view = out.unwrap().model_view;
+    assert!(view.contains("found") && view.contains("Removed 2 results"));
+    let reply = http::Response::builder()
+        .header("x-brave-request-id", "brave-123")
+        .header("x-ratelimit-remaining", "0, 0, 0")
+        .header("x-ratelimit-limit", "0, 200, 1")
+        .header("x-ratelimit-reset", "999, 30, 1")
+        .body(r#"{"web":{"results":[]}}"#)
+        .unwrap()
+        .into();
+    let view = script(&s, input.clone(), vec![reply])
+        .await
+        .1
+        .unwrap()
+        .model_view;
+    assert!(view.contains("0/200") && view.contains("brave-123") && view.contains("retry in 30s"));
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    advance(Duration::from_secs(29)).await;
+    let (calls, _) = script(&s, json!({"query":"test"}), vec![fire()]).await;
+    assert_eq!(calls[0].url().host_str(), Some("api.firecrawl.dev"));
+    advance(Duration::from_secs(1)).await;
+    let (calls, _) = script(
+        &s,
+        input,
+        vec![response(200, json!({"web":{"results":[]}}))],
+    )
+    .await;
+    assert_eq!(calls[0].url().host_str(), Some("api.search.brave.com"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn summaries_only_count_warnings_and_report_provider_costs() {
     let search = bind(&["exa/lite"], true);
@@ -296,6 +420,14 @@ async fn exa_filters_dates_domains_and_merges_before_limit() {
 
 #[tokio::test(start_paused = true)]
 async fn fallback_requires_positive_evidence_of_safe_refusal() {
+    let (calls, out) = script(
+        &bind(&["brave", "exa/auto"], true),
+        json!({"query":"test"}),
+        vec![response(402, json!({}))],
+    )
+    .await;
+    assert_eq!(calls.len(), 1);
+    assert!(out.unwrap_err().to_string().contains("no safe fallback"));
     for (code, data, advance) in [
         (401, json!({}), true),
         (402, json!({}), true),

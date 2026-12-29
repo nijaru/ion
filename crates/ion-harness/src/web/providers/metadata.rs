@@ -178,6 +178,7 @@ impl Metadata {
         for name in [
             "x-request-id",
             "request-id",
+            "x-brave-request-id",
             "x-openai-request-id",
             "x-goog-request-id",
         ] {
@@ -192,17 +193,17 @@ impl Metadata {
             .record(root, self.status.is_some_and(|s| !s.is_success()));
         // OpenRouter reports USD in usage.cost. Don't infer a currency from
         // other providers' unqualified cost or credit counters.
-        if self.provider == Provider::Native(native::Adapter::OpenRouter)
+        if self.provider == Provider::OpenRouter
             && let Some(n) = amount(&root["usage"]["cost"])
         {
             self.usage.cost_usd = Some(n.clone());
         }
-        let ids = if matches!(self.provider, Provider::Native(_)) {
-            ["id", "responseId"]
-        } else {
-            ["search_id", "requestId"]
+        let ids: &[&str] = match self.provider {
+            Provider::DeepSeek => &["id", "responseId", "search_id", "requestId"],
+            p if native::Adapter::model(p).is_some() => &["id", "responseId"],
+            _ => &["search_id", "requestId"],
         };
-        for name in ids {
+        for &name in ids {
             if let Some(value) = root[name].as_str() {
                 self.id(value);
             }

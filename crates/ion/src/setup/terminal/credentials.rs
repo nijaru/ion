@@ -92,13 +92,12 @@ impl Host<'_> {
                 active = Some(route);
             }
         }
-        if refresh_active {
+        let mut models = self.scope.borrow().current().web.models().clone();
+        if models.refresh(provider, search, credentials) {
             let (settings, web, update) = {
                 let scope = self.scope.borrow();
                 let current = scope.current();
                 let settings = current.cfg.search.clone();
-                let mut models = current.web.models().clone();
-                models.refresh(search);
                 let web = current.web.with_search(&settings, models);
                 let update = self.search_update(&current.cfg, &web, vec![])?;
                 (settings, web, update)

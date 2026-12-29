@@ -172,7 +172,7 @@ impl Report {
                 "Excluded {undated} results without verifiable publication dates"
             ));
         }
-        if r.objective.is_some() && !matches!(p, Provider::ParallelFast | Provider::ExaLite) {
+        if r.objective.is_some() && !p.objective() {
             self.warnings
                 .push("Ranking objective not supported by this provider".into())
         }
@@ -231,9 +231,7 @@ impl Report {
         if r.query.len() > 1 {
             applied.push("batch")
         }
-        if r.objective.is_some()
-            && matches!(self.provider, Provider::ParallelFast | Provider::ExaLite)
-        {
+        if r.objective.is_some() && self.provider.objective() {
             applied.push("objective")
         }
         add(format!("\nApplied: {}", applied.join(", ")));

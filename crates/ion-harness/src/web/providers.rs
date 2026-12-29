@@ -1,7 +1,7 @@
 //! Only these fixed endpoints can receive search credentials. Adapters plan one
 //! request, never dispatch, retry, or choose a different product.
 use super::{ToolError, evidence::Hit, failed, search::Request};
-use crate::config::SearchProvider;
+pub(super) use crate::config::SearchProvider as Provider;
 use native::Adapter;
 use reqwest::{
     Client, RequestBuilder,
@@ -15,6 +15,7 @@ use std::{
 };
 use tokio::time::Instant;
 
+mod brave;
 mod deepseek;
 mod exa;
 mod firecrawl;
@@ -23,53 +24,49 @@ pub(super) use metadata::{Metadata, Reply, retry_note};
 pub(super) mod native;
 mod parallel;
 
-pub(super) type Account = [u8; 32];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Provider {
-    Native(Adapter),
-    ParallelFast,
-    ExaLite,
-    Firecrawl,
+// Quotas follow the accepted credential source, not a model or pricing tier.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum Account {
+    Environment(String),
+    Saved(Provider),
+    Codex(String),
+    Keyless,
 }
+
 impl Provider {
-    pub fn route(self) -> SearchProvider {
-        match self {
-            Self::Native(_) => SearchProvider::Native,
-            Self::ParallelFast => SearchProvider::ParallelFast,
-            Self::ExaLite => SearchProvider::ExaLite,
-            Self::Firecrawl => SearchProvider::Firecrawl,
-        }
+    pub(super) fn parallel(self) -> bool {
+        matches!(
+            self,
+            Self::ParallelTurbo | Self::ParallelFast | Self::ParallelBasic | Self::ParallelAdvanced
+        )
     }
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Native(adapter) => adapter.id(),
-            _ => self.route().id(),
-        }
+    pub(super) fn exa(self) -> bool {
+        matches!(self, Self::ExaLite | Self::ExaAuto)
     }
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Native(adapter) => adapter.label(),
-            _ => self.route().label(),
-        }
+    pub(super) fn objective(self) -> bool {
+        self.parallel() || self.exa()
     }
 }
 
 pub(super) enum Plan {
     Model(Adapter),
+    Get(url::Url),
     Post(&'static str, Value),
 }
 impl Plan {
-    pub fn request(self, client: &Client, key: Option<&HeaderValue>) -> RequestBuilder {
-        let Self::Post(url, body) = self else {
-            unreachable!("model requests need a bound connection")
-        };
-        let request = client
-            .post(url)
-            .json(&body)
-            .header(reqwest::header::ACCEPT, "application/json");
+    pub fn request(
+        self,
+        client: &Client,
+        key: Option<&(&'static str, HeaderValue)>,
+    ) -> RequestBuilder {
+        let request = match self {
+            Self::Model(_) => unreachable!("model requests need a bound connection"),
+            Self::Get(url) => client.get(url),
+            Self::Post(url, body) => client.post(url).json(&body),
+        }
+        .header(reqwest::header::ACCEPT, "application/json");
         match key {
-            Some(value) => request.header("x-api-key", value.clone()),
+            Some((header, value)) => request.header(*header, value.clone()),
             None => request,
         }
     }
@@ -77,13 +74,21 @@ impl Plan {
 
 pub(super) fn plan(p: Provider, r: &Request) -> Result<Plan, &'static str> {
     use Provider::*;
+    if r.query.len() > 1 && !p.parallel() {
+        return Err("requires one query");
+    }
     match p {
-        ParallelFast => parallel::plan(r),
-        _ if r.query.len() > 1 => Err("requires one query"),
-        ExaLite => Ok(exa::plan(r)),
-        Firecrawl if r.date_range.any() => Err("cannot filter dates"),
+        ParallelTurbo => parallel::plan(r, "turbo"),
+        ParallelFast => parallel::plan(r, "fast"),
+        ParallelBasic => parallel::plan(r, "basic"),
+        ParallelAdvanced => parallel::plan(r, "advanced"),
+        ExaLite => Ok(exa::plan(r, "lite")),
+        ExaAuto => Ok(exa::plan(r, "auto")),
+        Firecrawl | Brave if r.date_range.any() => Err("cannot filter dates"),
         Firecrawl => firecrawl::plan(r),
-        Native(adapter) => adapter.plan(r),
+        Brave => brave::plan(r),
+        DeepSeek => Adapter::DeepSeek.plan(r),
+        _ => Adapter::model(p).ok_or("no search adapter")?.plan(r),
     }
 }
 
@@ -126,9 +131,10 @@ pub(super) fn parse(p: Provider, root: &Value) -> Result<Vec<Hit>, ToolError> {
     use Provider::*;
     let (array, parse): (&Value, fn(&Value) -> Hit) = match p {
         Firecrawl if root["success"] == true => (&root["data"]["web"], firecrawl::hit),
-        Native(Adapter::DeepSeek) => (&root["results"], deepseek::hit),
-        ExaLite => (&root["results"], exa::hit),
-        ParallelFast => (&root["results"], parallel::hit),
+        Brave => (&root["web"]["results"], brave::hit),
+        DeepSeek => (&root["results"], deepseek::hit),
+        _ if p.exa() => (&root["results"], exa::hit),
+        _ if p.parallel() => (&root["results"], parallel::hit),
         _ => return Err(failed(format!("Invalid {} response", p.label()))),
     };
     let rows = array
@@ -149,6 +155,8 @@ fn refusal(p: Provider, status: u16) -> Option<&'static str> {
         }
         (_, 401 | 403) => Some("authentication rejected"),
         (_, 429) => Some("quota exhausted (rate limit)"),
+        // Brave does not document 402 as a pre-billing refusal.
+        (Brave, 402) => None,
         (_, 402) => Some("insufficient credits"),
         _ => None,
     }
@@ -156,10 +164,26 @@ fn refusal(p: Provider, status: u16) -> Option<&'static str> {
 
 #[derive(Default)]
 pub(super) struct Limits {
+    // Space Brave starts across the session; quota windows belong to an account.
+    brave: tokio::sync::Mutex<Option<Instant>>,
     blocked: Mutex<HashMap<Account, Option<Instant>>>,
 }
 impl Limits {
-    pub fn admit(&self, account: &Account) -> Result<(), Duration> {
+    pub async fn admit(&self, p: Provider, account: &Account) -> Result<(), Duration> {
+        self.available(account)?;
+        if p == Provider::Brave {
+            let mut next = self.brave.lock().await;
+            if let Some(start) = *next
+                && start > Instant::now()
+            {
+                tokio::time::sleep_until(start).await;
+            }
+            self.available(account)?;
+            *next = Some(Instant::now() + Duration::from_secs(1));
+        }
+        Ok(())
+    }
+    fn available(&self, account: &Account) -> Result<(), Duration> {
         let blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         match blocked.get(account) {
@@ -178,6 +202,7 @@ impl Limits {
         let now = SystemTime::now();
         let retry = retry_after(headers, now);
         let delay = match p {
+            Provider::Brave => brave::delay(headers, now, retry),
             Provider::Firecrawl if refusal(p, status).is_some() => Some(
                 retry
                     .unwrap_or(Duration::from_secs(60))
@@ -193,7 +218,7 @@ impl Limits {
             self.blocked
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .entry(*account)
+                .entry(account.clone())
                 .and_modify(|old| *old = old.zip(until).map(|(a, b)| a.max(b)))
                 .or_insert(until);
         }

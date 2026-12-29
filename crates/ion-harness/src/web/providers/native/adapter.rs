@@ -1,5 +1,5 @@
-//! Only the active connection's provider and wire can authorize native search.
-use super::{Plan, Request};
+//! Match accepted connections by provider and wire, never by model name.
+use super::{Plan, Provider, Request};
 use crate::{config::Route, web::providers::deepseek};
 use ion_ai::WireFormat;
 
@@ -14,6 +14,37 @@ pub(in crate::web) enum Adapter {
 }
 
 impl Adapter {
+    // Explicit DeepSeek uses the standalone API with its own environment key.
+    pub const MODELS: [Self; 5] = [
+        Self::Codex,
+        Self::OpenAi,
+        Self::Anthropic,
+        Self::Gemini,
+        Self::OpenRouter,
+    ];
+
+    pub fn product(self) -> Provider {
+        match self {
+            Self::Codex => Provider::Codex,
+            Self::OpenAi => Provider::OpenAi,
+            Self::Anthropic => Provider::Anthropic,
+            Self::Gemini => Provider::Gemini,
+            Self::DeepSeek => Provider::DeepSeek,
+            Self::OpenRouter => Provider::OpenRouter,
+        }
+    }
+
+    pub fn provider(self) -> &'static str {
+        match self {
+            Self::Gemini => "google",
+            _ => self.product().id(),
+        }
+    }
+
+    pub fn model(product: Provider) -> Option<Self> {
+        Self::MODELS.into_iter().find(|a| a.product() == product)
+    }
+
     pub fn resolve(route: &Route) -> Option<Self> {
         Some(match (route.provider.as_str(), route.wire) {
             ("openai-codex", WireFormat::CodexResponses) => Self::Codex,
@@ -24,28 +55,6 @@ impl Adapter {
             ("openrouter", WireFormat::ChatCompletions) => Self::OpenRouter,
             _ => return None,
         })
-    }
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Codex => "openai-codex",
-            Self::OpenAi => "openai",
-            Self::Anthropic => "anthropic",
-            Self::Gemini => "gemini",
-            Self::DeepSeek => "deepseek",
-            Self::OpenRouter => "openrouter",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Codex => "OpenAI Codex",
-            Self::OpenAi => "OpenAI",
-            Self::Anthropic => "Anthropic",
-            Self::Gemini => "Gemini",
-            Self::DeepSeek => "DeepSeek",
-            Self::OpenRouter => "OpenRouter",
-        }
     }
 
     pub fn plan(self, r: &Request) -> Result<Plan, &'static str> {

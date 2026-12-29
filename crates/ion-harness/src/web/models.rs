@@ -1,12 +1,17 @@
 //! Native search follows the accepted model connection, not the saved catalog.
-use super::providers::native::Adapter;
+use super::providers::{Account, native::Adapter};
 use crate::{
     auth::{AuthStore, OAuthEndpoints},
-    config::{Credentials, IonHome, Route, SearchProvider, SearchRoute, SearchSettings},
+    config::{
+        Config, Credentials, IonHome, Route, SearchProvider, SearchRoute, SearchSettings,
+        default_model,
+    },
+    routes::ModelBinding,
 };
 use ion_ai::{WireFormat, http::Endpoint};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::{collections::HashMap, sync::Arc};
 use url::Url;
 
 #[derive(Clone)]
@@ -64,6 +69,21 @@ impl SearchTarget {
             && key.is_ascii()
             && !key.bytes().any(|b| b.is_ascii_control())
             && !(self.route.wire == WireFormat::Anthropic && key.trim().starts_with("sk-ant-oat"))
+    }
+
+    fn resolve(home: &IonHome, route: &Route, credentials: Credentials) -> Option<Self> {
+        Adapter::resolve(route)
+            .and_then(|_| ModelBinding::resolve(home, route, None, credentials).ok())
+            .and_then(|binding| binding.search)
+            .or_else(|| Self::unavailable(route))
+    }
+
+    pub(super) fn account(&self, adapter: Adapter) -> Option<Account> {
+        Some(match self.auth.as_ref()? {
+            Auth::Api { env: Some(name) } => Account::Environment(name.clone()),
+            Auth::Api { env: None } => Account::Saved(adapter.product()),
+            Auth::Codex { account, .. } => Account::Codex(account.clone()),
+        })
     }
 
     pub(super) fn matches(&self, active: &ion_ai::ModelRef) -> bool {
@@ -126,17 +146,45 @@ pub enum SearchModels {
     #[default]
     Unbound,
     Peer,
-    Active(Box<SearchTarget>, IonHome),
+    Local {
+        home: IonHome,
+        active: Option<Arc<SearchTarget>>,
+        explicit: HashMap<SearchProvider, Arc<SearchTarget>>,
+    },
 }
 
 impl SearchModels {
-    pub fn new(home: &IonHome, active: Option<SearchTarget>) -> Self {
-        match active {
-            Some(target) => Self::Active(Box::new(target), home.clone()),
-            None => Self::Unbound,
+    pub fn new(home: &IonHome, cfg: &Config, active: Option<SearchTarget>) -> Self {
+        // Freeze picker candidates from the accepted configuration. Never skip
+        // a matching connection just because its credential is missing.
+        let active = active.map(Arc::new);
+        let mut explicit = HashMap::new();
+        for adapter in Adapter::MODELS {
+            if active
+                .as_ref()
+                .is_some_and(|t| Adapter::resolve(&t.route) == Some(adapter))
+            {
+                continue;
+            }
+            let provider = adapter.provider();
+            let route = cfg
+                .routes()
+                .find(|r| Adapter::resolve(r) == Some(adapter))
+                .or_else(|| cfg.bound_route(provider, default_model(provider)?))
+                .filter(|r| Adapter::resolve(r) == Some(adapter));
+            if let Some(target) =
+                route.and_then(|r| SearchTarget::resolve(home, &r, Credentials::Current))
+            {
+                explicit.insert(adapter.product(), Arc::new(target));
+            }
+        }
+        Self::Local {
+            home: home.clone(),
+            active,
+            explicit,
         }
     }
-    pub(crate) fn configured(home: &IonHome, cfg: &crate::config::Config) -> Self {
+    pub(crate) fn configured(home: &IonHome, cfg: &Config) -> Self {
         let id = cfg
             .default_model
             .as_deref()
@@ -147,29 +195,64 @@ impl SearchModels {
         }
         let active = id
             .and_then(|(p, m)| cfg.bound_route(p, m))
-            .and_then(|route| {
-                Adapter::resolve(&route)
-                    .and_then(|_| crate::routes::ModelBinding::current(home, &route).ok())
-                    .and_then(|b| b.search)
-                    .or_else(|| SearchTarget::unavailable(&route))
-            });
-        Self::new(home, active)
+            .and_then(|route| SearchTarget::resolve(home, &route, Credentials::Current));
+        Self::new(home, cfg, active)
     }
-    pub fn refresh(&mut self, active: Option<SearchTarget>) {
-        if let Self::Active(target, _) = self {
-            if let Some(next) = active {
-                **target = next;
+    pub fn refresh(
+        &mut self,
+        provider: &str,
+        next: Option<SearchTarget>,
+        credentials: Credentials,
+    ) -> bool {
+        let Self::Local {
+            home,
+            active,
+            explicit,
+        } = self
+        else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(target) = active
+            && target.route.provider == provider
+        {
+            if let Some(next) = next {
+                *target = Arc::new(next);
             } else {
-                target.auth = None;
+                Arc::make_mut(target).auth = None;
+            }
+            changed = true;
+        }
+        for target in explicit
+            .values_mut()
+            .filter(|t| t.route.provider == provider)
+        {
+            if let Some(next) = SearchTarget::resolve(home, &target.route, credentials) {
+                *target = Arc::new(next);
+                changed = true;
             }
         }
+        changed
     }
-    pub(super) fn native(&self) -> Option<(Adapter, &SearchTarget, &IonHome)> {
-        let Self::Active(target, home) = self else {
+    pub(super) fn connection(
+        &self,
+        id: SearchProvider,
+    ) -> Option<(Adapter, &Arc<SearchTarget>, &IonHome)> {
+        let Self::Local {
+            home,
+            active,
+            explicit,
+        } = self
+        else {
             return None;
         };
-        target.auth.as_ref()?;
-        Some((Adapter::resolve(&target.route)?, target, home))
+        if id == SearchProvider::Native {
+            let target = active.as_ref()?;
+            return Some((Adapter::resolve(&target.route)?, target, home));
+        }
+        let adapter = Adapter::model(id)?;
+        let target = explicit.get(&id).or(active.as_ref())?;
+        (Adapter::resolve(&target.route) == Some(adapter)).then_some((adapter, target, home))
     }
     pub(super) fn describe(&self, route: &SearchRoute, ready: bool) -> RouteStatus {
         let p = route.provider();
@@ -181,7 +264,11 @@ impl SearchModels {
         };
         if p == SearchProvider::Native {
             entry.provider = None;
-            let Self::Active(target, _) = self else {
+            let Self::Local {
+                active: Some(target),
+                ..
+            } = self
+            else {
                 entry.status = "no active model".into();
                 return entry;
             };
@@ -189,13 +276,10 @@ impl SearchModels {
                 entry.status = format!("{} unsupported", target.route.provider);
                 return entry;
             };
-            entry.provider = Some(adapter.id());
-            entry.label = format!("Native ({})", adapter.label());
-            entry.billing = if adapter == Adapter::Codex {
-                "subscription"
-            } else {
-                "metered"
-            };
+            let product = adapter.product();
+            entry.provider = Some(product.id());
+            entry.label = format!("Native ({})", product.label());
+            entry.billing = product.billing();
         }
         entry
     }

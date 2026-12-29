@@ -614,9 +614,14 @@ Web tools require full access. Turn either off in `/settings` or use
 is `["native"]`. Native uses only the active connection: OpenAI Codex uses the
 Codex subscription; OpenAI, Anthropic, Gemini (Google), DeepSeek and OpenRouter
 use metered APIs. Ion returns structured sources, not the generated answer.
-It never borrows another saved account. On a local model, choose a direct
-route below to enable search. `/settings` and `ion config` distinguish **Off**
-from **Unavailable** and show the first eligible route when search is on.
+Native never borrows another saved account. `/settings` and `ion config`
+distinguish **Off** from **Unavailable** and show the first eligible route.
+
+To search from a local model, select a provider explicitly. `openai-codex`,
+`openai`, `anthropic`, `gemini` (Google) and `openrouter` use the matching
+active connection, otherwise the first compatible saved model or the provider's
+default model. For example, `["openai"]` uses your OpenAI API key. `["deepseek"]`
+reads its key from the environment, independently of the active model's login.
 
 Codex and OpenAI accept allowed and blocked domains together. Anthropic
 accepts one list at a time. Gemini and OpenRouter don't support domain filters.
@@ -642,8 +647,10 @@ Empty results, timeouts and uncertain charges stop the search.
 | Direct route | Environment variable |
 | --- | --- |
 | `firecrawl` | None (keyless, IP limits apply) |
-| `parallel/fast` | `PARALLEL_API_KEY` |
-| `exa/lite` | `EXA_API_KEY` |
+| `parallel/turbo`, `parallel/fast`, `parallel/basic`, `parallel/advanced` | `PARALLEL_API_KEY` |
+| `exa/lite`, `exa/auto` | `EXA_API_KEY` |
+| `brave` (one request per second per session, subject to quota) | `BRAVE_API_KEY` |
+| `deepseek` | `DEEPSEEK_API_KEY` |
 
 List each route at most once. Use variable names, never keys, in `credential`. Keep the provider
 prefix and suffix, as in `EXA_WORK_API_KEY`. Ion excludes these variables from

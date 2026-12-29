@@ -291,6 +291,31 @@ async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env
     host.set_tool(&session, WebSearch, true).await.unwrap();
     assert_eq!(status(), "Unavailable");
     assert!(id().is_none());
+    // A local model can use an independently selected provider. Login/logout
+    // must patch search without replacing the active model or its other tools.
+    let explicit = serde_json::from_value(serde_json::json!({"providers":["gemini"]})).unwrap();
+    host.set_search(&session, explicit).await.unwrap();
+    let explicit_id = id().unwrap();
+    assert_eq!(status(), "On · Gemini");
+    store.remove_api_key("google").await.unwrap();
+    host.credentials_changed(&session, "google", CredentialChange::Logout, String::new())
+        .await
+        .unwrap();
+    assert!(id().is_none());
+    assert_eq!(status(), "Unavailable");
+    assert_eq!(session.settings().await.unwrap().model.provider.0, "proxy");
+    assert!(session.catalog().active().spec("web_fetch").is_some());
+    store
+        .save_api_key("google", "another-key".into())
+        .await
+        .unwrap();
+    host.credentials_changed(&session, "google", CredentialChange::Login, String::new())
+        .await
+        .unwrap();
+    assert_eq!(id(), Some(explicit_id));
+    assert_eq!(status(), "On · Gemini");
+    host.set_search(&session, Default::default()).await.unwrap();
+    assert!(id().is_none());
     host.switch_model(&session, "openrouter/google/gemini", Default::default())
         .await
         .unwrap();

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     auth::AuthStore,
-    config::{IonHome, Provider, Route, SearchSettings},
+    config::{Config, Credentials, IonHome, Provider, Route, SearchSettings},
     routes::ModelBinding,
 };
 use ion_ai::WireFormat;
@@ -17,11 +17,13 @@ fn route(provider: &str) -> Route {
 struct Fixture {
     _dir: tempfile::TempDir,
     home: IonHome,
+    config: Config,
 }
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = IonHome::new(dir.path().join("home"));
+        let mut config = Config::default();
         for id in [
             "openai",
             "anthropic",
@@ -30,19 +32,24 @@ impl Fixture {
             "deepseek",
             "openrouter",
         ] {
+            config.update_route(route(id));
             AuthStore::new(home.clone())
                 .save_api_key(id, format!("sk-{id}-secret"))
                 .await
                 .unwrap();
         }
-        Self { _dir: dir, home }
+        Self {
+            _dir: dir,
+            home,
+            config,
+        }
     }
     fn models(&self, route: &Route) -> SearchModels {
         let active = ModelBinding::current(&self.home, route)
             .ok()
             .and_then(|b| b.search)
             .or_else(|| SearchTarget::unavailable(route));
-        SearchModels::new(&self.home, active)
+        SearchModels::new(&self.home, &self.config, active)
     }
     fn search(&self, active: &Route, ids: &[&str]) -> Search {
         let settings = serde_json::from_value(json!({"providers":ids})).unwrap();
@@ -82,6 +89,23 @@ async fn codex_pins_account_and_never_follows_a_replaced_login() {
     };
     let first = search();
     let input = json!({"query":"test"});
+    let explicit = f.search(&route("openai"), &["openai-codex"]);
+    assert_eq!(
+        explicit.status(Default::default()).state,
+        "On · OpenAI Codex"
+    );
+    let (calls, out) = script(
+        &explicit,
+        input.clone(),
+        vec![response(
+            200,
+            json!({"results":[{"url":"https://docs.org"}]}),
+        )],
+    )
+    .await;
+    assert!(out.is_ok());
+    assert_eq!(calls[0].headers()["originator"], "ion");
+    assert_eq!(calls[0].headers()["chatgpt-account-id"], "first-account");
     let (calls, err) = script(
         &first,
         input.clone(),
@@ -333,6 +357,76 @@ async fn changed_child_connection_inherits_only_direct_routes() {
         );
         assert_eq!(child.spec(), bind(ids, true).spec());
     }
+}
+
+#[tokio::test]
+async fn explicit_models_use_their_own_connection_and_only_attempt_each_grant_once() {
+    let f = Fixture::new().await;
+    let local = Route::new("local", "model", "http://localhost:8000/v1");
+    let s = f.search(
+        &local,
+        &["native", "gemini", "openrouter", "anthropic", "openai"],
+    );
+    let status = s.status(Default::default());
+    assert!(status.installed);
+    assert_eq!(status.state, "On · Gemini");
+    assert_eq!(status.routes[0].status, "local unsupported");
+    assert!(status.routes[1..].iter().all(|r| r.status == "ready"));
+    let input =
+        json!({"query":"rust", "domains":{"include":["docs.org"],"exclude":["old.docs.org"]}});
+    let reply = json!({"status":"completed","output":[{"type":"web_search_call","sources":[{"url":"https://docs.org"}]}]});
+    let (calls, out) = script(&s, input, vec![response(200, reply)]).await;
+    assert!(out.is_ok() && calls.len() == 1);
+    assert_eq!(
+        calls[0].headers()["authorization"],
+        "Bearer sk-openai-secret"
+    );
+    assert_eq!(payload(&calls[0])["model"], "test-model");
+    let (calls, err) = script(
+        &s,
+        json!({"query":"test", "date_range":{"from":"2025-01-01"}}),
+        vec![],
+    )
+    .await;
+    assert!(calls.is_empty() && err.is_err());
+
+    let active = route("google").for_model("selected", None);
+    let s = f.search(&active, &["native", "gemini", "anthropic", "openrouter"]);
+    let citation = json!({"type":"url_citation","url_citation":{"url":"https://docs.org"}});
+    let reply = json!({"choices":[{"message":{"annotations":[citation]}}]});
+    let (calls, out) = script(
+        &s,
+        json!({"query":"test"}),
+        vec![
+            response(401, json!({})),
+            response(403, json!({})),
+            response(200, reply),
+        ],
+    )
+    .await;
+    assert!(
+        out.unwrap()
+            .model_view
+            .contains("gemini → anthropic → openrouter")
+    );
+    assert!(calls[0].url().path().contains("selected:generateContent"));
+    assert_eq!(calls[1].headers()["x-api-key"], "sk-anthropic-secret");
+    assert_eq!(
+        calls[2].headers()["authorization"],
+        "Bearer sk-openrouter-secret"
+    );
+    let ion_agent::ChildBinding::Replace(child) = s.for_other_model() else {
+        panic!("missing explicit grants")
+    };
+    assert_ne!(s.execution_identity(), child.execution_identity());
+    let native_only = f.search(&route("deepseek"), &["deepseek", "native"]);
+    let status = native_only.status(Default::default());
+    assert_eq!(status.state, "On · Native (DeepSeek)");
+    assert_eq!(status.routes[0].status, "missing credential");
+    assert!(matches!(
+        native_only.for_other_model(),
+        ion_agent::ChildBinding::Omit
+    ));
 }
 
 #[tokio::test]
@@ -592,7 +686,7 @@ async fn credential_rotation_logout_and_provider_changes_cannot_reuse_an_old_key
     let (calls, err) = script(&s, json!({"query":"test"}), vec![]).await;
     assert!(calls.is_empty() && err.unwrap_err().to_string().contains("missing credential"));
     let mut models = s.models.clone();
-    models.refresh(None);
+    models.refresh("openai", None, Credentials::EnvironmentOnly);
     let web = WebTools::new(&settings, models);
     assert!(web.search().is_none());
     assert!(

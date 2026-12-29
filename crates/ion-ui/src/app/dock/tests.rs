@@ -877,7 +877,7 @@ fn search_disclosure_and_shortcuts_follow_the_highlight_at_desktop_and_phone_siz
         check(&mut app, "1. Firecrawl", "Esc clear", true);
         key(&mut app, Key::Escape);
         check(&mut app, "1. Firecrawl", "Esc back", true);
-        for c in "parallel".chars() {
+        for c in "parallel fast".chars() {
             key(&mut app, Key::Char(c));
         }
         check(&mut app, "+ Parallel Fast · metered", "Esc clear", false);

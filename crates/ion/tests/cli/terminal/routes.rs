@@ -2125,7 +2125,13 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
             && frame.contains("local unsupported")
     })
     .await;
-    tty.send("parallel").await;
+    tty.send("openrouter").await;
+    tty.until_visible("+ OpenRouter · metered · ready").await;
+    assert!(!tty.parser.screen().contents().contains("://"));
+    tty.send("\x15brave").await;
+    tty.until_visible("+ Brave · metered · missing credential")
+        .await;
+    tty.send("\x15parallel").await;
     tty.until_visible("+ Parallel Fast · metered · missing credential")
         .await;
     assert!(
