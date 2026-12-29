@@ -103,7 +103,6 @@ impl Find {
 
     pub fn input(&mut self, key: Key) -> bool {
         match key {
-            Key::Char(c) if !c.is_control() => return self.paste(c.encode_utf8(&mut [0; 4])),
             Key::Backspace => {
                 if let Some((start, _)) = self.query.grapheme_indices(true).next_back() {
                     self.query.truncate(start);
@@ -116,11 +115,10 @@ impl Find {
         true
     }
 
-    pub fn paste(&mut self, text: &str) -> bool {
-        if query::insert(&mut self.query, text) {
-            self.edited();
-        }
-        true
+    pub fn paste(&mut self, text: &str) -> Result<(), &'static str> {
+        query::insert(&mut self.query, text)?;
+        self.edited();
+        Ok(())
     }
 
     fn edited(&mut self) {
@@ -416,7 +414,7 @@ mod tests {
         let last = 2 * PAGE;
         let origin = Point { page: last, at: 5 };
         let mut find = Find::default();
-        find.paste("X");
+        find.paste("X").unwrap();
         let hit = run(&mut find, &pages, origin).await.unwrap();
         assert_eq!(hit.start, Point { page: last, at: 8 });
         find.step(4094, last);
@@ -458,7 +456,7 @@ mod tests {
                 let absolute = |p: Point| starts[(p.page / PAGE) as usize] + p.at;
                 for backwards in [false, true] {
                     let mut find = Find::default();
-                    find.paste(query);
+                    find.paste(query).unwrap();
                     let origin = Point { page: last, at: 0 };
                     let first = expected
                         .iter()
@@ -487,7 +485,7 @@ mod tests {
     async fn narrow_footer_keeps_the_query_visible_through_scan_and_result() {
         let mut find = Find::default();
         let origin = Point { page: 0, at: 0 };
-        find.paste("long query 界");
+        find.paste("long query 界").unwrap();
         assert!(find.footer(10, false).contains('界'));
         run(&mut find, &[""], origin).await;
         assert!(find.footer(80, false).contains("No matches"));
@@ -511,7 +509,7 @@ mod tests {
     async fn unicode_spans_cross_empty_pages_and_map_expansions_back_to_source() {
         let mut find = Find::default();
         let origin = Point { page: 0, at: 0 };
-        find.paste("résumé ος");
+        find.paste("résumé ος").unwrap();
         let pages = ["İKRÉSU", "", "MÉ ΟΣ İrésumé οσ"];
         let hit = run(&mut find, &pages, origin).await.unwrap();
         assert_eq!(hit.on_page(0), Some("İK".len()..usize::MAX));
@@ -526,7 +524,7 @@ mod tests {
         assert_eq!(run(&mut find, &pages, origin).await, Some(hit));
         for query in ["i", "\u{307}"] {
             let mut find = Find::default();
-            find.paste(query);
+            find.paste(query).unwrap();
             let hit = run(&mut find, &["hi İ"], Point { at: 2, ..origin })
                 .await
                 .unwrap();

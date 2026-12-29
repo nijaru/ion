@@ -101,8 +101,8 @@ impl TuiApp {
         let Some(Attachment::Path(path)) = &mut self.session.attachment else {
             return;
         };
+        let text = text.trim_end_matches(['\r', '\n']);
         if path.len() + text.len() > 4096 || text.chars().any(char::is_control) {
-            path.clear();
             self.ui.status = Some("Invalid image path · use one line up to 4096 bytes".into());
         } else {
             path.push_str(text);

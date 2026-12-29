@@ -186,6 +186,10 @@ fn continue_does_not_skip_an_incompatible_newest_root() {
     named(&a, "first", home.path());
     named(&b, "second", home.path());
     fs::write(dir.join("unrelated.db"), b"not sqlite").unwrap();
+    Connection::open(dir.join("other.db"))
+        .unwrap()
+        .execute("CREATE TABLE meta (key TEXT, value TEXT)", [])
+        .unwrap();
     let latest = || Target::recent(&home, home.path().to_owned(), false);
     let db = Connection::open(&b).unwrap();
     db.execute("UPDATE meta SET last_activity_ms=1", [])
@@ -205,6 +209,45 @@ fn continue_does_not_skip_an_incompatible_newest_root() {
     db.execute("UPDATE meta SET root_workspace=?1", [dir.to_str().unwrap()])
         .unwrap();
     assert!(latest().is_ok(), "incompatible journal from another folder");
+}
+
+#[test]
+fn uncached_discovery_failure_blocks_continue_but_not_explicit_selection() {
+    let (_temp, home) = home();
+    let dir = home.sessions();
+    let older = dir.join("older.db");
+    named(&older, "older", home.path());
+    fs::File::open(&older)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1))
+        .unwrap();
+    for (path, damage) in [
+        (dir.join("newer.db"), Some("DELETE FROM meta")),
+        (dir.join("custom.db"), Some("DROP TABLE meta")),
+        (dir.join(format!("{}.db", uuid::Uuid::now_v7())), None),
+    ] {
+        named(&path, "newer", home.path());
+        if let Some(sql) = damage {
+            Connection::open(&path).unwrap().execute(sql, []).unwrap();
+        } else {
+            fs::write(&path, b"corrupted header").unwrap();
+        }
+        for _ in 0..2 {
+            let error = latest(&dir, home.path()).unwrap_err().to_string();
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert_eq!(
+                list(&dir, None, &CancellationToken::new()).unwrap().len(),
+                1
+            );
+            assert!(resolve_arg(&home, Path::new("id:older")).unwrap().is_some());
+        }
+        fs::File::open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(latest(&dir, home.path()).unwrap().unwrap().path, older);
+        fs::remove_file(path).unwrap();
+    }
 }
 
 #[cfg(unix)]
@@ -237,7 +280,7 @@ fn delayed_cache_publication_cannot_hide_a_missed_write() {
     let path = dir.join("same.db");
     named(&path, "first", home.path());
     let mut delayed = Catalog::load(&dir);
-    assert!(delayed.read(&path).unwrap().visible);
+    assert!(delayed.read(&path).unwrap().unwrap().visible);
     let mtime = fs::metadata(&path).unwrap().modified().unwrap();
     SqliteJournal::open_existing(&path)
         .unwrap()
@@ -262,7 +305,7 @@ fn warm_scan_opens_only_changed_headers_and_recovers_from_damage() {
     let scan = || {
         let mut catalog = Catalog::load(&dir);
         for path in &paths {
-            assert!(catalog.read(path).unwrap().visible);
+            assert!(catalog.read(path).unwrap().unwrap().visible);
         }
         let reads = catalog.reads;
         catalog.finish();

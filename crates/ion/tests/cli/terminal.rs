@@ -1104,11 +1104,15 @@ async fn editor_sigint_cancels_only_the_edit_and_reaps_the_child() {
     let path = cli.path().join("edit-path");
     fs::write(&editor, "#!/bin/sh\nprintf '%s' \"$1\" > \"$EDIT_PATH\"\nprintf 'partial edit' > \"$1\"\nprintf 'EDITOR_READY\\n'\nread -r line\n").unwrap();
     fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut tty = Pty::open(
+    let mut tty = Pty::sized(
         cli.cmd(["--no-session", "--read-only"])
             .process_group(0)
             .env("VISUAL", editor)
+            .env("TMPDIR", cli.path())
             .env("EDIT_PATH", &path),
+        None,
+        160,
+        30,
     );
     tty.ready().await;
     tty.send("original draft\x07").await;
@@ -1127,11 +1131,13 @@ async fn editor_sigint_cancels_only_the_edit_and_reaps_the_child() {
     )
     .unwrap();
     tty.reply_cursor().await;
-    let frame = tty.take_until("Editor cancelled; draft unchanged").await;
-    if !String::from_utf8_lossy(&frame).contains("original draft") {
-        tty.until("original draft").await;
-    }
-    assert!(!draft.exists());
+    tty.until_frame("cancelled edit with recovery path", |frame| {
+        frame.contains("original draft")
+            && frame.contains("Editor cancelled; draft unchanged")
+            && frame.contains(draft.to_str().unwrap())
+    })
+    .await;
+    assert_eq!(fs::read_to_string(&draft).unwrap(), "partial edit");
     tty.send("\x15/quit\r").await;
     tty.done().await;
     assert_eq!(tcgetattr(&tty.slave).unwrap().local_modes, tty.saved);

@@ -165,14 +165,14 @@ impl TuiApp {
             self.ui.repeat_guard = None;
             let discarded = !matches!(event, TermEvent::Paste(_));
             self.session.discarded_in_overlay = discarded && surface != Surface::Draft;
-            if discarded && surface == Surface::Draft {
-                if let Some(super::attachment::Attachment::Path(path)) =
-                    &mut self.session.attachment
-                {
-                    path.clear();
-                } else {
-                    self.ui.composer.discard_paste();
-                }
+            if discarded
+                && surface == Surface::Draft
+                && !matches!(
+                    self.session.attachment,
+                    Some(super::attachment::Attachment::Path(_))
+                )
+            {
+                self.ui.composer.discard_paste();
             }
             self.ui.composer.cancel_jump();
         }
@@ -224,6 +224,12 @@ impl TuiApp {
                     isize::from(n) * 3,
                     usize::from(self.ui.size.1.saturating_sub(2)),
                 );
+                true
+            }
+            TermEvent::PasteAborted | TermEvent::PasteTooLarge
+                if matches!(surface, Surface::Viewer | Surface::Log)
+                    && self.discard_search_paste() =>
+            {
                 true
             }
             TermEvent::PasteAborted | TermEvent::PasteTooLarge

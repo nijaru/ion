@@ -80,25 +80,45 @@ pub(super) async fn edit<W: Write>(
     resume(app, tty, out)?;
     // The editor owns interrupts until the terminal has been reclaimed.
     signal.editor_done()?;
-    #[cfg(unix)]
-    if result
-        .as_ref()
-        .is_ok_and(|s| std::os::unix::process::ExitStatusExt::signal(s).is_some())
-    {
-        app.ui.status = Some("Editor cancelled; draft unchanged".into());
-        return Ok(());
-    }
-    let text = result.and_then(|status| {
-        if !status.success() {
-            return Err(io::Error::other(format!("editor exited with {status}")));
-        }
-        read(&dir.path().join("draft.md"))
-    });
-    match text {
-        Ok(text) => apply(app, &text),
-        Err(err) => app.ui.status = Some(format!("Editor failed; draft unchanged: {err}")),
-    }
+    finish(app, dir, result);
     Ok(())
+}
+
+fn finish(app: &mut TuiApp, dir: tempfile::TempDir, result: io::Result<std::process::ExitStatus>) {
+    let path = dir.path().join("draft.md");
+    let (file, text) = match open_draft(&path) {
+        Ok(file) => {
+            let text = read(&file);
+            (Some(file), text)
+        }
+        Err(err) => (None, Err(err)),
+    };
+    let failure = match result {
+        Ok(status) if status.success() => match &text {
+            Ok(text) => return apply(app, text),
+            Err(err) => format!("Editor failed; draft unchanged: {err}"),
+        },
+        Ok(status) if status.code().is_none() => "Editor cancelled; draft unchanged".into(),
+        Ok(status) => format!("Editor failed; draft unchanged: {status}"),
+        Err(err) => format!("Editor failed; draft unchanged: {err}"),
+    };
+    // Keep the private directory rather than copying an unbounded file. An
+    // editor may have replaced the original inode with more permissive mode.
+    let changed = text.as_deref().ok() != Some(app.ui.composer.text());
+    if !changed || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        app.ui.status = Some(failure);
+        return;
+    }
+    let _ = dir.keep();
+    let mut status = format!("Recover: {}\n{failure}", path.display());
+    #[cfg(unix)]
+    if let Some(file) = file {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            status.push_str(&format!(" · could not restrict permissions: {err}"));
+        }
+    }
+    app.ui.status = Some(status);
 }
 
 fn apply(app: &mut TuiApp, text: &str) {
@@ -175,7 +195,7 @@ fn command(editor: &str, path: &Path) -> Command {
     cmd
 }
 
-fn read(path: &Path) -> io::Result<String> {
+fn open_draft(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     let file = {
         use rustix::fs::{Mode, OFlags, open};
@@ -190,11 +210,46 @@ fn read(path: &Path) -> io::Result<String> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("edited draft is not a regular file"));
     }
-    let mut text = String::new();
+    Ok(file)
+}
+
+fn read(file: &File) -> io::Result<String> {
+    let mut bytes = Vec::new();
     file.take(EDITOR_DRAFT_LIMIT as u64 + 1)
-        .read_to_string(&mut text)?;
-    if text.len() > EDITOR_DRAFT_LIMIT {
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > EDITOR_DRAFT_LIMIT {
         return Err(io::Error::other("edited draft exceeded 8 MiB"));
     }
-    Ok(text)
+    String::from_utf8(bytes).map_err(io::Error::other)
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_editor_keeps_changed_files_private_and_reports_the_path() -> io::Result<()> {
+    use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
+    let mut app = TuiApp::new(80, 24);
+    app.ui.composer.insert("original");
+    for (code, len) in [(1, 12), (0, EDITOR_DRAFT_LIMIT + 1)] {
+        let parent = tempfile::tempdir()?;
+        let dir = tempfile::tempdir_in(parent.path())?;
+        let path = dir.path().join("draft.md");
+        let bytes = vec![b'x'; len];
+        std::fs::write(&path, &bytes)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        finish(
+            &mut app,
+            dir,
+            Ok(std::process::ExitStatus::from_raw(code << 8)),
+        );
+        assert_eq!(app.ui.composer.text(), "original");
+        assert_eq!(std::fs::read(&path)?, bytes);
+        assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o600);
+        assert!(
+            app.ui
+                .status
+                .as_deref()
+                .is_some_and(|s| s.contains(&path.display().to_string()))
+        );
+    }
+    Ok(())
 }

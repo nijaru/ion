@@ -104,6 +104,7 @@ pub async fn login(args: LoginArgs) -> Result<u8> {
         let home = IonHome::resolve()?;
         let provider = match args.provider {
             Some(id) => Some(id),
+            None if args.device_auth || args.no_browser => Some(CODEX_PROVIDER_ID.into()),
             None if selector::interactive() => {
                 selector::choose("Sign in to a provider:", &login_providers(&home)).await?
             }

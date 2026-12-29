@@ -43,7 +43,17 @@ impl Interval {
             Self::Seconds(n) => Some(*n),
             Self::Text(s) => s.parse().ok(),
         }
+        .filter(|&n| n > 0)
     }
+}
+
+#[test]
+fn zero_poll_intervals_use_the_default() -> Result<(), serde_json::Error> {
+    for value in [json!(0), json!("0")] {
+        let interval: Interval = serde_json::from_value(value)?;
+        assert_eq!(interval.seconds(), None);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

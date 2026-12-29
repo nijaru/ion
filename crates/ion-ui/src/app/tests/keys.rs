@@ -694,6 +694,29 @@ fn help_shows_draft_aliases_and_contextual_actions() {
 }
 
 #[test]
+fn image_path_paste_accepts_line_endings_and_rejects_bad_edits_atomically() {
+    use crate::{TermEvent, app::attachment::Attachment};
+    for ending in ["\r", "\n", "\r\n"] {
+        let mut app = TuiApp::new(80, 24);
+        feed(&mut app, b"\x1bidir/");
+        app.step(TermEvent::Paste(format!("photo.png{ending}")), None)
+            .unwrap();
+        assert!(app.ui.status.is_none());
+        for event in [
+            TermEvent::Paste("a\nb".into()),
+            TermEvent::Paste("x".repeat(4096)),
+            TermEvent::PasteTooLarge,
+            TermEvent::PasteAborted,
+        ] {
+            app.step(event, None).unwrap();
+            assert!(
+                matches!(&app.session.attachment, Some(Attachment::Path(p)) if p == "dir/photo.png")
+            );
+        }
+    }
+}
+
+#[test]
 fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
     use crate::app::attachment::Attachment;
     let mut app = TuiApp::new(20, 12);

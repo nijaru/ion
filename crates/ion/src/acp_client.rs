@@ -29,6 +29,55 @@ fn images(paths: &[PathBuf]) -> io::Result<Vec<PromptBlock>> {
         .collect()
 }
 
+async fn attach_images(
+    first: &mut Vec<PromptBlock>,
+    load: impl FnOnce() -> io::Result<Vec<PromptBlock>> + Send + 'static,
+    stop: impl Future<Output = crate::Stop>,
+) -> Result<Option<crate::Stop>> {
+    // Tokio waits for spawn_blocking jobs at runtime shutdown. A stalled
+    // filesystem read must not keep this one-shot CLI process alive.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().spawn(move || {
+        let _ = tx.send(load());
+    })?;
+    tokio::select! {
+        biased;
+        reason = stop => Ok(Some(reason)),
+        images = rx => {
+            first.extend(images??);
+            Ok(None)
+        }
+    }
+}
+
+#[tokio::test]
+async fn shutdown_does_not_wait_for_a_blocked_image_read() -> Result<()> {
+    use crate::Stop;
+    use std::time::Duration;
+    for reason in [Stop::Timeout(1), Stop::Signal(130)] {
+        let (started, reading) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let mut first = Vec::new();
+        let load = move || {
+            let _ = started.send(());
+            let _ = blocked.recv_timeout(Duration::from_secs(5));
+            Ok(vec![PromptBlock::Text("late".into())])
+        };
+        let stopped = timeout(
+            Duration::from_secs(2),
+            attach_images(&mut first, load, async {
+                let _ = reading.await;
+                reason
+            }),
+        )
+        .await??;
+        release.send(())?;
+        assert!(stopped.is_some());
+        assert!(first.is_empty());
+    }
+    Ok(())
+}
+
 pub async fn run(mut args: AcpConnectArgs, cwd: Option<PathBuf>, json: bool) -> Result<u8> {
     let stop = shutdown(args.timeout)?;
     tokio::pin!(stop);
@@ -50,7 +99,11 @@ pub async fn run(mut args: AcpConnectArgs, cwd: Option<PathBuf>, json: bool) -> 
             prompts.push(Vec::new());
         }
         let paths = std::mem::take(&mut args.image);
-        prompts[0].extend(tokio::task::spawn_blocking(move || images(&paths)).await??);
+        if let Some(reason) =
+            attach_images(&mut prompts[0], move || images(&paths), &mut stop).await?
+        {
+            return reason.exit(MODE, Ok(()));
+        }
     }
     let cwd = workspace(cwd)?;
     let program = if args.program.is_relative()

@@ -97,40 +97,34 @@ impl Catalog {
         }
     }
 
-    pub(in crate::setup) fn read(&mut self, path: &Path) -> Option<Summary> {
-        let key = path.file_name()?.to_str();
+    pub(in crate::setup) fn read(&mut self, path: &Path) -> io::Result<Option<Summary>> {
+        let key = path.file_name().and_then(|name| name.to_str());
         let before = key.and_then(|_| Stamp::read(path));
-        if let Some(key) = key
-            && let Some(row) = self.rows.get_mut(key)
-            && Some(&row.stamp) == before.as_ref()
-        {
+        let cached = key.and_then(|key| self.rows.get_mut(key));
+        let known = cached.is_some();
+        if let Some(row) = cached {
+            // Retain the hint across failed scans, never the stale workspace
+            // or activity as evidence that the journal can be skipped.
             row.seen = true;
-            return Some(row.summary.clone());
+            if Some(&row.stamp) == before.as_ref() {
+                return Ok(Some(row.summary.clone()));
+            }
         }
         #[cfg(test)]
         {
             self.reads += 1;
         }
-        let listing = match SqliteHistory::discover(path) {
-            Ok(listing) => listing,
-            #[cfg(unix)]
-            Err(err) => {
-                // A known journal may be temporarily unreadable. Keep its old
-                // stamp so we retry, and only use the hint to refuse a switch.
-                use std::os::unix::fs::MetadataExt;
-                let row = self.rows.get_mut(key?)?;
-                let db = fs::symlink_metadata(path).ok()?;
-                if (db.dev(), db.ino()) != (row.stamp.dev, row.stamp.ino) {
-                    return None;
-                }
-                row.seen = true;
-                return Some(Summary {
-                    rev: Err(err.to_string()),
-                    ..row.summary.clone()
-                });
+        let Some(listing) = SqliteHistory::discover(path).map_err(io::Error::other)? else {
+            let generated = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(super::super::reopen::generated_id);
+            // A truncated journal may no longer have any recognizable schema.
+            // Its generated name or a prior listing still identifies a candidate.
+            if known || generated {
+                return Err(io::Error::other("unrecognized journal header"));
             }
-            #[cfg(not(unix))]
-            Err(_) => return None,
+            return Ok(None);
         };
         let summary = Summary {
             id: listing.session,
@@ -154,7 +148,7 @@ impl Catalog {
             );
             self.dirty = true;
         }
-        Some(summary)
+        Ok(Some(summary))
     }
 
     // Publish only complete scans. Concurrent scans can replace each other's

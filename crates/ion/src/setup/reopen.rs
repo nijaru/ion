@@ -162,7 +162,7 @@ fn bare_id(raw: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() || c == b'-')
 }
 
-fn generated_id(id: &str) -> bool {
+pub(super) fn generated_id(id: &str) -> bool {
     let id = id.strip_prefix(FORK_PREFIX).unwrap_or(id);
     uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
 }
@@ -271,7 +271,7 @@ fn lookup(
                 continue;
             }
             let session = if let Some(catalog) = &mut catalog {
-                let Some(row) = catalog.read(&path) else {
+                let Ok(Some(row)) = catalog.read(&path) else {
                     continue;
                 };
                 if matches!(scope, LookupScope::Roots) && row.delegated {
@@ -328,15 +328,16 @@ impl super::Setup {
             // to this journal, never the newest journal in the workspace.
             // A short selector is optional. Never make quitting wait for a full archive scan.
             let deadline = Instant::now() + Duration::from_millis(25);
-            if bare_id(&id)
+            let selector = format!("id:{id}");
+            if generated_id(&id)
                 && path.extension().is_some_and(|ext| ext == "db")
                 && path.parent() == home.sessions().canonicalize().ok().as_deref()
                 && matches!(
-                    lookup(&home, Path::new(&id), LookupScope::Verify(&|| Instant::now() >= deadline)),
+                    lookup(&home, Path::new(&selector), LookupScope::Verify(&|| Instant::now() >= deadline)),
                     Ok(Some((p, _))) if p == path
                 )
             {
-                return Some(format!("ion --session {id}"));
+                return Some(format!("ion --session {selector}"));
             }
             let path = path.to_str()?;
             if path.chars().any(char::is_control) {

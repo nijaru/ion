@@ -106,11 +106,12 @@ impl<Id: Eq + Clone> Picker<Id> {
         let Some(last) = self.rows.len().checked_sub(1) else {
             return;
         };
-        let i = self
-            .index
-            .unwrap_or(0)
-            .saturating_add_signed(delta)
-            .min(last);
+        // With no focus, the first step enters the list at row zero.
+        let i = match self.index {
+            Some(i) => i.saturating_add_signed(delta),
+            None => delta.saturating_sub(1).max(0) as usize,
+        }
+        .min(last);
         if Some(i) == self.index {
             return;
         }
@@ -242,6 +243,29 @@ impl<Id: Eq + Clone> Picker<Id> {
     pub fn invalidate_paint(&mut self) {
         self.choice.invalidate();
     }
+}
+
+#[test]
+fn down_from_no_selection_starts_at_the_first_row() {
+    let mut picker = Picker::default();
+    picker.reset(
+        (0..2)
+            .map(|id| PickerRow {
+                id,
+                label: id.to_string(),
+                available: true,
+            })
+            .collect(),
+        None,
+    );
+    picker.clear_selection();
+    picker.key(Key::Down);
+    assert_eq!(picker.position(), Some((1, 2)));
+    picker.clear_selection();
+    picker.scroll_by(1);
+    assert_eq!(picker.position(), Some((1, 2)));
+    picker.scroll_by(1);
+    assert_eq!(picker.position(), Some((2, 2)));
 }
 
 #[test]

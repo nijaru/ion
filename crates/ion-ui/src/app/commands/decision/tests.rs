@@ -61,11 +61,11 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
         let view = &menu.screen.request().unwrap().view;
         assert!(menu.picker.selected().is_none() && view.page > 0);
         let screen: String = frame.cells().iter().map(|c| c.ch).collect();
-        for line in view.lines.iter().skip(view.top).take(view.page) {
+        for (_, line) in view.lines.iter().skip(view.top).take(view.page) {
             assert!(screen.contains(line), "{line:?} missing in {screen:?}");
         }
         if view.top + view.page == view.len() {
-            for line in &view.lines {
+            for (_, line) in &view.lines {
                 shown.push_str(line.trim_end_matches('↪'));
             }
             break;
@@ -95,6 +95,11 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
         );
     }
     app.key(Key::Down);
+    let menu = app.session.menu.as_ref().unwrap();
+    assert_eq!(menu.picker.selected().unwrap().id, Choice::Deny);
+    let anchor = menu.screen.request().unwrap().view.anchor;
+    assert!(anchor > 0);
+    app.key(Key::Down);
     assert_eq!(
         app.session
             .menu
@@ -106,6 +111,17 @@ fn narrow_review_preserves_each_argument_and_distinguishes_literal_escapes() {
             .id,
         Choice::Allow
     );
+    for width in [40, 24] {
+        app.resize(width, 8);
+        let layout = app.dock_layout();
+        app.frame(&layout);
+        let menu = app.session.menu.as_ref().unwrap();
+        assert!(menu.picker.selected().is_none());
+        let view = &menu.screen.request().unwrap().view;
+        let row = view.lines.partition_point(|line| line.0 <= anchor) - 1;
+        assert!((view.top..view.top + view.page).contains(&row));
+    }
+    app.key(Key::Down);
     app.step(crate::TermEvent::MouseWheel(-1), None).unwrap();
     assert!(
         app.session
@@ -150,6 +166,60 @@ fn arrival_does_not_redirect_menu_input_or_queued_draft_keys() {
     assert!(app.session.menu.is_none());
     app.key(RESPOND);
     assert!(app.session.menu.as_ref().unwrap().query.is_empty());
+}
+
+#[test]
+fn question_reflow_keeps_the_same_source() {
+    let mut app = TuiApp::new(60, 12);
+    let mut prompt = question();
+    if let RequestKind::Question { text, .. } = &mut Arc::get_mut(&mut prompt.request).unwrap().kind
+    {
+        *text = "a long question ".repeat(100);
+    }
+    app.set_prompt(Some(prompt));
+    app.key(RESPOND);
+    let layout = app.dock_layout();
+    app.frame(&layout);
+    app.key(Key::PageDown);
+    let view = |app: &TuiApp| {
+        let view = &app
+            .session
+            .menu
+            .as_ref()
+            .unwrap()
+            .screen
+            .request()
+            .unwrap()
+            .view;
+        (view.lines[view.top].0, view.lines[view.top + 1].0)
+    };
+    let (at, _) = view(&app);
+    assert!(at > 0);
+    app.resize(31, 12);
+    let layout = app.dock_layout();
+    app.frame(&layout);
+    let (start, next) = view(&app);
+    assert!((start..next).contains(&at));
+}
+
+#[test]
+fn question_rejects_control_pastes_without_rewriting_the_reply() {
+    let mut app = TuiApp::new(60, 12);
+    app.set_prompt(Some(question()));
+    app.key(RESPOND);
+    app.key(Key::Char('a'));
+    for text in ["b\nc", "b\tc", "b\rc"] {
+        app.step(crate::TermEvent::Paste(text.into()), None)
+            .unwrap();
+        let menu = app.session.menu.as_ref().unwrap();
+        assert_eq!(menu.query, "a");
+        assert!(menu.warning.as_deref().unwrap().contains("one line"));
+    }
+    app.step(crate::TermEvent::Paste("b\u{a0}c".into()), None)
+        .unwrap();
+    let menu = app.session.menu.as_ref().unwrap();
+    assert_eq!(menu.query, "ab\u{a0}c");
+    assert!(menu.warning.is_none());
 }
 
 #[test]

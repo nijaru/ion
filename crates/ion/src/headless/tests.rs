@@ -230,6 +230,54 @@ async fn interruption_finishes_a_partial_frame_after_releasing_the_writer() {
 }
 
 #[tokio::test]
+async fn interruption_resumes_partial_plain_output_including_later_parts() {
+    let script = ScriptedProvider::new([Response {
+        parts: vec![
+            ContentPart::Text("first part".into()),
+            ContentPart::Text(" and second".into()),
+        ],
+        stop: StopReason::EndTurn,
+        usage: None,
+        response_id: None,
+    }]);
+    let session = Runtime::builder(
+        script,
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    let (mut rx, tx) = tokio::io::duplex(3);
+    let (cancel, stop) = tokio::sync::oneshot::channel();
+    let run = run_to(
+        session,
+        vec!["print".into()],
+        false,
+        false,
+        false,
+        tx,
+        async {
+            stop.await.unwrap();
+            Stop::Signal(130)
+        },
+    );
+    let read = async {
+        let mut bytes = vec![rx.read_u8().await.unwrap()];
+        cancel.send(()).unwrap();
+        rx.read_to_end(&mut bytes).await.unwrap();
+        bytes
+    };
+    let (result, bytes) = tokio::join!(run, read);
+    assert_eq!(result.unwrap(), 130);
+    assert_eq!(bytes, b"first part and second\n");
+}
+
+#[tokio::test]
 async fn tty_output_strips_terminal_controls_and_pipes_and_json_preserve_them() {
     for (tty, json) in [(true, false), (false, false), (true, true)] {
         let text = "start\x1b]52;c;base64\x07\x1b[2Jend";

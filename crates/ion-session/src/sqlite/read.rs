@@ -257,10 +257,30 @@ impl SqliteHistory {
 
     /// Read visibility and ordering at one cut. Recognizable but incompatible
     /// journals can block automatic continuation without yielding a history.
-    pub fn discover(path: &Path) -> Result<SessionListing, JournalError> {
+    /// `None` means no recognizable journal, not a failed or busy read.
+    pub fn discover(path: &Path) -> Result<Option<SessionListing>, JournalError> {
         let history = Self::connect(path, None, Duration::from_secs(5))?;
         let tx = history.snapshot()?;
-        let (meta, format) = raw_meta(&tx)?;
+        let (meta, format) = match raw_meta(&tx) {
+            Ok(meta) => meta,
+            Err(err) => {
+                // Classify on this same SQLite snapshot. Opening another file
+                // descriptor to sniff the header can release POSIX locks.
+                let recognizable = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('meta') WHERE name = 'session_id')
+                         OR EXISTS(SELECT 1 FROM sqlite_schema WHERE name IN ('fork_origin', 'delegation_origin'))",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                );
+                match recognizable {
+                    Ok(false) => return Ok(None),
+                    Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+                        return Ok(None);
+                    }
+                    _ => return Err(err),
+                }
+            }
+        };
         // The last recorded workspace can differ from the original one. If
         // we cannot decode that binding, the root is only a refusal hint.
         let (revision, workspace) = match meta.location(&tx) {
@@ -272,14 +292,14 @@ impl SqliteHistory {
             0 => name(&tx).map(|name| name.is_some()),
             turn => uint(turn).map(|_| true),
         };
-        Ok(SessionListing {
+        Ok(Some(SessionListing {
             session: meta.session,
             workspace,
             last_activity_ms: meta.last_activity_ms,
             delegated: matches!(origin, Ok(Some(_))),
             visible: !matches!(visible, Ok(false)),
             revision: check_format(format).and(origin).and(visible).and(revision),
-        })
+        }))
     }
 
     pub fn name(&self) -> Result<Option<String>, JournalError> {

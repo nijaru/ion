@@ -24,6 +24,14 @@ async fn invoke(cli: &Cli, args: &[&str], stdin: &str) -> Output {
     child.wait_with_output().await.unwrap()
 }
 
+#[tokio::test]
+async fn stdin_size_error_precedes_decoding_a_split_utf8_character() {
+    let text = format!("{}é", "a".repeat(1024 * 1024));
+    let out = invoke(&Cli::new(), &["--print"], &text).await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("stdin exceeds 1 MiB"));
+}
+
 fn answer(text: &str, reason: &str) -> [Value; 2] {
     [
         json!({"choices":[{"index":0,"delta":{"content":text}}]}),

@@ -178,8 +178,20 @@ impl Log {
         }
     }
 
+    pub(super) fn discard_search_paste(&mut self) -> bool {
+        if self.find.is_none() {
+            return false;
+        }
+        self.feedback = Some("Search unchanged · paste discarded");
+        true
+    }
+
     fn paste(&mut self, text: &str) -> bool {
-        self.find.as_mut().is_some_and(|s| s.paste(text))
+        let Some(find) = &mut self.find else {
+            return false;
+        };
+        self.feedback = find.paste(text).err();
+        true
     }
 
     pub fn take_copy(&mut self) -> Option<String> {
@@ -196,6 +208,12 @@ impl Log {
                 if let Some(hit) = find.step(by, last) {
                     self.go_to(hit);
                 }
+                return;
+            }
+            if let Key::Char(c) = key
+                && !c.is_control()
+            {
+                self.paste(c.encode_utf8(&mut [0; 4]));
                 return;
             }
             if find.input(key) {

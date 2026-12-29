@@ -211,6 +211,8 @@ async fn picker_uses_cached_efforts_and_reviews_a_streaming_turn() {
     })
     .await;
     tty.send("\x1b[B").await;
+    tty.until_visible("› Deny").await;
+    tty.send("\x1b[B").await;
     tty.until_visible("› Allow once").await;
     tty.send("\r").await;
     tty.until_idle("approved").await;
@@ -475,7 +477,7 @@ async fn handoff_stays_in_dirty_worktree_and_never_sends_a_draft() {
     tty.until_visible("Thinking (").await;
     tty.send("\r").await;
     tty.until_visible("Continue with recent context").await;
-    tty.send("\x1b[B\r").await;
+    tty.send("\x1b[F\r").await;
     tty.until_frame("start empty", |s| {
         s.contains("Model: antigravity/neon")
             && !s.contains("source question")
@@ -936,6 +938,8 @@ async fn failed_load_offers_history_or_explicit_new_conversation() {
             })
             .await;
             if error == "unsupported" {
+                tty.send("\x1b[B").await;
+                tty.until_visible("› View history").await;
                 tty.send("\x1b[B\r").await;
                 tty.until_visible("Model: lab/one").await;
             } else {

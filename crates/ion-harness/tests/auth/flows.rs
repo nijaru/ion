@@ -191,7 +191,7 @@ async fn device_pending_then_exchange_and_save_private_file() {
             conn,
             "200 OK",
             "application/json",
-            r#"{"device_auth_id":"device-id","usercode":"ABCD-1234","interval":"0"}"#,
+            r#"{"device_auth_id":"device-id","usercode":"ABCD-1234","interval":"1"}"#,
         )
         .await;
         for (status, body) in [

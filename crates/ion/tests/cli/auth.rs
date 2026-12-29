@@ -215,7 +215,7 @@ async fn busy_callback_port_with_no_stdin_fails_promptly() {
     let cli = Cli::new();
     let out = timeout(
         WAIT,
-        cli.cmd(["login", "openai-codex", "--no-browser"])
+        cli.cmd(["login", "--no-browser"])
             .env("ION_OAUTH_ISSUER", url(&issuer))
             .env(
                 "ION_OAUTH_CALLBACK_PORT",
@@ -239,7 +239,7 @@ async fn busy_callback_port_with_no_stdin_fails_promptly() {
 pub(super) async fn login_device(cli: &Cli) {
     let sock = listen().await;
     let issuer = url(&sock);
-    let mut cmd = cli.cmd(["login", "openai-codex", "--device-auth"]);
+    let mut cmd = cli.cmd(["login", "--device-auth"]);
     cmd.env("ION_OAUTH_ISSUER", &issuer);
     let (out, ()) = tokio::join!(run(&mut cmd), async {
         let (conn, _, body) = request(&sock, "/api/accounts/deviceauth/usercode").await;
@@ -248,7 +248,7 @@ pub(super) async fn login_device(cli: &Cli) {
             conn,
             "200 OK",
             "application/json",
-            &json!({"device_auth_id":DEVICE_ID,"user_code":"ONE-TIME","interval":0}).to_string(),
+            &json!({"device_auth_id":DEVICE_ID,"user_code":"ONE-TIME","interval":1}).to_string(),
         )
         .await;
         let (conn, _, body) = request(&sock, "/api/accounts/deviceauth/token").await;

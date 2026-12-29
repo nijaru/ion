@@ -35,13 +35,13 @@ enum RunError {
 const STDIN_LIMIT: u64 = 1024 * 1024;
 
 pub async fn with_stdin(mut args: Vec<String>) -> Result<Vec<String>> {
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     if !io::stdin().is_terminal() {
         stdio::stdin()?
             .take(STDIN_LIMIT + 1)
-            .read_to_string(&mut text)
+            .read_to_end(&mut bytes)
             .await?;
-        if text.len() as u64 > STDIN_LIMIT {
+        if bytes.len() as u64 > STDIN_LIMIT {
             return Err(clap::Error::raw(
                 clap::error::ErrorKind::InvalidValue,
                 "stdin exceeds 1 MiB",
@@ -49,7 +49,7 @@ pub async fn with_stdin(mut args: Vec<String>) -> Result<Vec<String>> {
             .into());
         }
     }
-    let text = text.trim_end_matches(['\r', '\n']);
+    let text = std::str::from_utf8(&bytes)?.trim_end_matches(['\r', '\n']);
     if !text.trim().is_empty() {
         if let Some(first) = args.first_mut() {
             if first.trim().is_empty() {
@@ -228,7 +228,7 @@ async fn drive(
                 *interrupted = Some(reason);
                 run.request_stop().await?;
                 let end = run.wait().await?;
-                // A blocked JSON pipe must not retain the writer lease during shutdown.
+                // A blocked pipe must not retain the writer lease during shutdown.
                 out.defer = true;
                 replay(session, out).await?;
                 end
@@ -367,9 +367,10 @@ impl<W: AsyncWrite + Unpin> Output<W> {
         if rec.seq <= self.seq {
             return Ok(());
         }
-        self.seq = rec.seq;
+        // Stage the whole record, including filter and deduplication state,
+        // before the first cancellable write. Replay resumes at the next record.
         if self.json {
-            self.event(Event::Committed { record: &rec }).await?;
+            self.queue(Event::Committed { record: &rec })?;
         } else if let Entry::AgentProgress {
             update: ion_session::AgentUpdate::Text(text),
             ..
@@ -377,47 +378,54 @@ impl<W: AsyncWrite + Unpin> Output<W> {
         {
             // Agent chunks are already durable. Stream once, including across
             // replay catch-up; the final assistant entry repeats this text.
-            self.text(text, !self.streaming_agent).await?;
+            self.text(text, !self.streaming_agent);
             self.streaming_agent = true;
-            tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.flush()).await??;
         } else if let Entry::AssistantCommitted { msg, .. } = &rec.entry {
-            if std::mem::take(&mut self.streaming_agent) {
-                return Ok(());
-            }
-            let mut separated = false;
-            for part in &msg.parts {
-                if let ContentPart::Text(text) | ContentPart::ResponsesText { text, .. } = part {
-                    separated |= self.text(text, !separated).await?;
+            if !std::mem::take(&mut self.streaming_agent) {
+                let mut separated = false;
+                for text in msg.parts.iter().filter_map(ContentPart::text) {
+                    separated |= self.text(text, !separated);
                 }
             }
-            tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.flush()).await??;
         } else if matches!(
             rec.entry,
             Entry::TurnEnded { .. } | Entry::AgentInterrupted { .. }
         ) {
             self.streaming_agent = false;
         }
+        self.seq = rec.seq;
+        if !self.defer && !self.frame.is_empty() {
+            tokio::time::timeout(OUTPUT_TIMEOUT, self.complete_frame()).await??;
+            if !self.json {
+                tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.flush()).await??;
+            }
+        }
         Ok(())
     }
 
-    async fn text(&mut self, text: &str, first: bool) -> Result<bool> {
+    fn text(&mut self, text: &str, first: bool) -> bool {
         let filtered = self.filter.as_mut().map(|f| f.strip(text));
         let text = filtered.as_deref().unwrap_or(text);
         if text.is_empty() {
-            return Ok(false);
+            return false;
         }
         if first && self.newline {
-            tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.write_all(b"\n")).await??;
+            self.frame.push(b'\n');
         }
-        tokio::time::timeout(OUTPUT_TIMEOUT, self.stdout.write_all(text.as_bytes())).await??;
+        self.frame.extend_from_slice(text.as_bytes());
         self.newline = !text.ends_with('\n');
-        Ok(true)
+        true
+    }
+
+    fn queue(&mut self, event: Event<'_>) -> Result<()> {
+        serde_json::to_writer(&mut self.frame, &event)?;
+        self.frame.push(b'\n');
+        Ok(())
     }
 
     async fn event(&mut self, event: Event<'_>) -> Result<()> {
         if self.json {
-            serde_json::to_writer(&mut self.frame, &event)?;
-            self.frame.push(b'\n');
+            self.queue(event)?;
             if !self.defer {
                 tokio::time::timeout(OUTPUT_TIMEOUT, self.complete_frame()).await??;
             }
@@ -459,9 +467,10 @@ impl<W: AsyncWrite + Unpin> Output<W> {
 
     async fn finish(&mut self) -> io::Result<()> {
         if self.newline {
-            self.stdout.write_all(b"\n").await?;
+            self.frame.push(b'\n');
             self.newline = false;
         }
+        self.complete_frame().await?;
         self.stdout.flush().await
     }
 }

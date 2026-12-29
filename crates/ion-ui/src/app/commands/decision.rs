@@ -111,7 +111,9 @@ pub(in crate::app) fn prose(text: &str) -> String {
 
 #[derive(Default)]
 pub(in crate::app) struct RequestView {
-    lines: Vec<String>,
+    // Byte offsets in the escaped source, excluding soft-wrap markers.
+    lines: Vec<(usize, String)>,
+    anchor: usize,
     top: usize,
     page: usize,
 }
@@ -121,7 +123,7 @@ impl RequestView {
         let text = prose(text);
         let width = content_width(width).saturating_sub(2).max(1);
         let lines = crate::view::flow(&text, width)
-            .map(|r| text[r].to_owned())
+            .map(|r| (r.start, text[r].to_owned()))
             .collect();
         Self {
             lines,
@@ -140,6 +142,7 @@ impl RequestView {
         // Quote strings BEFORE escaping non-ASCII, so literal backslashes and
         // controls cannot masquerade as one another. Mark soft wraps explicitly;
         // word wrapping would discard significant spaces in commands and paths.
+        let mut offset = 0;
         let mut field = |line: String| {
             let mut ascii = String::new();
             for c in line.chars() {
@@ -152,17 +155,20 @@ impl RequestView {
             let mut rest = ascii.as_str();
             while rest.len() > usize::from(w) {
                 let (part, tail) = rest.split_at(usize::from(w.saturating_sub(1).max(1)));
-                view.lines.push(format!("{part}↪"));
+                view.lines.push((offset, format!("{part}↪")));
+                offset += part.len();
                 rest = tail;
             }
-            view.lines.push(rest.to_owned());
+            view.lines.push((offset, rest.to_owned()));
+            offset += rest.len() + 1;
         };
         match &request.kind {
             RequestKind::Question { text, .. } => {
                 field(format!("Workspace: {:?}", request.cwd));
                 let text = prose(text);
-                view.lines
-                    .extend(crate::view::flow(&text, w).map(|r| text[r].into()));
+                view.lines.extend(
+                    crate::view::flow(&text, w).map(|r| (offset + r.start, text[r].into())),
+                );
             }
             RequestKind::Approval { call, reason } => {
                 field(format!("Tool: {:?}  Reason: {reason:?}", call.tool));
@@ -192,18 +198,30 @@ impl RequestView {
         self.page > 0 && self.top + self.page >= self.len()
     }
 
+    fn reflow(&mut self, mut next: Self) {
+        // Preserve the requested byte even if a taller page needs padding
+        // above it. Repeated resizes must not drift toward the beginning.
+        next.anchor = self.anchor;
+        next.top = next
+            .lines
+            .partition_point(|(at, _)| *at <= self.anchor)
+            .saturating_sub(1);
+        *self = next;
+    }
+
     pub(in crate::app) fn scroll(&mut self, delta: isize) {
         self.top = self
             .top
             .saturating_add_signed(delta)
-            .min(self.len().saturating_sub(self.page));
+            .min(self.len().saturating_sub(self.page.max(1)));
+        self.anchor = self.lines.get(self.top).map_or(0, |line| line.0);
     }
 
     pub(in crate::app) fn paint(&mut self, frame: &mut Frame, area: Range<u16>) {
         self.page = area.len();
-        self.scroll(0);
+        self.top = self.top.min(self.len().saturating_sub(self.page));
         let x = margin(frame.size().0);
-        for (y, line) in area.clone().zip(&self.lines[self.top..]) {
+        for (y, (_, line)) in area.clone().zip(&self.lines[self.top..]) {
             frame.put_str(x + 2, y, line, Style::default());
         }
         if !area.is_empty() {
@@ -279,9 +297,9 @@ impl TuiApp {
     pub(in crate::app) fn reflow_request(&mut self) {
         if let Some(menu) = &mut self.session.menu
             && let MenuScreen::Handoff(h) = &mut menu.screen
-            && h.view.is_some()
+            && let Some(view) = &mut h.view
         {
-            h.view = Some(RequestView::excerpt(&h.excerpt, self.ui.size.0));
+            view.reflow(RequestView::excerpt(&h.excerpt, self.ui.size.0));
         }
         if let Some(menu) = &mut self.session.menu
             && let Some(request) = menu.screen.request_mut()
@@ -291,7 +309,9 @@ impl TuiApp {
                 .as_ref()
                 .filter(|p| p.id() == request.id)
         {
-            request.view = RequestView::new(&prompt.request, self.ui.size.0);
+            request
+                .view
+                .reflow(RequestView::new(&prompt.request, self.ui.size.0));
             menu.reset_review(self.ui.size);
         }
     }
@@ -332,7 +352,7 @@ impl TuiApp {
         }
         let view = &mut request.view;
         let page = view.page as isize;
-        if review {
+        if review && !(matches!(key, Key::Up | Key::Down) && view.at_end()) {
             menu.picker.clear_selection();
         }
         match key {

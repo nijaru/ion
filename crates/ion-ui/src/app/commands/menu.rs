@@ -415,9 +415,21 @@ impl Menu {
         }
         const MAX: usize = 4096;
         let before = self.query.len();
-        if matches!(self.screen, Question(_)) && text.len() > MAX - before {
-            self.picker.key(Key::Home);
-            self.warning = Some("Reply exceeds 4096 bytes · edit before sending".into());
+        if matches!(self.screen, Question(_)) {
+            let error = if text.len() > MAX - before {
+                Some("Reply exceeds 4096 bytes")
+            } else if text.chars().any(char::is_control) {
+                Some("Reply needs one line without tabs or controls")
+            } else {
+                None
+            };
+            if let Some(error) = error {
+                self.picker.key(Key::Home);
+                self.warning = Some(format!("{error} · edit before sending"));
+            } else if !text.is_empty() {
+                self.query.push_str(text);
+                self.query_changed();
+            }
             return;
         }
         let mut chars = text.chars().peekable();

@@ -20,7 +20,7 @@ pub fn navigate(
     Some(match key {
         Key::Up if selected == Some(0) => last,
         Key::Up => index.saturating_sub(1),
-        Key::Down if selected == Some(last) => 0,
+        Key::Down if selected.is_none() || selected == Some(last) => 0,
         Key::Down => (index + 1).min(last),
         Key::PageUp => index.saturating_sub(page),
         Key::PageDown => index.saturating_add(page).min(last),

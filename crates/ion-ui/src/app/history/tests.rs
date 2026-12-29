@@ -790,6 +790,48 @@ fn screen(app: &mut TuiApp) -> String {
 }
 
 #[test]
+fn both_find_bars_reject_bad_pastes_without_searching_a_prefix() {
+    for log in [false, true] {
+        let mut app = TuiApp::new(80, 8);
+        capture(&mut app, 6);
+        app.set_mode(Mode::Viewer);
+        if log {
+            keys(&mut app, b"o");
+        }
+        keys(&mut app, b"\x1b[102;6uold");
+        for text in ["a\tb".into(), "a\nb".into(), "é".repeat(511)] {
+            app.step(crate::TermEvent::Paste(text), None).unwrap();
+            assert!(screen(&mut app).contains("Search unchanged"));
+        }
+        app.step(crate::TermEvent::PasteTooLarge, None).unwrap();
+        assert!(screen(&mut app).contains("Search unchanged · paste discarded"));
+        app.step(crate::TermEvent::Paste("new".into()), None)
+            .unwrap();
+        assert!(screen(&mut app).contains("Search: oldnew_"));
+    }
+}
+
+#[test]
+fn pasted_log_search_replaces_copy_feedback() {
+    use crate::Pointer::*;
+    let mut app = TuiApp::new(80, 8);
+    capture(&mut app, 6);
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"o\x1b[102;6u");
+    let log = app.session.log.as_mut().unwrap();
+    log.loaded(&log.request().unwrap().clone(), Ok("needle".into()));
+    log.paint(&mut crate::Frame::new(80, 8));
+    for (kind, x) in [(Down, 0), (Drag, 5), (Up, 5)] {
+        log.pointer(kind, x, 1, (80, 8));
+    }
+    assert_eq!(log.take_copy().as_deref(), Some("needle"));
+    assert!(screen(&mut app).contains("Clipboard copy requested"));
+    app.step(crate::TermEvent::Paste("needle".into()), None)
+        .unwrap();
+    assert!(screen(&mut app).contains("Search: needle_"));
+}
+
+#[test]
 fn history_and_output_keep_focus_over_a_busy_draft() {
     let mut app = TuiApp::new(80, 8);
     capture(&mut app, 2 * log::PAGE + 1);

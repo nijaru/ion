@@ -29,6 +29,7 @@ struct Committed {
 pub(super) struct Search {
     // History has one transient header slot; feedback yields to the next input.
     feedback: Option<String>,
+    query_error: Option<&'static str>,
     query: String,
     jump: bool,
     steps: isize,
@@ -112,7 +113,7 @@ impl Search {
     }
 
     pub fn header(&self, w: u16) -> String {
-        if let Some(msg) = &self.feedback {
+        if let Some(msg) = self.feedback.as_deref().or(self.query_error) {
             return crate::display::clip(msg, w);
         }
         let at = self.hit().map_or(0, |_| self.selected + 1);
@@ -136,12 +137,14 @@ impl Search {
     }
 
     fn insert(&mut self, text: &str) {
-        if query::insert(&mut self.query, text) {
-            self.query_changed();
+        match query::insert(&mut self.query, text) {
+            Ok(()) => self.query_changed(),
+            Err(msg) => self.query_error = Some(msg),
         }
     }
 
     fn query_changed(&mut self) {
+        self.query_error = None;
         self.scanned = None;
         self.full = None;
         self.restore = None;
@@ -295,6 +298,17 @@ impl TuiApp {
             feedback: Some(msg.into()),
             ..Search::default()
         });
+    }
+
+    pub(super) fn discard_search_paste(&mut self) -> bool {
+        if let Some(log) = &mut self.session.log {
+            return log.discard_search_paste();
+        }
+        if let Some(search) = &mut self.session.search {
+            search.query_error = Some("Search unchanged · paste discarded");
+            return true;
+        }
+        false
     }
 
     pub(super) fn paste_search(&mut self, text: &str) -> bool {
@@ -485,6 +499,7 @@ impl TuiApp {
         let Some(search) = &mut self.session.search else {
             return false;
         };
+        search.query_error = None;
         match key {
             key if Shortcut::Back.matches(key) => self.close_search(),
             Key::Backspace => {

@@ -191,6 +191,8 @@ async fn review() {
     tty.send(OPEN).await;
     tty.until_visible("Allow once").await;
     tty.send("\x1b[B").await;
+    tty.until_visible("› Deny").await;
+    tty.send("\x1b[B").await;
     tty.until_visible("› Allow once").await;
     tty.send(BACK).await;
     tty.until_visible("Alt+R review · bash").await;

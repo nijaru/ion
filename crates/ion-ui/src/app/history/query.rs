@@ -3,15 +3,15 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::shortcuts::Shortcut;
 use crate::display::{clip_left, width};
 
-pub(super) fn insert(query: &mut String, text: &str) -> bool {
-    let before = query.len();
-    for c in text.chars().take_while(|c| !c.is_control()) {
-        if query.len() + c.len_utf8() > 1024 {
-            break;
-        }
-        query.push(c);
+pub(super) fn insert(query: &mut String, text: &str) -> Result<(), &'static str> {
+    if query.len() + text.len() > 1024 {
+        return Err("Search unchanged · limit 1024 bytes");
     }
-    before != query.len()
+    if text.chars().any(char::is_control) {
+        return Err("Search unchanged · use one line without tabs or controls");
+    }
+    query.push_str(text);
+    Ok(())
 }
 
 // Transcript and saved-log search have different scanners but the same

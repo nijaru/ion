@@ -21,13 +21,14 @@ pub(super) struct Listed {
 
 struct Candidate {
     path: PathBuf,
-    summary: Summary,
+    summary: io::Result<Summary>,
     modified: SystemTime,
 }
 
 impl Candidate {
     fn target(self) -> io::Result<SessionTarget> {
-        let rev = self.summary.rev.map_err(|err| {
+        let summary = self.summary?;
+        let rev = summary.rev.map_err(|err| {
             io::Error::other(format!(
                 "Cannot continue {}: {err}; use --session PATH to choose another journal",
                 self.path.display()
@@ -35,10 +36,10 @@ impl Candidate {
         })?;
         Ok(SessionTarget {
             path: self.path,
-            id: self.summary.id,
+            id: summary.id,
             rev,
             named: false,
-            workspace: self.summary.workspace,
+            workspace: summary.workspace,
         })
     }
 }
@@ -96,13 +97,16 @@ fn candidates(
         if path.extension().is_none_or(|ext| ext != "db") || !file.file_type()?.is_file() {
             continue;
         }
-        let Some(summary) = catalog.read(&path) else {
-            continue;
+        let summary = match catalog.read(&path) {
+            Ok(None) => continue,
+            Ok(Some(summary)) if summary.delegated || !summary.visible => continue,
+            Ok(Some(summary)) => Ok(summary),
+            Err(err) => Err(io::Error::other(format!(
+                "Cannot continue: could not verify {}: {err}; use --session PATH to choose a journal",
+                path.display()
+            ))),
         };
-        if summary.delegated || !summary.visible {
-            continue;
-        }
-        if let Some(cwd) = &cwd {
+        if let (Some(cwd), Ok(summary)) = (&cwd, &summary) {
             let Some(saved) = &summary.workspace else {
                 continue;
             };
@@ -114,13 +118,15 @@ fn candidates(
             }
         }
         let modified = match summary
-            .activity
+            .as_ref()
+            .ok()
+            .and_then(|s| s.activity)
             .and_then(|t| UNIX_EPOCH.checked_add(Duration::from_millis(t.0)))
         {
             Some(time) => time,
             None => {
-                // Named, empty journals have no turn clock. A rename may only
-                // be in the WAL; empty WALs created by readers don't count.
+                // Unreadable and named empty journals have no usable turn
+                // clock. A write may only be in the WAL; ignore empty WALs.
                 let db = file.metadata()?.modified()?;
                 match fs::symlink_metadata(path.with_extension("db-wal")) {
                     Ok(wal) if wal.is_file() && wal.len() != 0 => db.max(wal.modified()?),
@@ -138,6 +144,9 @@ fn candidates(
         return Err(io::ErrorKind::Interrupted.into());
     }
     catalog.finish();
-    rows.sort_unstable_by(|a, b| (b.modified, &b.path).cmp(&(a.modified, &a.path)));
+    // An unverified entry tied for newest must block automatic selection.
+    rows.sort_unstable_by(|a, b| {
+        (b.modified, b.summary.is_err(), &b.path).cmp(&(a.modified, a.summary.is_err(), &a.path))
+    });
     Ok(rows)
 }
