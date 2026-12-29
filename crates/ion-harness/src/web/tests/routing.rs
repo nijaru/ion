@@ -137,7 +137,12 @@ async fn parallel_is_one_request_with_exact_product_and_policy() {
                 }}
             })
         );
-        let view = out.unwrap().model_view;
+        let out = out.unwrap();
+        assert_eq!(
+            out.evidence.preview().unwrap(),
+            format!("1 result · parallel/{product} · 2 queries · 1 warning · 0ms")
+        );
+        let view = out.model_view;
         assert!(
             view.contains("Applied: max_results, mode, domains, date_range, batch, objective")
                 && view.contains("Request ID: abc")
@@ -146,6 +151,38 @@ async fn parallel_is_one_request_with_exact_product_and_policy() {
         );
     }
 }
+#[tokio::test(start_paused = true)]
+async fn summaries_only_count_warnings_and_report_provider_costs() {
+    let search = bind(&["exa/lite"], true);
+    let url = format!(
+        "https://docs.org/{}",
+        "a".repeat(8192 - "https://docs.org/".len())
+    );
+    let mut reply = json!({
+        "costDollars":{"total":0.007}, "usage":{"total_tokens":123},
+        "results":[{"url":url, "title":"Warning: $777", "costUsd":777}, {"url":format!("{url}a")}]
+    });
+    let request = json!({"query":"Warning: 11 queries"});
+    let (_, out) = script(&search, request.clone(), vec![response(200, reply.clone())]).await;
+    let out = out.unwrap();
+    assert!(out.model_view.contains(&format!("<{url}>")));
+    assert_eq!(
+        out.evidence.preview(),
+        Some("1 result · exa/lite · $0.007 · 1 warning · 0ms")
+    );
+    reply["results"].as_array_mut().unwrap().pop();
+    reply["costDollars"] = json!({"total":"$0.99"});
+    let response = http::Response::builder()
+        .header("x-ratelimit-remaining", "3")
+        .body(reply.to_string())
+        .unwrap()
+        .into();
+    let (_, out) = script(&search, request, vec![response]).await;
+    let out = out.unwrap();
+    assert!(out.model_view.contains("Usage: rate limits"));
+    assert_eq!(out.evidence.preview(), Some("1 result · exa/lite · 0ms"));
+}
+
 #[tokio::test]
 async fn redundant_objectives_are_omitted_without_losing_mode_hints() {
     for (id, query, objective) in [
@@ -254,7 +291,7 @@ async fn exa_filters_dates_domains_and_merges_before_limit() {
         out.evidence
             .preview()
             .unwrap()
-            .starts_with("2 results · exa/lite")
+            .starts_with("2 results · exa/lite · $0 · 3 warnings · ")
     );
 }
 #[tokio::test(start_paused = true)]

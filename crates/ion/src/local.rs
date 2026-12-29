@@ -6,8 +6,8 @@ use std::{
 use ion_harness::{
     auth::{AuthStatus, CODEX_PROVIDER_ID},
     config::{
-        CompactionSettings, Credential, IonHome, PROVIDERS, Provider, Route, UiSettings,
-        WorktreeSettings,
+        CompactionSettings, Credential, IonHome, PROVIDERS, Provider, Route, SearchProvider,
+        SearchSettings, UiSettings, WorktreeSettings,
     },
 };
 use ion_session::{Seq, SqliteHistory};
@@ -197,7 +197,13 @@ pub fn config(json: bool) -> Result<()> {
     }
 
     #[derive(Serialize)]
-    struct Effective {
+    struct SearchResolution<'a> {
+        provider: Option<SearchProvider>,
+        status: &'a str,
+    }
+    #[derive(Serialize)]
+    struct Effective<'a> {
+        search: Vec<SearchResolution<'a>>,
         context_window: Option<u64>,
         context_window_source: &'static str,
         tools: Vec<String>,
@@ -211,7 +217,8 @@ pub fn config(json: bool) -> Result<()> {
         route_error: Option<String>,
         cache_retention: ion_ai::CacheRetention,
         compaction: CompactionSettings,
-        effective: Effective,
+        search: &'a SearchSettings,
+        effective: Effective<'a>,
         ui: UiSettings,
         worktree: WorktreeSettings,
         enabled_models: &'a [String],
@@ -244,6 +251,7 @@ pub fn config(json: bool) -> Result<()> {
     } else {
         (None, "unknown")
     };
+    let search = ion_harness::SearchStatus::configured(&home, &cfg);
     let report = Report {
         path: &path,
         saved: path.is_file(),
@@ -255,7 +263,17 @@ pub fn config(json: bool) -> Result<()> {
         compaction: cfg.compaction,
         subagents: tools.iter().any(|name| name == "subagent"),
         agent_compaction: tools.iter().any(|name| name == "compact"),
+        search: &cfg.search,
         effective: Effective {
+            search: cfg
+                .search
+                .providers()
+                .iter()
+                .map(|route| SearchResolution {
+                    provider: search.resolved(route),
+                    status: search.availability(route),
+                })
+                .collect(),
             context_window,
             context_window_source,
             tools,
@@ -298,6 +316,7 @@ pub fn config(json: bool) -> Result<()> {
         }
         let c = report.compaction;
         writeln!(out, "Selected tools: {}", fields(&report.effective.tools))?;
+        writeln!(out, "Search providers: {}", field(&search.chain()))?;
         writeln!(out, "Subagents: {}", enabled(report.subagents))?;
         writeln!(
             out,

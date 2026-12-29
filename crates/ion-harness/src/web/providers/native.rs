@@ -211,7 +211,9 @@ fn codex(root: &Value, sources: &mut Sources) -> Result<(), ToolError> {
         regex::Regex::new(r"(?i)https?://[^\s<>\]]+").unwrap_or_else(|_| unreachable!())
     });
     let output = root["output"].as_str().unwrap_or_default();
-    for m in URL.find_iter(&output[..output.floor_char_boundary(output.len().min(8192))]) {
+    // Limit where links can start, not where they end: a cut URL could
+    // otherwise look like a valid source at the scan boundary.
+    for m in URL.find_iter(output).take_while(|m| m.start() < 8192) {
         let mut url = m
             .as_str()
             .trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"', '`', '}']);

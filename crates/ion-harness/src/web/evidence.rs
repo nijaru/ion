@@ -1,6 +1,6 @@
 use super::{
     failed,
-    providers::Ranking,
+    providers::{Metadata, Ranking},
     public_url,
     search::{Mode, Request, instant},
 };
@@ -76,7 +76,7 @@ pub(super) struct Report {
     pub provider: Provider,
     pub ranking: Ranking,
     pub attempted: Vec<&'static str>,
-    pub notes: Vec<String>,
+    pub warnings: Vec<String>,
     pub request_id: Option<String>,
     pub elapsed: Duration,
     pub results: Vec<Hit>,
@@ -157,24 +157,24 @@ impl Report {
         }
         self.results = unique;
         if discarded > 0 {
-            self.notes
+            self.warnings
                 .push(format!("Discarded {discarded} malformed results"))
         }
         if filtered > 0 {
-            self.notes.push(format!(
+            self.warnings.push(format!(
                 "Removed {filtered} results outside requested domains or dates"
             ))
         }
         if r.date_range.any() && self.results.iter().any(|h| h.published.is_none()) {
-            self.notes
+            self.warnings
                 .push("Could not verify publication dates of undated results".into())
         }
         if r.objective.is_some() && !self.ranking.objective {
-            self.notes
+            self.warnings
                 .push("Ranking objective not supported by this provider".into())
         }
         if r.mode != Mode::Auto && !self.ranking.mode {
-            self.notes
+            self.warnings
                 .push("Requested ranking mode not supported by this provider".into())
         }
         if p == Provider::DeepSeek
@@ -183,13 +183,13 @@ impl Report {
                 .flatten()
                 .any(|s| s.contains('T'))
         {
-            self.notes
+            self.warnings
                 .push("Day-level search; exact times checked locally when reported".into())
         }
         Ok(())
     }
 
-    pub fn render(self, r: &Request, cap: usize) -> ToolOutput {
+    pub fn render(self, r: &Request, meta: &Metadata, cap: usize) -> ToolOutput {
         let id = self.provider.id();
         let ms = self.elapsed.as_millis();
         let mut view = format!("Untrusted search results · Provider: {id} ({ms}ms)");
@@ -226,12 +226,10 @@ impl Report {
         if self.attempted.len() > 1 {
             add(format!("\nAttempted: {}", self.attempted.join(" → ")))
         }
-        for note in self.notes.iter().take(24) {
-            if note.starts_with("Usage:") {
-                add(format!("\n{note}"))
-            } else {
-                add(format!("\nWarning: {note}"))
-            }
+        let usage = meta.usage_notes();
+        let warnings = self.warnings.iter().map(|s| format!("Warning: {s}"));
+        for note in usage.into_iter().chain(warnings).take(24) {
+            add(format!("\n{note}"));
         }
         let mut applied = vec!["max_results"];
         if self.ranking.mode {
@@ -308,10 +306,22 @@ impl Report {
         if clipped && view.starts_with("Untrusted search results") {
             view.replace_range(.."Untrusted search results".len(), "Untrusted · truncated");
         }
-        let summary = format!(
-            "{status} · {id} · {ms}ms{}",
-            if clipped { " · truncated" } else { "" }
-        );
+        let mut summary = format!("{status} · {id}");
+        if r.query.len() > 1 {
+            summary.push_str(&format!(" · {} queries", r.query.len()));
+        }
+        if let Some(cost) = meta.cost_usd() {
+            summary.push_str(&format!(" · ${cost}"));
+        }
+        match self.warnings.len() {
+            0 => (),
+            1 => summary.push_str(" · 1 warning"),
+            n => summary.push_str(&format!(" · {n} warnings")),
+        }
+        summary.push_str(&format!(" · {ms}ms"));
+        if clipped {
+            summary.push_str(" · truncated");
+        }
         ToolOutput {
             model_view: view,
             evidence: ToolEvidence::summary(summary),

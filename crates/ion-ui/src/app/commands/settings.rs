@@ -357,7 +357,7 @@ impl TuiApp {
         match edit {
             SearchEdit::Save => {
                 match SearchSettings::new(draft.clone()) {
-                    Err(err) => menu.warning = Some(err.into()),
+                    Err(err) => menu.warning = Some(err),
                     Ok(settings) => {
                         if settings != saved.settings {
                             self.session.actions.push_back(Action::SetSearch(settings))
@@ -381,6 +381,18 @@ impl TuiApp {
         menu.all_rows = route_rows(draft, saved);
         menu.filter(selected);
     }
+}
+
+#[test]
+fn search_picker_offers_implemented_routes_even_without_credentials() {
+    let rows = route_rows(&[], &SearchStatus::default());
+    let offered = |id| {
+        rows.iter().any(|row| {
+            row.available && matches!(&row.id, Choice::SearchRoute(r) if r.provider().id() == id)
+        })
+    };
+    assert!(offered("exa/lite") && offered("native") && offered("x"));
+    assert!(!offered("xai") && !offered("xai-x") && !offered("cloudflare"));
 }
 
 fn route_rows(draft: &[SearchRoute], saved: &SearchStatus) -> Vec<PickerRow<Choice>> {

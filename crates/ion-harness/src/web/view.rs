@@ -249,15 +249,16 @@ pub(super) fn render(
         return Err(small());
     }
     let note = if more { " · more available" } else { "" };
-    let mut summary = format!(
-        "{} · {format} · {}ms{note}",
+    let warning = if extraction.warning.is_some() {
+        " · 1 warning"
+    } else {
+        ""
+    };
+    let summary = format!(
+        "{} · {format}{warning} · {}ms{note}",
         doc.status,
         start.elapsed().as_millis()
     );
-    if let Some(warning) = extraction.warning {
-        summary.push_str(" · Warning: ");
-        summary.push_str(warning);
-    }
     Ok(ToolOutput {
         model_view: header,
         evidence: ToolEvidence::summary(summary),

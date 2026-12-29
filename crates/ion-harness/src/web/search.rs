@@ -522,10 +522,10 @@ impl Search {
                 }
             };
             let request_id = meta.request_id()?.map(str::to_owned);
-            let mut notes = meta.notes();
-            notes.extend(history.earlier.iter().cloned());
+            let mut warnings = Vec::from_iter(meta.retry_warning());
+            warnings.extend(history.earlier.iter().cloned());
             let mut results = match model {
-                Some(adapter) => native::parse(adapter, &payload, &mut notes)?,
+                Some(adapter) => native::parse(adapter, &payload, &mut warnings)?,
                 None => providers::parse(p, &payload).map_err(malformed)?,
             };
             // Reject reflected credentials before any link probes, clipping,
@@ -540,14 +540,17 @@ impl Search {
                 provider: p,
                 ranking,
                 attempted: attempted.iter().map(|(p, _)| p.id()).collect(),
-                notes,
+                warnings,
                 request_id,
                 elapsed: start.elapsed(),
                 results,
             };
             report.normalize(r).map_err(malformed)?;
-            let out = report.render(r, ctx.byte_budget.min(45_000));
-            if meta.reflected(|key| out.model_view.contains(key)) {
+            let out = report.render(r, meta, ctx.byte_budget.min(45_000));
+            if meta.reflected(|key| {
+                out.model_view.contains(key)
+                    || out.evidence.preview().is_some_and(|s| s.contains(key))
+            }) {
                 return Err(failed("Unsafe search response"));
             }
             return Ok(out);

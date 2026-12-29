@@ -103,13 +103,15 @@ fn html_charset(bytes: &[u8]) -> Option<&[u8]> {
     )
 }
 
+pub(super) const MAX_URL_CHARS: usize = 8_192;
+
 pub(super) fn public_url(raw: &str) -> Result<Url, ToolError> {
     let bad = || {
         ToolError::InvalidArgs(
             "Expected a public HTTP(S) URL without credentials or custom ports".into(),
         )
     };
-    if raw.len() > 4096 || raw.chars().any(char::is_control) {
+    if raw.chars().nth(MAX_URL_CHARS).is_some() || raw.chars().any(char::is_control) {
         return Err(bad());
     }
     let mut url = Url::parse(raw).map_err(|_| bad())?;
@@ -148,7 +150,7 @@ pub(super) fn public_url(raw: &str) -> Result<Url, ToolError> {
     }
     url.set_fragment(None);
     // A serialized (percent-encoded) URL must itself be valid continuation input.
-    if url.as_str().len() > 4096 {
+    if url.as_str().len() > MAX_URL_CHARS {
         return Err(bad());
     }
     Ok(url)

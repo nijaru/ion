@@ -83,7 +83,7 @@ pub(super) fn plan(p: Provider, r: &Request) -> Result<Plan, &'static str> {
     if r.query.len() > 1 && !p.batch() {
         return Err("requires one query");
     }
-    if r.x.is_some() != matches!(p, X | XaiX) {
+    if r.x.is_some() != (p == X) {
         return Err(if r.x.is_some() {
             "not an X search route"
         } else {
@@ -103,8 +103,6 @@ pub(super) fn plan(p: Provider, r: &Request) -> Result<Plan, &'static str> {
         Firecrawl => firecrawl::plan(r),
         Brave => brave::plan(r),
         X => x::plan(r),
-        Xai | XaiX => Err("native search adapter unavailable"),
-        Cloudflare => Err("gateway adapter unavailable"),
         _ => p.adapter().ok_or("no search adapter")?.plan(r),
     }
 }

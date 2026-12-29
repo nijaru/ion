@@ -1,4 +1,5 @@
 use super::{Hit, Provider, Sources, ToolError, Url, Value, failed, json, rows, source};
+use crate::web::transport::MAX_URL_CHARS;
 
 fn malformed() -> ToolError {
     failed("Malformed OpenAI search response")
@@ -75,7 +76,7 @@ pub(in crate::web) fn decode(
 }
 
 fn clean(mut hit: Hit) -> Hit {
-    if hit.url.len() <= 4096
+    if hit.url.chars().nth(MAX_URL_CHARS).is_none()
         && hit.url.contains("utm_source")
         && let Ok(mut url) = Url::parse(&hit.url)
         && url

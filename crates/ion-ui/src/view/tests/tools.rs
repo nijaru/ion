@@ -40,8 +40,8 @@ fn web_results_stay_concise_in_the_conversation() {
         ),
     ];
     for (item, summary) in items.iter_mut().zip([
-        "2 results · parallel/fast · 310ms",
-        "200 OK · Markdown · more available",
+        "2 results · parallel/fast · 3 queries · $0.007 · 2 warnings · 310ms",
+        "200 OK · Markdown · 1 warning · 185ms · more available",
     ]) {
         let ion_session::ItemKind::Tool { evidence, .. } = &mut item.kind else {
             unreachable!()
@@ -50,7 +50,7 @@ fn web_results_stay_concise_in_the_conversation() {
     }
     let mut view = Viewport::default();
     for expanded in [false, true] {
-        view.set_geometry(80, expanded, false, ToolDisplay::default());
+        view.set_geometry(110, expanded, false, ToolDisplay::default());
         let rows = view.snapshot(&items, [&[]; 5], 30);
         let text = rows.iter().map(Row::text).collect::<Vec<_>>().join("\n");
         assert!(
@@ -58,7 +58,8 @@ fn web_results_stay_concise_in_the_conversation() {
             "{text}"
         );
         assert!(
-            text.contains("2 results · parallel/fast") && text.contains("more available"),
+            text.contains("2 results · parallel/fast · 3 queries · $0.007 · 2 warnings · 310ms")
+                && text.contains("1 warning · 185ms · more available"),
             "{text}"
         );
         if expanded {
@@ -80,6 +81,7 @@ fn web_results_stay_concise_in_the_conversation() {
         assert!(!rows.iter().any(|r| r.text().contains("Hidden")));
         let narrow = tool::render(&item.kind, 12, tool::Detail::Inline(false), None).rows;
         assert!(narrow[0].text().starts_with("• "));
+        assert!(!narrow[0].text().contains(" · "));
     }
 }
 

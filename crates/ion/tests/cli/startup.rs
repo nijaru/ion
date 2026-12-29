@@ -232,6 +232,65 @@ async fn config_filters_terminal_controls_only_in_human_fields() {
 }
 
 #[tokio::test]
+async fn config_distinguishes_search_routes_from_local_availability() {
+    let cli = Cli::new();
+    cli.use_local("http://127.0.0.1:1/v1").await;
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["search"] = json!({"providers":["parallel/fast", {"provider":"exa/lite", "credential":"EXA_WORK_API_KEY"}, "native"]});
+    fs::write(&path, cfg.to_string()).unwrap();
+    let report = async |json: bool, available: bool| {
+        let mut cmd = cli.cmd(["config"]);
+        cmd.env_remove("EXA_WORK_API_KEY");
+        if json {
+            cmd.arg("--json");
+        }
+        if available {
+            cmd.env("EXA_WORK_API_KEY", "exa-secret")
+                .env("PARALLEL_API_KEY", "parallel-secret")
+                .env("OPENAI_API_KEY", "openai-secret");
+        }
+        let output = success(run(&mut cmd).await);
+        assert!(!output.contains("secret"));
+        output
+    };
+    for (available, suffix, status) in [
+        (true, "", "credential set"),
+        (false, " (missing credential)", "missing credential"),
+    ] {
+        let out = decode(&report(true, available).await);
+        assert_eq!(out["search"], cfg["search"]);
+        assert_eq!(
+            out["effective"]["search"],
+            json!([
+                {"provider":"parallel/fast", "status":status},
+                {"provider":"exa/lite", "status":status},
+                {"provider":null, "status":"local unsupported"}
+            ])
+        );
+        let text = report(false, available).await;
+        assert!(text.contains(&format!("Search providers: Parallel Fast{suffix} → Exa Lite [EXA_WORK_API_KEY]{suffix} → Native (local unsupported)\n")), "{text}");
+    }
+    success(cli.run(&["use", "openai", "fixture"]).await);
+    for (available, suffix, status) in [
+        (true, "", "available"),
+        (false, " · missing credential", "missing credential"),
+    ] {
+        let out = decode(&report(true, available).await);
+        assert_eq!(out["search"], cfg["search"]);
+        assert_eq!(
+            out["effective"]["search"][2],
+            json!({"provider":"openai", "status":status})
+        );
+        assert!(
+            report(false, available)
+                .await
+                .contains(&format!("→ Native (OpenAI{suffix})\n"))
+        );
+    }
+}
+
+#[tokio::test]
 async fn config_shows_defaults_and_saved_settings_without_credentials() {
     let cli = Cli::new();
     let path = cli.home().join("config.json");
@@ -239,6 +298,11 @@ async fn config_shows_defaults_and_saved_settings_without_credentials() {
     assert_eq!(out["path"], json!(path));
     assert_eq!(out["saved"], false);
     assert!(out["active"].is_null());
+    assert_eq!(out["search"], json!({"providers":["native"]}));
+    assert_eq!(
+        out["effective"]["search"],
+        json!([{"provider":null,"status":"no active model"}])
+    );
     assert_eq!(out["ui"]["show_thinking"], false);
     assert_eq!(out["ui"]["group_tools"], true);
     assert_eq!(out["ui"]["inline_diffs"], false);
@@ -247,6 +311,7 @@ async fn config_shows_defaults_and_saved_settings_without_credentials() {
         report.contains("Input history: on") && report.contains("Inline diffs: off"),
         "{report}"
     );
+    assert!(report.contains("Search providers: Native (no active model)\n"));
     assert_eq!(out["compaction"]["enabled"], true);
     assert!(!path.exists());
 

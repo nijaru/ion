@@ -4,8 +4,8 @@ use super::providers::native::ADAPTERS;
 use crate::{
     auth::{AuthStatus, AuthStore, OAuthEndpoints, codex_endpoint_override},
     config::{
-        Config, Credentials, IonHome, Route, SearchProvider as Provider, SearchSettings,
-        default_model,
+        Config, Credentials, IonHome, Route, SearchProvider as Provider, SearchRoute,
+        SearchSettings, default_model,
     },
 };
 use ion_ai::{WireFormat, http::Endpoint};
@@ -182,6 +182,15 @@ pub struct SearchModels {
 
 impl SearchModels {
     pub fn new(home: &IonHome, cfg: &Config, active: Option<SearchTarget>) -> Self {
+        Self::bind(home, cfg, active, |_| true)
+    }
+
+    fn bind(
+        home: &IonHome,
+        cfg: &Config,
+        active: Option<SearchTarget>,
+        include: impl Fn(Provider) -> bool,
+    ) -> Self {
         let mut models = Self {
             home: Some(home.clone()),
             ..Self::default()
@@ -199,7 +208,7 @@ impl SearchModels {
         // connection over the catalog default, even when its key is missing.
         for adapter in ADAPTERS {
             let provider = adapter.product;
-            if !adapter.is_model() || models.targets.contains_key(&provider) {
+            if !adapter.is_model() || !include(provider) || models.targets.contains_key(&provider) {
                 continue;
             }
             let id = adapter.provider;
@@ -277,7 +286,7 @@ impl SearchModels {
                     (
                         p,
                         TargetStatus {
-                            ready: t.auth.is_some(),
+                            state,
                             description: format!(
                                 "{state} · {}/{} · {} · {}",
                                 t.route.provider,
@@ -304,25 +313,68 @@ pub struct SearchStatus {
 
 #[derive(Clone)]
 struct TargetStatus {
-    ready: bool,
+    state: &'static str,
     description: String,
 }
 
 impl SearchStatus {
+    /// Inspect the saved selection without starting a session or refreshing tokens.
+    pub fn configured(home: &IonHome, cfg: &Config) -> Self {
+        // Unlike the picker, the report doesn't need credentials for products
+        // outside the saved chain.
+        let selected = |p| cfg.search.providers().iter().any(|r| r.provider() == p);
+        let active = cfg
+            .active()
+            .filter(|route| {
+                ADAPTERS.iter().any(|a| {
+                    a.matches(route)
+                        && (selected(Provider::Native) || (a.is_model() && selected(a.product)))
+                })
+            })
+            .and_then(|route| SearchTarget::explicit(home, &route, Credentials::Current));
+        let mut status = SearchModels::bind(home, cfg, active, selected).status(cfg.search.clone());
+        if status.active.is_none() {
+            status.unsupported = Some(
+                match cfg.default_model.as_ref().or(cfg.last_model.as_ref()) {
+                    Some(id) => format!("{} unsupported", id.split('/').next().unwrap_or_default()),
+                    None => "no active model".into(),
+                },
+            );
+        }
+        status
+    }
+
+    pub fn resolved(&self, route: &SearchRoute) -> Option<Provider> {
+        match route.provider() {
+            Provider::Native => self.active,
+            p => Some(p),
+        }
+    }
+
+    pub fn availability(&self, route: &SearchRoute) -> &str {
+        let Some(p) = self.resolved(route) else {
+            return self.unsupported();
+        };
+        if route.provider() != Provider::Native && !p.is_model() {
+            return route.availability();
+        }
+        self.targets
+            .get(&p)
+            .map_or("no compatible model", |t| t.state)
+    }
+
     pub fn chain(&self) -> String {
         self.settings
             .providers()
             .iter()
             .map(|route| {
-                if route.provider() != Provider::Native {
-                    return route.provider().label().into();
-                }
-                match self.active {
-                    Some(p) if self.targets.get(&p).is_some_and(|t| t.ready) => {
-                        format!("Native ({})", p.label())
-                    }
-                    Some(p) => format!("Native ({} · missing credential)", p.label()),
-                    None => format!("Native ({})", self.unsupported()),
+                let state = self.availability(route);
+                match (route.provider(), self.active, state) {
+                    (Provider::Native, None, _) => format!("Native ({state})"),
+                    (Provider::Native, Some(p), "available") => format!("Native ({})", p.label()),
+                    (Provider::Native, Some(p), _) => format!("Native ({} · {state})", p.label()),
+                    (_, _, "available" | "credential set") => route.label(),
+                    _ => format!("{} ({state})", route.label()),
                 }
             })
             .collect::<Vec<_>>()

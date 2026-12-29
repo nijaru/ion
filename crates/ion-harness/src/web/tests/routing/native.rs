@@ -59,6 +59,21 @@ impl Fixture {
     }
 }
 
+#[test]
+fn codex_never_turns_the_scan_boundary_into_a_shorter_source() {
+    let url = format!(
+        "https://docs.org/{}",
+        "a".repeat(8192 - "https://docs.org/".len())
+    );
+    let hits = providers::native::parse(
+        Product::Codex.adapter().unwrap(),
+        &json!({"output":format!("Source: {url}")}),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(hits[0].url, url);
+}
+
 #[tokio::test]
 async fn explicit_codex_pins_account_and_never_follows_a_replaced_login() {
     let f = Fixture::new().await;
@@ -486,7 +501,7 @@ async fn native_deepseek_uses_the_active_key_with_the_standalone_search_api() {
 async fn openrouter_uses_selected_chat_model_and_only_structured_citations() {
     let f = Fixture::new().await;
     let active = route("openrouter").for_model("google/gemini", None);
-    let reply = json!({"id":"gen-123", "choices":[{"message":{
+    let reply = json!({"id":"gen-123", "usage":{"cost":0.002}, "choices":[{"message":{
         "content":"not evidence https://made-up.org", "annotations":[
             {"type":"other", "url_citation":{"url":"https://unrelated.org"}},
             {"type":"url_citation", "url_citation":{"url":"https://docs.org/a", "title":"Guide"}},
@@ -528,7 +543,7 @@ async fn openrouter_uses_selected_chat_model_and_only_structured_citations() {
             out.evidence
                 .preview()
                 .unwrap()
-                .starts_with("2 results · openrouter")
+                .starts_with("2 results · openrouter · $0.002 · 2 warnings · ")
         );
         let text = out.model_view;
         assert!(text.contains("<https://docs.org/a> Guide — Provider excerpt: Source passage"));

@@ -3,13 +3,15 @@ use serde::{Deserialize, Serialize};
 
 macro_rules! products {
     ($($name:ident => $id:literal, $label:literal;)+) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String")]
         pub enum SearchProvider { $(#[serde(rename=$id)] $name,)+ }
-        impl<'de> Deserialize<'de> for SearchProvider {
-            fn deserialize<D:serde::Deserializer<'de>>(de:D)->Result<Self,D::Error>{
-                match String::deserialize(de)?.as_str() {
+        impl TryFrom<String> for SearchProvider {
+            type Error = &'static str;
+            fn try_from(id: String) -> Result<Self, Self::Error> {
+                match id.as_str() {
                     $($id => Ok(Self::$name),)+
-                    _=>Err(serde::de::Error::custom("unknown search product; use e.g. parallel/fast or exa/lite")),
+                    _ => Err("unknown search product; use e.g. parallel/fast or exa/lite"),
                 }
             }
         }
@@ -38,9 +40,6 @@ products! {
     Gemini => "gemini", "Gemini";
     Meta => "meta", "Meta";
     OpenRouter => "openrouter", "OpenRouter";
-    Xai => "xai", "xAI";
-    XaiX => "xai-x", "xAI X";
-    Cloudflare => "cloudflare", "Cloudflare";
 }
 
 impl SearchProvider {
@@ -61,7 +60,6 @@ impl SearchProvider {
             Self::Firecrawl => "keyless",
             Self::Native => "subscription or metered",
             Self::Codex => "subscription",
-            Self::Cloudflare => "metered gateway",
             _ => "metered",
         }
     }
@@ -99,7 +97,8 @@ pub(crate) fn search_key(name: &str) -> bool {
             })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "Entry")]
 pub struct SearchRoute {
     provider: SearchProvider,
     credential: Option<String>,
@@ -114,6 +113,13 @@ impl SearchRoute {
     }
     pub fn provider(&self) -> SearchProvider {
         self.provider
+    }
+    pub fn label(&self) -> String {
+        let label = self.provider.label();
+        match &self.credential {
+            Some(name) => format!("{label} [{name}]"),
+            None => label.into(),
+        }
     }
     pub fn credential(&self) -> Option<&str> {
         self.credential.as_deref().or(self.provider.default_key())
@@ -133,7 +139,7 @@ impl SearchRoute {
 #[derive(Deserialize, Serialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 struct Account {
-    provider: SearchProvider,
+    provider: String,
     credential: String,
 }
 crate::object::config_object!(Account);
@@ -141,36 +147,38 @@ crate::object::config_object!(Account);
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Entry {
-    Id(SearchProvider),
+    Id(String),
     Account(Account),
+    Invalid(serde::de::IgnoredAny),
 }
 
-impl<'de> Deserialize<'de> for SearchRoute {
-    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        match Entry::deserialize(de)? {
-            Entry::Id(provider) => Ok(Self::new(provider)),
-            Entry::Account(Account {
-                provider,
-                credential,
-            }) => {
-                let Some(default) = provider.default_key() else {
-                    return Err(serde::de::Error::custom(
-                        "this search provider does not accept a credential",
-                    ));
-                };
-                if !search_key(&credential)
-                    || credential.split('_').next() != default.split('_').next()
-                {
-                    return Err(serde::de::Error::custom(
-                        "expected a provider-specific search credential name",
-                    ));
-                }
-                Ok(Self {
-                    provider,
-                    credential: (credential != default).then_some(credential),
-                })
+// Validate after matching the shape: untagged deserialization otherwise erases
+// the product error. Never include a rejected ID or credential in diagnostics.
+impl TryFrom<Entry> for SearchRoute {
+    type Error = &'static str;
+
+    fn try_from(entry: Entry) -> Result<Self, Self::Error> {
+        let account = match entry {
+            Entry::Id(id) => return Ok(Self::new(id.try_into()?)),
+            Entry::Account(account) => account,
+            Entry::Invalid(_) => {
+                return Err(
+                    "expected a search product ID or an object with provider and credential strings",
+                );
             }
+        };
+        let provider = SearchProvider::try_from(account.provider)?;
+        let credential = account.credential;
+        let default = provider
+            .default_key()
+            .ok_or("this search provider does not accept a credential")?;
+        if !search_key(&credential) || credential.split('_').next() != default.split('_').next() {
+            return Err("expected a provider-specific search credential name");
         }
+        Ok(Self {
+            provider,
+            credential: (credential != default).then_some(credential),
+        })
     }
 }
 impl Serialize for SearchRoute {
@@ -178,7 +186,7 @@ impl Serialize for SearchRoute {
         match &self.credential {
             None => self.provider.serialize(s),
             Some(key) => Account {
-                provider: self.provider,
+                provider: self.provider.id().into(),
                 credential: key.clone(),
             }
             .serialize(s),
@@ -195,19 +203,27 @@ pub struct SearchSettings {
 crate::object::config_object!(SearchSettings);
 
 fn providers<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<SearchRoute>, D::Error> {
-    SearchSettings::new(Vec::deserialize(de)?)
+    let routes = Vec::<Entry>::deserialize(de)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            SearchRoute::try_from(entry)
+                .map_err(|err| serde::de::Error::custom(format!("search.providers[{i}]: {err}")))
+        })
+        .collect::<Result<_, D::Error>>()?;
+    SearchSettings::new(routes)
         .map(|s| s.providers)
         .map_err(serde::de::Error::custom)
 }
 
 impl SearchSettings {
-    pub fn new(providers: Vec<SearchRoute>) -> Result<Self, &'static str> {
+    pub fn new(providers: Vec<SearchRoute>) -> Result<Self, String> {
         if providers.is_empty() {
-            return Err("search.providers must be nonempty");
+            return Err("search.providers must be nonempty".into());
         }
         let mut seen = std::collections::HashSet::new();
-        if providers.iter().any(|route| !seen.insert(route)) {
-            return Err("duplicate search.providers route");
+        if let Some(i) = providers.iter().position(|route| !seen.insert(route)) {
+            return Err(format!("search.providers[{i}]: duplicate search route"));
         }
         Ok(Self { providers })
     }
@@ -217,7 +233,7 @@ impl SearchSettings {
     pub fn chain(&self) -> String {
         self.providers
             .iter()
-            .map(|r| r.provider.label())
+            .map(SearchRoute::label)
             .collect::<Vec<_>>()
             .join(" → ")
     }
@@ -234,6 +250,43 @@ impl Default for SearchSettings {
 mod tests {
     use super::*;
     use serde_json::{from_str, json};
+    #[test]
+    fn route_errors_identify_the_index_and_category_without_repeating_input() {
+        for (entry, category) in [
+            (json!("xai"), "unknown search product"),
+            (json!("xai-x"), "unknown search product"),
+            (json!("cloudflare"), "unknown search product"),
+            (json!("secret"), "unknown search product"),
+            (
+                json!({"provider":"other","credential":"secret"}),
+                "unknown search product",
+            ),
+            (
+                json!({"provider":"native","credential":"secret"}),
+                "does not accept a credential",
+            ),
+            (
+                json!({"provider":"exa/lite","credential":"secret"}),
+                "provider-specific search credential name",
+            ),
+            (
+                json!({"credential":"secret"}),
+                "provider and credential strings",
+            ),
+            (json!("native"), "duplicate search route"),
+        ] {
+            let err =
+                serde_json::from_value::<SearchSettings>(json!({"providers":["native",entry]}))
+                    .unwrap_err()
+                    .to_string();
+            assert!(
+                err.contains("search.providers[1]") && err.contains(category),
+                "{err}"
+            );
+            assert!(!err.contains("secret"));
+        }
+    }
+
     #[test]
     fn strict_ordered_routes() {
         assert_eq!(

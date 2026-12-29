@@ -33,6 +33,7 @@ pub(in crate::web) struct Metadata {
 #[derive(Default)]
 struct Usage {
     reported: bool,
+    cost_usd: Option<serde_json::Number>,
     fields: BTreeMap<String, String>,
 }
 
@@ -52,6 +53,7 @@ impl Usage {
                         "costDollars" | "cost_dollars" => {
                             self.reported = true;
                             if let Some(n) = amount(&v["total"]).or_else(|| amount(v)) {
+                                self.cost_usd = Some(n.clone());
                                 self.fields.insert(name.clone(), format!("${n}"));
                             }
                         }
@@ -80,6 +82,9 @@ impl Usage {
                         | "web_search_requests" => {
                             self.reported = true;
                             if let Some(n) = amount(v) {
+                                if matches!(name.as_str(), "costUsd" | "cost_usd") {
+                                    self.cost_usd = Some(n.clone());
+                                }
                                 self.fields.insert(name.clone(), format!("{name}={n}"));
                             }
                         }
@@ -174,6 +179,13 @@ impl Metadata {
     pub fn record(&mut self, root: &Value) {
         self.usage
             .record(root, self.status.is_some_and(|s| !s.is_success()));
+        // OpenRouter reports USD in usage.cost. Don't infer a currency from
+        // other providers' unqualified cost or credit counters.
+        if self.provider == Provider::OpenRouter
+            && let Some(n) = amount(&root["usage"]["cost"])
+        {
+            self.usage.cost_usd = Some(n.clone());
+        }
         let ids = if self.provider.is_model() {
             ["id", "responseId"]
         } else {
@@ -243,7 +255,15 @@ impl Metadata {
         }
     }
 
-    pub fn notes(&self) -> Vec<String> {
+    pub fn cost_usd(&self) -> Option<&serde_json::Number> {
+        self.usage.cost_usd.as_ref()
+    }
+
+    pub fn retry_warning(&self) -> Option<String> {
+        self.retry.map(retry_note)
+    }
+
+    pub fn usage_notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
         if !self.usage.fields.is_empty() {
             let values = self
@@ -257,9 +277,6 @@ impl Metadata {
             notes.push("Usage: reported (details unavailable)".into());
         }
         notes.extend(self.quota.clone());
-        if let Some(delay) = self.retry {
-            notes.push(retry_note(delay));
-        }
         notes
     }
 
@@ -268,7 +285,8 @@ impl Metadata {
         if let Some(status) = self.status {
             fields.push(format!("HTTP {status}"));
         }
-        fields.extend(self.notes());
+        fields.extend(self.usage_notes());
+        fields.extend(self.retry_warning());
         if let Ok(Some(id)) = self.request_id() {
             fields.push(format!("Request ID: {id}"));
         }

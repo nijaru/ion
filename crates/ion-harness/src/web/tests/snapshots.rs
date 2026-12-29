@@ -39,6 +39,27 @@ async fn page(tool: &Fetch, input: Value) -> Result<ToolOutput, ToolError> {
     )
     .await
 }
+#[tokio::test]
+async fn full_length_urls_round_trip_through_the_fetch_schema_and_cursor() {
+    let catalog = ToolCatalog::new([WebTools::default().fetch()]).unwrap();
+    let tool = Fetch::default();
+    let url = format!("{URL}{}", "a".repeat(8192 - URL.len()));
+    let args = json!({"url":url,"limit":1});
+    catalog.validate("web_fetch", &args).unwrap();
+    let first = fetch(&tool, args, "text/plain", "ab".into(), 48000)
+        .await
+        .unwrap();
+    let next = cursor(&first);
+    assert_eq!(next["url"], url);
+    catalog.validate("web_fetch", &next).unwrap();
+    assert!(page(&tool, next).await.unwrap().model_view.ends_with('b'));
+    let long = format!("{url}a");
+    assert!(catalog.validate("web_fetch", &json!({"url":long})).is_err());
+    assert!(public_url(&long).is_err());
+    // The input fits but percent encoding would make its cursor unusable.
+    assert!(public_url(&format!("{}é", &url[..8191])).is_err());
+}
+
 #[tokio::test(start_paused = true)]
 async fn exact_byte_cursor_never_refetches_or_splits_unicode() {
     let tool = Fetch::default();
@@ -52,7 +73,10 @@ async fn exact_byte_cursor_never_refetches_or_splits_unicode() {
     .await
     .unwrap();
     assert!(out.truncated && out.model_view.ends_with("a🦀"));
-    assert!(out.evidence.preview().unwrap().contains("more available"));
+    assert_eq!(
+        out.evidence.preview(),
+        Some("200 OK · Markdown · 0ms · more available")
+    );
     let mut next = cursor(&out);
     assert_eq!(next["offset"], 5);
     assert_eq!(next["limit"], 2);
@@ -81,7 +105,7 @@ async fn exact_byte_cursor_never_refetches_or_splits_unicode() {
             .is_err()
     );
 }
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn snapshot_binds_original_url_and_explicit_controls_with_absolute_expiry() {
     let tool = Fetch::default();
     let args =
@@ -109,6 +133,9 @@ async fn snapshot_binds_original_url_and_explicit_controls_with_absolute_expiry(
         )
         .await
         .unwrap();
+    // A paused clock can jump to the deadline while another test holds
+    // the shared HTML parser permit. Only expiry needs virtual time.
+    tokio::time::pause();
     let mut next = cursor(&first);
     assert_eq!(next["url"], URL);
     for (field, value) in [
@@ -261,7 +288,12 @@ async fn html_provenance_and_warnings_survive_paging_and_find() {
         for out in [&first, &second, &found] {
             assert!(metadata.iter().all(|line| out.model_view.contains(line)));
             assert!(out.model_view.contains(warning), "{}", out.model_view);
-            assert!(out.evidence.preview().unwrap().contains(warning));
+            let summary = out.evidence.preview().unwrap();
+            assert!(
+                summary.starts_with("200 OK · Markdown · 1 warning · "),
+                "{summary}"
+            );
+            assert!(!summary.contains(warning));
         }
     }
 }
@@ -468,6 +500,7 @@ async fn deadlines_schema_and_readability() {
         .unwrap_err();
     assert!(err.to_string().contains("timed out"));
     assert_eq!(start.elapsed(), Duration::from_secs(30));
+    tokio::time::resume();
     let out = fetch(
         &tool,
         json!({"url":URL,"readable":false,"format":"text"}),
