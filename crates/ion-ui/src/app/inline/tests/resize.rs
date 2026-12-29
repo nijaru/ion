@@ -6,7 +6,7 @@ use ion_session::{AttemptId, LiveTail};
 use super::*;
 use crate::TermEvent;
 
-struct Terminal(RefCell<vt100::Parser>);
+pub(super) struct Terminal(pub(super) RefCell<vt100::Parser>);
 
 impl io::Write for &Terminal {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -20,7 +20,7 @@ impl io::Write for &Terminal {
 }
 
 impl Terminal {
-    fn rows(&self) -> Vec<String> {
+    pub(super) fn rows(&self) -> Vec<String> {
         let mut parser = self.0.borrow_mut();
         let screen = parser.screen_mut();
         let (_, w) = screen.size();

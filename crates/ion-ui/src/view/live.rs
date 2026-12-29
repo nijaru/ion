@@ -10,6 +10,7 @@ use super::{
 };
 
 const PREVIEW_LIMIT: usize = 8192;
+const OUTPUT_ROWS: usize = 3;
 
 #[derive(Default)]
 struct FencePrefix {
@@ -221,14 +222,26 @@ pub(super) fn window<const N: usize>(
 pub(crate) struct LiveWindow {
     pub height: usize,
     group: Vec<Row>,
+    // Visible output below a completed group. Some(0) reserves space
+    // for a streaming tool that hasn't produced its first line yet.
+    pub(crate) batch_output: Option<usize>,
     pub(super) held: Vec<(std::sync::Arc<Rows>, usize)>,
     pub(crate) hold: Option<usize>,
     pub(crate) requests: Vec<super::artifact::Request>,
 }
 
+impl LiveWindow {
+    // Reserve spare rows below the title so an inline dock anchored at the
+    // bottom doesn't move the entire batch when output arrives or clears.
+    pub(crate) fn padding(&self, cap: usize) -> usize {
+        self.batch_output
+            .map_or(0, |n| (OUTPUT_ROWS - n).min(cap - self.height))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct LiveRows {
-    geometry: (u16, bool),
+    geometry: LiveGeometry,
     text_len: usize,
     reasoning_len: usize,
     cut: MarkdownCut,
@@ -250,36 +263,54 @@ pub(crate) struct LiveRows {
     batch: Option<(ion_session::Seq, bool)>,
     operator: bool,
     tool_rows: Vec<Row>,
+    // First optional output row, even while the tool has no output.
+    output_start: Option<usize>,
     tool_sources: Vec<Option<(OccurrenceId, usize)>>,
     compact_tool: Option<Row>,
     tool_search: Vec<Row>,
     lead: Option<Row>,
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(crate) struct LiveGeometry {
+    pub width: u16,
+    pub thinking: bool,
+    pub expanded: bool,
+}
+
 impl LiveRows {
-    pub fn fits(&self, w: u16, thinking: bool) -> bool {
-        self.geometry == (w, thinking)
+    pub fn fits(&self, geometry: LiveGeometry) -> bool {
+        self.geometry == geometry
     }
 
     #[cfg(test)]
     pub fn update(&mut self, live: &LiveTail, w: u16, thinking: bool, append: bool) -> bool {
-        self.update_batch(live, w, thinking, append, None, None)
+        let geometry = LiveGeometry {
+            width: w,
+            thinking,
+            expanded: false,
+        };
+        self.update_batch(live, geometry, append, None, None)
     }
 
     pub(crate) fn update_batch(
         &mut self,
         live: &LiveTail,
-        w: u16,
-        thinking: bool,
+        geometry: LiveGeometry,
         append: bool,
         batch: Option<(&super::tool::OpenBatch, bool)>,
         operator: Option<ion_session::Seq>,
     ) -> bool {
+        let LiveGeometry {
+            width: w,
+            thinking,
+            expanded,
+        } = geometry;
         let mut changed = false;
-        if !append || !self.fits(w, thinking) {
+        if !append || !self.fits(geometry) {
             changed = self.first_group().is_some();
             *self = Self {
-                geometry: (w, thinking),
+                geometry,
                 ..Self::default()
             };
         }
@@ -327,6 +358,7 @@ impl LiveRows {
             self.batch = key;
             self.tools.clone_from(&live.active_tools);
             self.tool_rows.clear();
+            self.output_start = None;
             self.tool_sources.clear();
             self.compact_tool = None;
             self.tool_search.clear();
@@ -366,18 +398,25 @@ impl LiveRows {
                     self.tool_sources.push(tool.occ.map(|occ| (occ, 0)));
                     self.tool_search.push(label);
                 }
-                if n == 1 && !tool.output.trim_end_matches('\n').is_empty() {
+                // A child's progress alternates between tools and reasoning.
+                // Keep that detail available only on explicit disclosure.
+                if n == 1 && (expanded || name != "subagent") {
+                    self.output_start = Some(self.tool_rows.len());
+                    let output = tool.output.trim_end_matches('\n');
+                    if output.is_empty() {
+                        continue;
+                    }
                     let rail = super::tool::output_rail(w, branch, false);
                     let mut recent = Rows::default();
                     // Wrap the bounded live preview before selecting the tail:
                     // offsets must refer to the source, not the last three lines.
                     recent.wrap_selected(
-                        &[crate::Span::new(tool.output.trim_end_matches('\n'), DIM)],
+                        &[crate::Span::new(output, DIM)],
                         |_, off| 1 + off,
                         (&rail, &rail),
                         w,
                         ion_tui::layout::BreakPolicy::Literal,
-                        super::row::Window::Tail(3),
+                        super::row::Window::Tail(OUTPUT_ROWS),
                     );
                     self.tool_sources.extend(
                         recent
@@ -700,20 +739,38 @@ impl LiveRows {
     }
 
     pub fn window(&self, cap: usize, completed: impl FnOnce(usize) -> Vec<Row>) -> LiveWindow {
-        // The target comes first, then its shared heading, then output.
+        // Offer the same budget to completed branches on every progress
+        // update. Only the titles compete with them, never the output tail.
         let header = cap >= 2 && self.continued_batch().is_some();
-        let room = cap
-            .saturating_sub(self.tool_height())
-            .max(usize::from(header));
+        let titles = self.output_start.unwrap_or(self.tool_height());
+        let room = cap.saturating_sub(titles).max(usize::from(header));
         let group = if room == 0 {
             Vec::new()
         } else {
             completed(room)
         };
+        let height = cap.min(group.len() + self.len());
+        let batch_output = self
+            .output_start
+            .filter(|_| !group.is_empty())
+            .map(|start| {
+                let room = height.saturating_sub(group.len() + start);
+                room.min(self.tool_height() - start)
+            });
         LiveWindow {
-            height: cap.min(group.len() + self.len()),
+            height,
+            batch_output,
             group,
             ..LiveWindow::default()
+        }
+    }
+
+    // A following fullscreen viewport can leave spare rows below a batch.
+    // Never add placeholders to the searchable, scrollable transcript.
+    pub(crate) fn follow_padding(&self) -> usize {
+        match (self.continued_batch(), self.output_start) {
+            (Some(_), Some(start)) => OUTPUT_ROWS - (self.tool_height() - start),
+            _ => 0,
         }
     }
 
@@ -733,13 +790,14 @@ impl LiveRows {
         let cap = height.saturating_sub(group.len());
         let [body @ .., tools] = self.slices();
         let skip = self.len().saturating_sub(cap);
-        let first = usize::from(matches!(self.batch, Some((_, true))));
         let (head, tail) = if height == 1
             && let Some(label) = &self.compact_tool
         {
             (std::slice::from_ref(label), &tools[..0])
-        } else if cap > first && self.has_single_tool_output() && tools.len() > cap {
-            let labels = first + usize::from(!self.operator);
+        } else if let Some(labels) = self.output_start
+            && cap >= labels
+            && tools.len() > cap
+        {
             (&tools[..labels], &tools[tools.len() + labels - cap..])
         } else {
             (&tools[..tools.len().min(cap)], &tools[..0])
@@ -751,10 +809,6 @@ impl LiveRows {
             .chain(window(body, skip))
             .chain(head)
             .chain(tail)
-    }
-
-    fn has_single_tool_output(&self) -> bool {
-        matches!(self.tools.as_slice(), [tool] if !tool.output.is_empty())
     }
 
     pub fn search_slices(&self) -> [&[Row]; 6] {

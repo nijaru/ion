@@ -1652,12 +1652,12 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         },
     );
     app.update_live(Paint::Stream);
-    let rows = preview(&app, 6);
-    assert_eq!(rows.len(), 6);
-    assert!(rows[0].text().is_empty());
-    assert!(rows[1].text().contains("10 reads"));
+    let pending = preview(&app, 6);
+    assert_eq!(pending.len(), 6);
+    assert_eq!(pending[0].text(), "• 10 reads");
+    assert!(pending[1..5].iter().all(|row| row.text() == "├ Read"));
     // A speculative label with no occurrence must not join the recorded batch.
-    assert_eq!(rows[5].text(), "• Bash echo next");
+    assert_eq!(pending[5].text(), "• Bash echo next");
 
     app.live(
         turn,
@@ -1719,7 +1719,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
     );
     app.set_mode(Mode::Inline);
     app.update_live(Paint::Stream);
-    assert_eq!(preview(&app, 6)[1].text(), "• 10 reads");
+    assert_eq!(preview(&app, 6)[0].text(), "• 10 reads");
 
     app.live(
         turn,
@@ -1734,16 +1734,14 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
         },
     );
     app.update_live(Paint::Stream);
-    let rows = preview(&app, 6);
-    assert_eq!(rows.len(), 6);
-    assert!(rows[0].text().is_empty());
-    assert!(rows[1].text().contains("10 reads"));
-    assert_eq!(rows[5].text(), "  │ latest");
-    assert!(!rows.iter().any(|row| row.text().contains("oldest")));
+    assert_eq!(preview(&app, 6), pending);
     assert_eq!(
         preview(&app, 2).iter().map(Row::text).collect::<Vec<_>>(),
-        ["• Bash echo next", "  │ latest"]
+        ["• 10 reads", "• Bash echo next"]
     );
+    let rows = preview(&app, 12);
+    assert_eq!(rows[11].text(), "  │ latest");
+    assert!(!rows.iter().any(|row| row.text().contains("oldest")));
 }
 
 #[test]

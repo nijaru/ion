@@ -8,18 +8,40 @@ use crate::{
 };
 
 impl DockLayout {
-    // Count from the bottom: chrome and the caret must fit before live rows.
-    pub(super) fn reflow_cap(&self, frame: &Frame, width: u16, height: u16) -> usize {
+    // Fit the output tail in place. Only request a smaller projection if
+    // the chrome, caret and fixed portion of the preview don't fit.
+    pub(super) fn fit_reflow(&mut self, frame: &Frame, width: u16, height: u16) -> Option<usize> {
         let h = frame.size().1;
-        let mut cost = frame.reflow_rows(self.live.end..h, width);
-        self.live
-            .clone()
-            .rev()
-            .take_while(|&y| {
-                cost += frame.reflow_rows(y..y + 1, width);
-                cost <= usize::from(height)
-            })
-            .count()
+        let mut room =
+            usize::from(height).saturating_sub(frame.reflow_rows(self.live.end..h, width));
+        let output = self.preview.batch_output.unwrap_or(0);
+        let fixed = self.preview.height - output;
+        let start = self.live.start + fixed as u16;
+        for y in (self.live.start..start).rev() {
+            let cost = frame.reflow_rows(y..y + 1, width);
+            if cost > room {
+                return Some(usize::from(start - y - 1));
+            }
+            room -= cost;
+        }
+        self.preview.batch_output?;
+        // Each tail slot needs one row even when blank. Spend only the
+        // remaining reflow budget on wrapping, newest output first.
+        let slots = room.min(usize::from(self.live.end - start));
+        self.live.start = self.live.end - (fixed + slots) as u16;
+        room -= slots;
+        let mut shown = 0;
+        for y in (start..start + output as u16).rev().take(slots) {
+            let extra = frame.reflow_rows(y..y + 1, width) - 1;
+            if extra > room {
+                break;
+            }
+            room -= extra;
+            shown += 1;
+        }
+        self.preview.height = fixed + shown;
+        self.preview.batch_output = Some(shown);
+        None
     }
 }
 

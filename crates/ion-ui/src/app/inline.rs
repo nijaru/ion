@@ -362,6 +362,7 @@ pub(super) fn batch_record(turn: ion_session::TurnId, names: &[&str]) -> ion_ses
 
 #[cfg(test)]
 mod tests {
+    mod batch;
     mod resize;
 
     use std::time::Instant;
@@ -372,17 +373,17 @@ mod tests {
     use super::*;
     use crate::{Action, Decoder, ToolDisplay};
 
-    fn tool(app: &mut TuiApp, turn: u64, seq: u64, name: &str) {
+    fn tool(app: &mut TuiApp, turn: u64, call: u64, name: &str) {
         app.notice(Notice::Committed(Record {
-            seq: Seq(seq + 1),
+            seq: Seq(app.transcript().rev().0 + 1),
             entry: Entry::ToolResult {
                 evidence: Default::default(),
                 turn: TurnId(turn),
                 occ: OccurrenceId {
                     seq: Seq(1),
-                    idx: seq as u16 - 1,
+                    idx: call as u16 - 1,
                 },
-                call_id: seq.to_string(),
+                call_id: call.to_string(),
                 tool: name.into(),
                 status: ToolStatus::Ok,
                 model_view: String::new(),

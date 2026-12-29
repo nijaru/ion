@@ -884,7 +884,9 @@ pub(crate) fn render_group(
             )
         })
     });
-    let lead = lead_blank && cap > if failure.is_some() { 3 } else { 1 };
+    // In a live batch a separator is optional: spend the last row on a
+    // completed branch before adding space above the heading.
+    let lead = lead_blank && open.is_none() && cap > 1;
     let mut room = cap - 1 - usize::from(lead);
     let mut children = Vec::new();
     for (i, item) in items.iter().enumerate().rev() {
@@ -923,7 +925,7 @@ pub(crate) fn render_group(
         room -= child.rows.len();
         children.push(child);
     }
-    if lead {
+    if lead || (lead_blank && room > 0) {
         out.push(Row::default(), 0);
     }
     out.push(group_head(items, w, open), 0);

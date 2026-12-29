@@ -300,14 +300,27 @@ async fn short_screen_keeps_the_live_target_and_failure_count() {
             ],
         )
         .await;
-        tty.until_frame("running command after failure", |s| {
+        let batch = |s: &str| {
             s.contains("2 commands · 1 failed")
-                && s.contains("Bash echo early")
-                && s.lines().any(|line| line.trim() == "latest")
+                && s.contains("├ Bash false first · error")
+                && s.contains("└ Bash echo early")
+        };
+        tty.until_frame("running command after failure", batch)
+            .await;
+        // The tail doesn't fit alongside both branches. Inspect it, then
+        // confirm that collapsing with output present keeps the failure.
+        tty.send("\x0f").await;
+        tty.until_frame("latest command output", |s| {
+            s.lines().any(|line| line.trim_end().ends_with("│ latest"))
         })
         .await;
-        tty.send("parked").await;
-        tty.until_visible("parked").await;
+        // Typing clears the transient disclosure status, restoring the
+        // same live row budget as before expanding.
+        tty.send("\x0fparked").await;
+        tty.until_frame("both branches after live output", |s| {
+            batch(s) && s.contains("parked")
+        })
+        .await;
         fs::write(cli.path().join("release"), "").unwrap();
         let (mut last, _) = request(&sock).await;
         say(&mut last, "done").await;

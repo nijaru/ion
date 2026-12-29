@@ -159,10 +159,9 @@ impl TuiApp {
         let mut compact = full_draft.into_iter().chain([2]);
         while !layout.live.is_empty() {
             self.draw_draft(&mut frame, &layout);
-            let mut cap = layout.reflow_cap(&frame, width, height);
-            if cap == layout.live.len() {
+            let Some(mut cap) = layout.fit_reflow(&frame, width, height) else {
                 break;
-            }
+            };
             if let Some(limit) = compact.next() {
                 // Try the same preview with less chrome before cutting live rows.
                 cap = layout.live.len();
@@ -184,6 +183,7 @@ impl TuiApp {
         let end = layout.live.end;
         let cap = usize::from(end.saturating_sub(1)).min(limit);
         let mut preview = self.inline_window(cap);
+        let padding = preview.padding(cap);
         if !self.session.recent.releasing
             && (self.session.expanded
                 || self.session.next_item < self.session.transcript.items().len())
@@ -194,11 +194,14 @@ impl TuiApp {
                 .publication
                 .as_ref()
                 .map_or(session.next_item, |p| p.end);
-            session
-                .viewport
-                .hold_inline(session.transcript.items(), floor, cap, &mut preview);
+            session.viewport.hold_inline(
+                session.transcript.items(),
+                floor,
+                cap - padding,
+                &mut preview,
+            );
         }
-        layout.live.start = end - preview.height as u16;
+        layout.live.start = end - (preview.height + padding) as u16;
         layout.preview = preview;
     }
 

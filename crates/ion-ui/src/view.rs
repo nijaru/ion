@@ -19,7 +19,7 @@ use ion_session::{Item, ItemId, ItemKind, SessionId};
 pub use project::{LiveProjection, Projector};
 pub use tool::ToolDisplay;
 pub(crate) use {
-    live::{LiveRows, LiveWindow},
+    live::{LiveGeometry, LiveRows, LiveWindow},
     project::{Compact, ItemGroup, has_reasoning, item_group, last_group, tool_batch},
     tool::{Detail, render_group},
 };
@@ -502,15 +502,16 @@ impl Viewport {
         items: &[Item],
         live: &LiveRows,
         h: usize,
+        padding: usize,
     ) -> Option<LiveWindow> {
-        if h == 0 || !self.follow_tail() || live.tool_height() == 0 {
+        if h == 0 || live.tool_height() == 0 {
             return None;
         }
         let continued = live.continued_batch();
         if live.tool_height() <= h {
             let seq = continued?;
             let start = self.open_batch.as_ref().filter(|b| b.seq == seq)?.start;
-            let (i, row) = self.tail(items, live.len(), h)?.at;
+            let (i, row) = self.tail(items, live.len() + padding, h)?.at;
             if i < start || (i == start && row == 0) {
                 return None;
             }

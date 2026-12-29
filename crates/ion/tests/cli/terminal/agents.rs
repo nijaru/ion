@@ -88,11 +88,26 @@ async fn only_parent_can_ask_the_human_even_with_explicit_worker_tools() {
     }));
     let [delta, finish] = done("Checked the manifest");
     child.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {delta}\n\n").as_bytes()).await.unwrap();
-    tty.until_frame("foreground worker progress", |frame| {
+    tty.until_frame("collapsed foreground worker", |frame| {
+        frame.contains("1 agent") && frame.contains("• Subagent Check the manifest")
+    })
+    .await;
+    tty.send("\x0f").await;
+    tty.until_frame("expanded foreground worker progress", |frame| {
         frame.contains("1 agent")
             && frame.contains("Checked the manifest")
             && !frame.contains("/agents")
     })
+    .await;
+    tty.send("\x0f").await;
+    tty.until_frame(
+        "collapse live progress without losing the worker",
+        |frame| {
+            frame.contains("1 agent")
+                && frame.contains("• Subagent Check the manifest")
+                && !frame.contains("Checked the manifest")
+        },
+    )
     .await;
     child
         .write_all(format!("data: {finish}\n\ndata: [DONE]\n\n").as_bytes())

@@ -2,16 +2,20 @@ use super::{Frame, Paint, Surface, TuiApp, dock::DockLayout, footer};
 use crate::{
     display::{content_width, margin, spans},
     view::{
-        ItemGroup, last_group,
+        ItemGroup, LiveGeometry, last_group,
         style::{BRAND, DIM, WARN},
     },
 };
 
 impl TuiApp {
     pub(super) fn update_live(&mut self, paint: Paint) {
-        let w = content_width(self.ui.size.0);
         let thinking = self.ui.thinking;
         let expanded = self.expanded();
+        let geometry = LiveGeometry {
+            width: content_width(self.ui.size.0),
+            thinking,
+            expanded,
+        };
         let grouped = self.ui.tool_display.grouped && !expanded;
         let inline = self.inline();
         let changed =
@@ -19,15 +23,13 @@ impl TuiApp {
                 .viewport
                 .reflow_live(&mut self.session.live_rows, |rows, open| {
                     let mut changed = false;
-                    if paint == Paint::Stream || self.session.live_dirty || !rows.fits(w, thinking)
-                    {
+                    if paint == Paint::Stream || self.session.live_dirty || !rows.fits(geometry) {
                         let batch = open
                             .filter(|_| grouped)
                             .map(|b| (b, b.start == self.session.transcript.items().len()));
                         changed = rows.update_batch(
                             self.session.transcript.live(),
-                            w,
-                            thinking,
+                            geometry,
                             self.session.live_append,
                             batch,
                             self.session.transcript.items().last().and_then(|item| {
@@ -91,19 +93,23 @@ impl TuiApp {
                 y += 1;
             };
             let items = self.session.transcript.items();
-            if surface != Surface::Viewer
-                && let Some(plan) =
-                    self.session
-                        .viewport
-                        .follow_window(items, &self.session.live_rows, n)
+            let following = surface != Surface::Viewer && self.session.viewport.follow_tail();
+            let live = &self.session.live_rows;
+            let padding = if following { live.follow_padding() } else { 0 };
+            if following
+                && let Some(plan) = self.session.viewport.follow_window(items, live, n, padding)
             {
-                for row in self.session.live_rows.window_rows(&plan) {
+                for row in live.window_rows(&plan) {
                     paint(row, false);
                 }
             } else {
-                self.session
-                    .viewport
-                    .visit(items, self.session.live_rows.slices(), n, hit, paint);
+                self.session.viewport.visit(
+                    items,
+                    live.slices(),
+                    n.saturating_sub(padding),
+                    hit,
+                    paint,
+                );
             }
             if surface == Surface::Draft
                 && n != 0

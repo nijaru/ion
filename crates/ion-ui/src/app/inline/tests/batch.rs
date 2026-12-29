@@ -1,0 +1,225 @@
+use std::time::Duration;
+
+use ion_session::{ActiveTool, LiveTail, ReplayPolicy, ToolFacts};
+
+use super::{resize::Terminal, *};
+use crate::Mode;
+
+const TURN: TurnId = TurnId(1);
+const SIBLINGS: [&str; 4] = [
+    "├ Read crates/ion-harness/src/prompt.rs",
+    "├ Code Mode · 2 calls",
+    "│ ├ Find crates/**/tests/*.rs",
+    "│ └ Grep SessionActor in crates/ion-session/src",
+];
+
+fn batch(app: &mut TuiApp, last: &str) {
+    let mut record = batch_record(TURN, &["read", "codemode", last]);
+    let Entry::AssistantCommitted { facts, .. } = &mut record.entry else {
+        unreachable!()
+    };
+    *facts = vec![
+        ToolFacts::Label("crates/ion-harness/src/prompt.rs".into()),
+        ToolFacts::Group,
+        ToolFacts::Other,
+    ];
+    app.notice(Notice::Committed(record)).unwrap();
+    tool(app, 1, 1, "read");
+    for (seq, name, target) in [
+        (3, "find", "crates/**/tests/*.rs"),
+        (5, "grep", "SessionActor in crates/ion-session/src"),
+    ] {
+        app.notice(Notice::Committed(Record {
+            seq: Seq(seq),
+            entry: Entry::ChildToolIntent {
+                turn: TURN,
+                generation: 1,
+                parent: OccurrenceId {
+                    seq: Seq(1),
+                    idx: 1,
+                },
+                tool: name.into(),
+                facts: Some(Box::new(ToolFacts::Label(target.into()))),
+                args: serde_json::json!({}),
+                replay: ReplayPolicy::Idempotent,
+            },
+        }))
+        .unwrap();
+        app.notice(Notice::Committed(Record {
+            seq: Seq(seq + 1),
+            entry: Entry::ChildToolObserved {
+                turn: TURN,
+                occ: OccurrenceId {
+                    seq: Seq(seq),
+                    idx: 0,
+                },
+                status: ToolStatus::Ok,
+                model_view: String::new(),
+                evidence: Default::default(),
+                artifact: None,
+            },
+        }))
+        .unwrap();
+    }
+    tool(app, 1, 2, "codemode");
+}
+
+fn progress(app: &mut TuiApp, label: &str, output: &str) {
+    app.live(
+        TURN,
+        app.transcript().rev(),
+        LiveTail {
+            active_tools: vec![ActiveTool {
+                occ: Some(OccurrenceId {
+                    seq: Seq(1),
+                    idx: 2,
+                }),
+                label: label.into(),
+                output: output.into(),
+            }],
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+fn live_batch_window_budgets_branches_before_the_newest_output() {
+    let mut app = TuiApp::new(100, 32);
+    batch(&mut app, "bash");
+    app.session.next_item = 1;
+    for cap in 1..=10 {
+        let mut baseline = Vec::new();
+        for output in ["", "first\nsecond\nlatest", ""] {
+            progress(&mut app, "bash: cargo test", output);
+            app.update_live(crate::Paint::Stream);
+            let live = &app.session.live_rows;
+            let plan = live.window(cap, |room| app.open_group_rows(room));
+            let rows = live.window_rows(&plan).map(Row::text).collect::<Vec<_>>();
+            assert_eq!(rows.len(), plan.height);
+            if baseline.is_empty() {
+                baseline = rows;
+                if cap >= 6 {
+                    assert_eq!(baseline[baseline.len() - 5..baseline.len() - 1], SIBLINGS);
+                }
+            } else {
+                assert!(rows.starts_with(&baseline), "cap {cap}: {rows:?}");
+                if !output.is_empty() && cap > baseline.len() {
+                    assert_eq!(rows.last().unwrap().trim(), "latest");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn live_batch_child_progress_can_be_disclosed_without_a_new_update() {
+    let mut app = TuiApp::new(100, 32);
+    batch(&mut app, "subagent");
+    progress(
+        &mut app,
+        "subagent: crate-boundary inventory",
+        "read: lib.rs\nlast line",
+    );
+    app.update_live(crate::Paint::Stream);
+    for expanded in [false, true, false] {
+        if app.expanded() != expanded {
+            app.key(crate::Key::Ctrl('o'));
+        }
+        app.update_live(crate::Paint::Immediate);
+        let live = &app.session.live_rows;
+        if expanded {
+            assert_eq!(live.slices()[5][2].text(), "  │ last line");
+        } else {
+            assert_eq!(live.len(), 1);
+            assert_eq!(
+                live.slices()[5][0].text(),
+                "└ Subagent crate-boundary inventory"
+            );
+        }
+    }
+}
+
+fn frames(mode: Mode, w: u16, h: u16, label: &str, outputs: &[&str]) -> Vec<Vec<String>> {
+    let term = Terminal(vt100::Parser::new(h, w, 128).into());
+    let mut out = ShadowDiff::new(&term);
+    let mut app = TuiApp::new(w, h);
+    let mut now = Instant::now();
+    app.render(now, &mut out).unwrap();
+    batch(&mut app, label.split_once(':').unwrap().0);
+    // Publish the invisible assistant item before the first live update.
+    app.render(now, &mut out).unwrap();
+    assert_eq!(app.session.next_item, 1);
+    app.set_mode(mode);
+    outputs
+        .iter()
+        .map(|output| {
+            progress(&mut app, label, output);
+            now += Duration::from_millis(100);
+            assert!(app.render(now, &mut out).unwrap().is_some());
+            let rows = term.rows();
+            rows[rows.len() - usize::from(h)..]
+                .iter()
+                .map(|s| s.trim().to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn live_batch_subagent_progress_never_changes_the_six_rows() {
+    let outputs = [
+        "",
+        "read: src/lib.rs\nlast line",
+        "Thinking…",
+        "find\ngrep\nread",
+        "",
+    ];
+    for (w, h) in [(120, 36), (80, 18)] {
+        let screens = frames(
+            Mode::Inline,
+            w,
+            h,
+            "subagent: crate-boundary inventory",
+            &outputs,
+        );
+        let head = "• 1 read · 1 Code Mode call · 1 subagent";
+        let top = screens[0].iter().position(|s| s == head).unwrap();
+        assert_eq!(screens[0][top + 1..top + 5], SIBLINGS);
+        assert_eq!(screens[0][top + 5], "└ Subagent crate-boundary inventory");
+        // Exclude only the animated activity line, not any part of the dock.
+        let stable = |screen: &[String]| {
+            screen
+                .iter()
+                .filter(|s| !s.contains("Working"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for rows in &screens[1..] {
+            assert_eq!(stable(rows), stable(&screens[0]), "{w}x{h}");
+        }
+    }
+}
+
+#[test]
+fn live_batch_bash_tail_never_moves_or_evicts_siblings() {
+    let long = "x".repeat(350);
+    let outputs = ["", "first\nsecond\nlatest", "", &long, "latest", ""];
+    for (mode, w, h) in [
+        (Mode::Inline, 120, 36),
+        (Mode::Inline, 80, 18),
+        (Mode::Fullscreen, 80, 12),
+    ] {
+        let screens = frames(mode, w, h, "bash: cargo test", &outputs);
+        let head = "• 1 read · 1 command · 1 Code Mode call";
+        let top = screens[0].iter().position(|s| s == head).unwrap();
+        for rows in &screens {
+            assert_eq!(rows[top], head, "{w}x{h}: {rows:?}");
+            assert_eq!(rows[top + 1..top + 5], SIBLINGS);
+            assert_eq!(rows[top + 5], "└ Bash cargo test");
+        }
+        if h == 36 {
+            assert_eq!(screens[1][top + 6..top + 9], ["first", "second", "latest"]);
+            assert_eq!(screens[2][top + 6..top + 9], ["", "", ""]);
+        }
+    }
+}
