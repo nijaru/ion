@@ -107,7 +107,7 @@ impl TuiApp {
         session: &ion_agent::Session,
         reason: AgentErrorKind,
     ) {
-        let Some(settings) = &self.session.snapshot.settings else {
+        let Some(settings) = &mut self.session.snapshot.settings else {
             return;
         };
         let peer = &settings.model.provider.0;
@@ -129,6 +129,22 @@ impl TuiApp {
                     Ok(None) => {}
                     Err(err) => self.session.warning = Some(err.to_string()),
                 }
+            }
+            AgentErrorKind::UnsupportedEffort(level) => {
+                // A change made while the peer was configuring belongs to the next turn.
+                if settings.effort != Some(level) {
+                    return;
+                }
+                self.session.warning = Some(match session.set_effort(None).await {
+                    Ok(()) => {
+                        settings.effort = None;
+                        format!(
+                            "Peer rejected thinking level {}; reset to provider default",
+                            level.label()
+                        )
+                    }
+                    Err(err) => format!("Could not reset rejected thinking level: {err}"),
+                });
             }
             AgentErrorKind::Other => {}
         }

@@ -352,6 +352,8 @@ mod tests {
         };
         for expected in [vec![], vec![High]] {
             let catalog = live(&peer, &session).unwrap();
+            assert_eq!(catalog.efforts("default"), Some(expected.as_slice()));
+            assert_eq!(catalog.efforts("b"), None);
             let mut routes = catalog.routes();
             assert_eq!(
                 routes.next().unwrap().enabled_efforts,
@@ -362,6 +364,18 @@ mod tests {
                 .config_options
                 .push(json!({"type":"select", "id":"effort", "currentValue":"high"}));
         }
+    }
+
+    #[test]
+    fn literal_default_does_not_inherit_the_current_models_effort() {
+        let peer = AcpProvider::antigravity("agy");
+        let catalog = parse_models("a\tCurrent\ndefault\tLiteral")
+            .unwrap()
+            .catalog(&peer)
+            .unwrap()
+            .with_efforts("a", &[High]);
+        assert_eq!(catalog.efforts("default"), None);
+        assert_eq!(catalog.efforts("a"), Some([High].as_slice()));
     }
 
     #[test]

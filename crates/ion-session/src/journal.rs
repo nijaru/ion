@@ -87,6 +87,7 @@ pub enum AgentErrorKind {
     AuthRequired,
     SessionNotFound,
     ResumeUnsupported,
+    UnsupportedEffort(ion_ai::Effort),
     Other,
 }
 

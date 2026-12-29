@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     io::{self, IsTerminal},
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use ion_agent::Session;
@@ -42,7 +42,7 @@ pub struct Host<'a> {
     tuning: RefCell<Tuning>,
     workspace: RefCell<WorkspaceResources>,
     prefs: Cell<UiPrefs>,
-    discovered: Mutex<discover::Cache>,
+    discovered: Arc<Mutex<discover::Cache>>,
 }
 
 fn prefs(cfg: &super::Config) -> UiPrefs {
@@ -80,7 +80,7 @@ impl<'a> Host<'a> {
             tuning: RefCell::new(setup.opts.tuning.clone()),
             workspace: RefCell::new(workspace),
             prefs: Cell::new(prefs),
-            discovered: Mutex::default(),
+            discovered: Default::default(),
         }
     }
 }

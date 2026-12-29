@@ -155,9 +155,10 @@ impl Selection {
                 _ => None,
             };
             let level = resolve_effort(explicit, self.effort, route, inherited)?;
-            // Only the live peer can validate its effort choices.
+            // Try explicit levels live, but never assume a saved preference
+            // works for a model whose capabilities are unknown or have changed.
             match self.source {
-                Source::Agent(_) => level.or(meta.default_effort),
+                Source::Agent(_) => level.or(meta.effective_default()),
                 Source::Native(..) => level,
             }
         };

@@ -191,7 +191,7 @@ impl SessionActor {
             AgentErrorKind::ResumeUnsupported => {
                 format!("{provider} does not support session resume: {error}")
             }
-            AgentErrorKind::Other => error.message,
+            AgentErrorKind::UnsupportedEffort(_) | AgentErrorKind::Other => error.message,
         };
         let step = TurnMachine::agent_setup_failed(
             &self.head().await?,

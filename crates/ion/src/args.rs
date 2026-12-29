@@ -266,7 +266,7 @@ impl Cli {
                 ))
         {
             return Err(conflict(
-                "--json applies to print mode, ACP connect, inspect, models, use, and config",
+                "--json applies to print mode, ACP connect, inspect, models, use, config, and access",
             ));
         }
         if matches!(self.cmd, Some(Command::Acp(AcpArgs { cmd: None }))) {
@@ -583,6 +583,21 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn json_diagnostic_includes_access() {
+        let cli = Cli::try_parse_from(["ion", "--json"]).unwrap();
+        assert!(
+            cli.validate(false)
+                .unwrap_err()
+                .to_string()
+                .contains("access")
+        );
+        Cli::try_parse_from(["ion", "access", "--json"])
+            .unwrap()
+            .validate(false)
+            .unwrap();
+    }
 
     #[test]
     fn shared_options_work_on_either_side_of_the_command() {

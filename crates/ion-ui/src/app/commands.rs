@@ -443,15 +443,13 @@ impl TuiApp {
             Kind::Thinking => {
                 // The peer may advertise different choices after model selection.
                 // Keep menus advisory, but forward explicit levels for live validation.
-                let mut meta = self.session.snapshot.meta;
-                if self.session.snapshot.peer().is_some() {
-                    meta.efforts = Some(ion_ai::Effort::levels().collect());
-                }
+                let meta = self.session.snapshot.meta;
                 let levels = meta.thinking_choices();
-                let Some(level) = levels
-                    .clone()
-                    .find(|&l| effort(l).eq_ignore_ascii_case(&args))
-                else {
+                let matches = |&level: &Option<Effort>| effort(level).eq_ignore_ascii_case(&args);
+                let Some(level) = levels.clone().find(matches).or_else(|| {
+                    self.session.snapshot.peer()?;
+                    Effort::levels().map(Some).find(matches)
+                }) else {
                     let available = levels.map(effort).collect::<Vec<_>>().join(", ");
                     self.ui.status = Some(format!(
                         "Thinking level unsupported · Available: {available}"
@@ -607,7 +605,12 @@ impl TuiApp {
             .as_ref()
             .and_then(|s| s.effort);
         if self.session.snapshot.meta.levels().next().is_none() {
-            self.ui.status = Some("This model has no configurable thinking levels".into());
+            let message = if self.session.snapshot.peer().is_some() {
+                "No confirmed thinking levels for this ACP model"
+            } else {
+                "This model has no configurable thinking levels"
+            };
+            self.ui.status = Some(message.into());
             return;
         }
         let rows = thinking_rows(self.session.snapshot.meta);

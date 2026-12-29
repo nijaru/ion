@@ -119,24 +119,40 @@ impl Host<'_> {
         peer: &AcpProvider,
         id: &str,
         save: ModelSave,
-        before: Option<Effort>,
+        meta: ModelMeta,
         effort: Option<Effort>,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<Option<Effort>, String> {
+        let saved = match effort {
+            Some(level) if !meta.efforts.is_some_and(|levels| levels.contains(level)) => {
+                // An explicit /model suffix may be tried live without
+                // turning it into the default for future conversations.
+                if save != ModelSave::Remember {
+                    return Err(format!(
+                        "Peer has not confirmed thinking level {}",
+                        level.label()
+                    ));
+                }
+                meta.default_effort
+            }
+            _ => effort,
+        };
         self.setup
             .home
             .update_config(|cfg| -> Result<()> {
                 if peer::provider(cfg, &peer.id).as_ref() != Some(peer)
-                    || cfg.acp_effort(id) != before
+                    || cfg.acp_effort(id) != meta.default_effort
                 {
                     return Err(input("ACP model settings changed; /reload before saving").into());
                 }
                 remember_id(cfg, id, save);
-                cfg.set_acp_effort(id, effort);
+                if saved != meta.default_effort {
+                    cfg.set_acp_effort(id, saved);
+                }
                 Ok(())
             })
             .map_err(|e| e.to_string())?;
-        self.scope.borrow_mut().save_acp_effort(id, effort);
-        Ok(())
+        self.scope.borrow_mut().save_acp_effort(id, saved);
+        Ok(saved)
     }
 
     pub(super) fn remember(
@@ -223,17 +239,12 @@ impl Host<'_> {
         id: &str,
         options: ion_ui::ModelOptions,
         meta: ModelMeta,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<Option<Effort>, String> {
+        let effort = options.effort.flatten().or(meta.default_effort);
         match choice {
-            Source::Native(_, Some(route)) => self.remember(route, options),
-            Source::Agent(peer) => self.remember_peer(
-                &peer,
-                id,
-                options.save,
-                meta.default_effort,
-                options.effort.flatten().or(meta.default_effort),
-            ),
-            Source::Native(_, None) => Ok(()),
+            Source::Native(_, Some(route)) => self.remember(route, options).map(|()| effort),
+            Source::Agent(peer) => self.remember_peer(&peer, id, options.save, meta, effort),
+            Source::Native(_, None) => Ok(None),
         }
     }
 
@@ -290,7 +301,7 @@ impl Host<'_> {
         id: &str,
         options: ion_ui::ModelOptions,
     ) -> std::result::Result<(ModelSwitch, Option<String>), String> {
-        let ion_ui::ModelOptions { effort, save, .. } = options;
+        let save = options.save;
         let Picked {
             resolved,
             save: persist,
@@ -331,10 +342,9 @@ impl Host<'_> {
         if let Some(choice) = persist {
             let remembered = self.remember_choice(choice, id, options, meta);
             match remembered {
-                Ok(()) => {
+                Ok(saved_effort) => {
                     if save != ModelSave::Temporary {
-                        selected.meta.default_effort =
-                            effort.flatten().or(selected.meta.default_effort);
+                        selected.meta.default_effort = saved_effort;
                         if selected.meta.default_fast.is_some() {
                             selected.meta.default_fast = Some(selected.meta.fast);
                         }
@@ -377,13 +387,9 @@ impl Host<'_> {
             };
             let key = route_id(model);
             let meta = self.peer_meta(&cfg, &peer, &key);
-            return self.remember_peer(
-                &peer,
-                &key,
-                ModelSave::Temporary,
-                meta.default_effort,
-                effort,
-            );
+            return self
+                .remember_peer(&peer, &key, ModelSave::Temporary, meta, effort)
+                .map(|_| ());
         }
         let accepted = self
             .accepted_route(model, false)

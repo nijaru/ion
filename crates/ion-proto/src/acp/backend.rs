@@ -16,7 +16,19 @@ use crate::ProtoError;
 
 type Connect = dyn Fn(&Path, PermissionPolicy) -> Result<AcpClient, ProtoError> + Send + Sync;
 
-type Options = Arc<dyn Fn(Option<&PeerSession>) + Send + Sync>;
+/// Rejected and Closed are final observations. A rejected setup still has
+/// a useful snapshot even though the actor closes the connection.
+pub enum PeerOptions<'a> {
+    Current(&'a PeerSession),
+    Rejected {
+        session: &'a PeerSession,
+        model: &'a ModelRef,
+        effort: Effort,
+    },
+    Closed,
+}
+
+type Options = Arc<dyn Fn(PeerOptions<'_>) + Send + Sync>;
 
 pub struct AcpBackend {
     id: String,
@@ -52,10 +64,7 @@ impl AcpBackend {
     }
 
     /// Observe this connection's confirmed choices, not a separate discovery session.
-    pub fn on_options(
-        mut self,
-        observe: impl Fn(Option<&PeerSession>) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn on_options(mut self, observe: impl Fn(PeerOptions<'_>) + Send + Sync + 'static) -> Self {
         self.options = Some(Arc::new(observe));
         self
     }
@@ -155,6 +164,43 @@ struct Peer {
     options: Option<Options>,
 }
 
+impl Peer {
+    fn rejected(&mut self, model: &ModelRef, effort: Effort, message: String) -> AgentSetupError {
+        // Don't erase the corrective snapshot on setup teardown.
+        if let Some(observe) = self.options.take() {
+            observe(PeerOptions::Rejected {
+                session: &self.session,
+                model,
+                effort,
+            });
+        }
+        AgentSetupError {
+            kind: AgentErrorKind::UnsupportedEffort(effort),
+            message,
+        }
+    }
+
+    async fn configure_options(
+        &mut self,
+        selections: &[(String, String)],
+        model: &ModelRef,
+        effort: Option<Effort>,
+    ) -> Result<(), AgentSetupError> {
+        if let Err(err) = self.client.configure(&mut self.session, selections).await {
+            let refused = matches!(err, ProtoError::Remote { .. } | ProtoError::Protocol(_));
+            let error = setup_error(err);
+            if let Some(level) = effort
+                && refused
+                && error.kind == AgentErrorKind::Other
+            {
+                return Err(self.rejected(model, level, error.message));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
 impl AgentSession for Peer {
     fn id(&self) -> &str {
         &self.session.id
@@ -174,10 +220,8 @@ impl AgentSession for Peer {
                 switched = select.current != Some(&value);
                 bundled = variant;
                 selections.push((select.id.to_owned(), value));
-                self.client
-                    .configure(&mut self.session, &selections)
-                    .await
-                    .map_err(setup_error)?;
+                self.configure_options(&selections, model, effort.filter(|_| bundled))
+                    .await?;
             } else if model.model.0 != AGENT_DEFAULT_MODEL {
                 return Err(format!(
                     "Peer has no model selector; use {}/default",
@@ -194,9 +238,13 @@ impl AgentSession for Peer {
             let selection = match effort {
                 _ if bundled => None,
                 Some(level) => {
-                    let value = self.session.effort_value(level).ok_or_else(|| {
-                        format!("Peer does not offer thinking level {}", level.label())
-                    })?;
+                    let Some(value) = self.session.effort_value(level) else {
+                        return Err(self.rejected(
+                            model,
+                            level,
+                            format!("Peer does not offer thinking level {}", level.label()),
+                        ));
+                    };
                     self.session
                         .effort_option()
                         .map(|(id, _)| (id.into(), value.into()))
@@ -205,13 +253,10 @@ impl AgentSession for Peer {
             };
             if let Some(selection) = selection {
                 selections.push(selection);
-                self.client
-                    .configure(&mut self.session, &selections)
-                    .await
-                    .map_err(setup_error)?;
+                self.configure_options(&selections, model, effort).await?;
             }
             if let Some(observe) = &self.options {
-                observe(Some(&self.session));
+                observe(PeerOptions::Current(&self.session));
             }
             Ok(())
         })
@@ -250,7 +295,7 @@ impl AgentSession for Peer {
                 {
                     self.session.config_options.clone_from(options);
                     if let Some(observe) = &self.options {
-                        observe(Some(&self.session));
+                        observe(PeerOptions::Current(&self.session));
                     }
                 }
                 let event = event(update);
@@ -277,7 +322,7 @@ impl AgentSession for Peer {
 
     fn close(self: Box<Self>) -> AgentFuture<'static, ()> {
         if let Some(observe) = &self.options {
-            observe(None);
+            observe(PeerOptions::Closed);
         }
         Box::pin(async move { self.client.close().await.map_err(|e| e.to_string()) })
     }
@@ -302,7 +347,12 @@ fn model_value(
     if model.provider.0 == "antigravity" {
         if let Some(level) = effort {
             let id = format!("{name}-{}", level.label());
-            if offered(&id) {
+            if offered(&id)
+                || (!offered(name)
+                    && Effort::levels().any(|e| offered(&format!("{name}-{}", e.label()))))
+            {
+                // A variant-only family has no separate effort selector. Let
+                // configure validate the full ID against the live listing.
                 return Ok((id, true));
             }
         } else if !offered(name) {

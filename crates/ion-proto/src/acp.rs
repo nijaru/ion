@@ -1,5 +1,5 @@
 mod backend;
-pub use backend::AcpBackend;
+pub use backend::{AcpBackend, PeerOptions};
 pub mod client;
 mod factory;
 mod input;

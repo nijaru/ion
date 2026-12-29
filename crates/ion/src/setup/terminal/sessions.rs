@@ -99,12 +99,20 @@ impl Host<'_> {
             .map_err(|err| err.to_string())
     }
 
+    fn require_saved_sessions(&self) -> std::result::Result<(), String> {
+        if self.cli.no_session {
+            return Err("/resume cannot be used with --no-session".into());
+        }
+        Ok(())
+    }
+
     pub(super) async fn open_at(
         &self,
         current: &Session,
         id: Option<&SessionTarget>,
     ) -> Result<Task<Self>> {
         let target = if let Some(target) = id.cloned() {
+            self.require_saved_sessions().map_err(crate::setup::input)?;
             let dir = self.setup.home.sessions();
             tokio::task::spawn_blocking(move || Target::listed(&dir, target)).await??
         } else if self.cli.no_session {
@@ -173,7 +181,9 @@ impl Host<'_> {
         {
             remember_binding(&setup.home, route)?;
         }
-        self.open_prepared(setup, Open { cwd, target }).await
+        let mut task = self.open_prepared(setup, Open { cwd, target }).await?;
+        task.notice = selected.notice;
+        Ok(task)
     }
 
     pub(super) fn prepare(
@@ -207,7 +217,10 @@ impl Host<'_> {
     ) -> Result<Task<Self>> {
         let scope = self.scope.borrow().for_session((*setup.cfg).clone(), None);
         let (session, workspace) = setup.open_scoped(open, &scope).await?;
-        let host = Self::new(self.setup, scope, self.cli, workspace);
+        let mut host = Self::new(self.setup, scope, self.cli, workspace);
+        // A handoff still needs the original discovery results to revalidate
+        // the chosen connection under the config lock after opening.
+        host.discovered = self.discovered.clone();
         host.tuning.replace(setup.opts.tuning);
         host.prefs.set(self.prefs.get());
         Ok(Task::new(session, host))
@@ -217,6 +230,7 @@ impl Host<'_> {
         &self,
         cwd: Option<PathBuf>,
     ) -> std::result::Result<SessionRows, String> {
+        self.require_saved_sessions()?;
         let dir = self.setup.home.sessions();
         let cancel = ion_agent::CancellationToken::new();
         let _guard = cancel.clone().drop_guard();

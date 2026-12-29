@@ -7,6 +7,7 @@ use ion_harness::{
 use ion_tui::PickerRow;
 
 use super::{Setup, discover::Cache};
+use crate::setup::peer;
 
 impl Setup {
     pub(super) fn model_rows(
@@ -66,7 +67,9 @@ impl Setup {
             if routes.peek().is_none() {
                 // Listing a configured peer is offline even before the first refresh.
                 let id = format!("{}/{}", provider.id, ion_agent::AGENT_DEFAULT_MODEL);
-                facts.entry(id.clone()).or_default().restriction = restriction;
+                let info = facts.entry(id.clone()).or_default();
+                info.restriction = restriction;
+                info.controls = Some(peer::controls(cfg, &id, None));
                 rows.push(PickerRow {
                     label: id.clone(),
                     id,
@@ -77,13 +80,7 @@ impl Setup {
                 let id = format!("{}/{}", route.provider.id, route.model);
                 let info = facts.entry(id.clone()).or_default();
                 info.restriction = restriction;
-                info.controls = Some(ion_ui::ModelMeta {
-                    default_effort: cfg.acp_effort(&id),
-                    efforts: route
-                        .enabled_efforts
-                        .map(|levels| levels.iter().copied().collect()),
-                    ..Default::default()
-                });
+                info.controls = Some(peer::controls(cfg, &id, route.enabled_efforts));
                 rows.push(PickerRow {
                     label: id.clone(),
                     id,

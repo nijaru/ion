@@ -583,8 +583,13 @@ async fn effort_is_validated_against_the_selected_models_live_options() {
     selected["configOptions"].as_array_mut().unwrap().pop();
     reply(&mut peer, &req["id"], selected).await;
     peer.eof().await;
+    let end = wait(&run).await;
+    assert_eq!(
+        end.agent_error,
+        Some(ion_agent::AgentErrorKind::UnsupportedEffort(Effort::High))
+    );
     assert!(
-        matches!(wait(&run).await.outcome, TurnOutcome::Failed(e) if e.contains("does not offer thinking level high"))
+        matches!(end.outcome, TurnOutcome::Failed(e) if e.contains("does not offer thinking level high"))
     );
     session.close().await.unwrap();
 }

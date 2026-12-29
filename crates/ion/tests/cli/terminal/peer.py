@@ -52,6 +52,9 @@ for line in sys.stdin:
         assert params.get('sessionId', 'conversation') == 'conversation'
         result = dict(sessionId='conversation', configOptions=options())
     elif method == 'session/set_config_option':
+        if params['value'] == 'high' and (home / 'reject-high').exists():
+            send(id=msg['id'], error=dict(code=-32602, message='level unavailable'))
+            continue
         selected[params['configId']] = params['value']
         result = dict(configOptions=options())
     elif method == 'session/prompt':

@@ -197,7 +197,7 @@ impl ModelMeta {
         // ACP choices are suggestions until the peer selects the model and
         // returns its current options. Don't reject an explicit level on cache data.
         if matches!(backend, ion_agent::ExecutionBackend::Agent(_)) {
-            return Ok(effort.or(self.default_effort));
+            return Ok(effort.or(self.effective_default()));
         }
         if let Some(level) = effort
             && !self.levels().any(|e| e == Some(level))
@@ -210,7 +210,7 @@ impl ModelMeta {
         Ok(effort.or(self.effective_default()))
     }
 
-    pub(super) fn effective_default(self) -> Option<Effort> {
+    pub fn effective_default(self) -> Option<Effort> {
         self.default_effort
             .filter(|saved| self.levels().any(|level| level == Some(*saved)))
     }

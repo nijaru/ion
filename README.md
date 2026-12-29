@@ -317,7 +317,10 @@ ion --model antigravity/gemini-4-neon --thinking high --prompt "Review this diff
 Plain `ion models` stays offline. `--json` lists `acp_providers` and marks
 their models with `"backend":"acp"`. For ACP, `enabled_efforts: null` means
 unknown and `[]` means the selected model offered no supported levels. Ion
-checks explicit levels with the live peer after selecting the model.
+offers and saves only levels advertised for that model. Until then, it uses
+the peer default unless you request a level explicitly. Ion checks explicit
+levels after selecting the model. If the peer rejects one, the terminal resets
+to the peer default for the next prompt without resending the failed prompt.
 `/model` (`Ctrl+L`) shows cached choices
 when disconnected and live choices when connected. Opening it never starts
 an agent. `Ctrl+P` stays within the current agent or cycles native models.
@@ -513,7 +516,7 @@ Ion asks before discarding a memory-only conversation.
 | `ion -c` | Reopen the latest saved session in this folder. |
 | `ion -r`, `/resume` | Browse saved sessions. The picker pauses follow-ups. Dismiss it to resume the queue. A failed switch restores queued input for editing. |
 | `/new` | Start a fresh conversation. |
-| `ion --session PATH` | Open or create a journal. Use `--no-session` for memory only. |
+| `ion --session PATH` | Open or create a journal. Use `--no-session` for memory only; it disables `/resume`. |
 | `ion --session ID`, `ion inspect ID` | Reopen or inspect a saved session by ID. |
 | `/session` | Show identity, recovery state, model, and usage. |
 | `/name <name>`, `/name --clear` | Name a saved session or remove its name. |

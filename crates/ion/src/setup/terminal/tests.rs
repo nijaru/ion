@@ -204,6 +204,55 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
 }
 
 #[tokio::test]
+async fn unprobed_acp_models_neither_offer_nor_save_thinking_levels() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().join("ion"));
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.acp.push(ion_harness::config::AcpProvider {
+            id: "lab".into(),
+            command: vec!["unused".into()],
+            models_command: None,
+        });
+        cfg.default_model = Some("lab/default".into());
+        Ok(())
+    })
+    .unwrap();
+    let cli = Cli::parse_from(["ion", "--no-session"]);
+    let (setup, _) = Setup::load(
+        home.clone(),
+        &cli,
+        super::super::startup::Mode::Terminal,
+        None,
+    )
+    .unwrap();
+    let (session, workspace) = setup
+        .open(
+            Open {
+                cwd: Some(dir.path().into()),
+                target: Target::Memory,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let host = Host::new(&setup, setup.tool_scope(), &cli, workspace);
+    let meta = host.model_meta(&setup.model);
+    assert_eq!(meta.efforts.unwrap().levels().count(), 0);
+    assert_eq!(
+        host.models().await.unwrap().facts["lab/default"].controls,
+        Some(meta)
+    );
+    let err = host
+        .save_model_effort(&session, &setup.model, Some(Effort::XHigh))
+        .await
+        .unwrap_err();
+    assert!(err.contains("not confirmed"));
+    assert_eq!(home.load().unwrap().acp_effort("lab/default"), None);
+    session.close().await.unwrap();
+    host.close_resources().await.unwrap();
+}
+
+#[tokio::test]
 async fn effort_save_reports_a_conflicting_subagent_refresh_after_persistence() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().join("ion"));

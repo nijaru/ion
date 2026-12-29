@@ -10,6 +10,7 @@ use crate::config::{ANTIGRAVITY, AcpProvider};
 pub struct AcpCatalog {
     pub provider: AcpProvider,
     option: Option<String>,
+    current: Option<String>,
     models: BTreeMap<String, Model>,
 }
 
@@ -55,6 +56,7 @@ impl AcpCatalog {
         Self {
             provider,
             option: None,
+            current: None,
             models: BTreeMap::new(),
         }
     }
@@ -93,6 +95,7 @@ impl AcpCatalog {
         Some(Self {
             provider,
             option,
+            current: None,
             models,
         })
     }
@@ -100,11 +103,33 @@ impl AcpCatalog {
     /// A separate effort select describes only the current literal model.
     pub fn with_efforts(mut self, current: &str, levels: &[Effort]) -> Self {
         if let Some(model) = self.models.get_mut(current) {
+            self.current = Some(current.to_owned());
             model
                 .levels
                 .get_or_insert_with(|| Effort::levels().filter(|e| levels.contains(e)).collect());
         }
         self
+    }
+
+    // The default alias keeps the peer's current model unless the peer
+    // actually advertises a model named `default`.
+    fn effort_key<'a>(&'a self, model: &'a str) -> &'a str {
+        if model == ion_agent::AGENT_DEFAULT_MODEL && !self.models.contains_key(model) {
+            return self.current.as_deref().unwrap_or(model);
+        }
+        model
+    }
+
+    pub fn efforts(&self, model: &str) -> Option<&[Effort]> {
+        self.models.get(self.effort_key(model))?.levels.as_deref()
+    }
+
+    /// A failed live selection overrides even an advertised choice.
+    pub fn reject_effort(&mut self, model: &str, effort: Effort) {
+        let key = self.effort_key(model).to_owned();
+        if let Some(levels) = self.models.get_mut(&key).and_then(|m| m.levels.as_mut()) {
+            levels.retain(|&level| level != effort);
+        }
     }
 
     pub fn routes(&self) -> impl Iterator<Item = AcpRoute<'_>> {

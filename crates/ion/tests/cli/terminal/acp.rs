@@ -81,6 +81,74 @@ async fn cold_picker_and_cycle_never_start_agents_or_listing_commands() {
 }
 
 #[tokio::test]
+async fn unknown_efforts_stay_at_peer_default_until_the_model_is_selected() {
+    let peer = Peer::new();
+    success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
+    let home = IonHome::new(peer.0.home());
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.set_acp_effort("lab/two", Some(Effort::XHigh));
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session", "--model", "lab/one"]));
+    tty.ready().await;
+    tty.send("\x0ctwo").await;
+    tty.until_model_row("two", "lab").await;
+    tty.send("\r").await;
+    tty.until_visible("Model: lab/two").await;
+    tty.send("\x1b[Z").await;
+    tty.until_visible("No confirmed thinking levels").await;
+    assert!(!tty.parser.screen().contents().contains("xhigh"));
+    tty.send("first\r").await;
+    tty.until_idle("two:low finished").await;
+    tty.send("\x1b[Z").await;
+    tty.until_frame("only confirmed levels", |s| {
+        s.contains("Shift+Tab cycle")
+            && s.lines().any(|line| line.trim() == "low")
+            && s.lines().any(|line| line.trim() == "high")
+            && !s.contains("medium")
+    })
+    .await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn stale_effort_rejection_updates_choices_and_resets_the_next_prompt() {
+    // A peer can withdraw a choice in its live listing or refuse an
+    // advertised value when Ion tries to set it.
+    for refusal in ["low-only", "reject-high"] {
+        let peer = Peer::new();
+        success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
+        let home = IonHome::new(peer.0.home());
+        home.update_config::<_, ConfigError>(|cfg| {
+            cfg.set_acp_effort("lab/one", Some(Effort::High));
+            Ok(())
+        })
+        .unwrap();
+        fs::write(peer.0.home().join(refusal), "").unwrap();
+        let mut tty =
+            Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session", "--model", "lab/one"]));
+        tty.ready().await;
+        tty.send("rejected\r").await;
+        tty.until_idle("reset to provider default").await;
+        assert!(peer.messages("session/prompt").is_empty());
+        tty.send("\x1b[Z").await;
+        tty.until_frame("corrected choices before any successful prompt", |s| {
+            s.contains("Shift+Tab cycle")
+                && s.contains("low")
+                && s.contains("saved high unavailable")
+        })
+        .await;
+        tty.send("\x1b[27unext\r").await;
+        tty.until_idle("one:low finished").await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert_eq!(peer.messages("session/prompt").len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn connected_cycle_uses_live_options_without_a_probe() {
     let peer = Peer::new();
     let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session", "--model", "lab/one"]));
@@ -233,6 +301,14 @@ async fn providers_browse_switch_in_place_cancel_and_preserve_draft() {
     tty.until_idle("one:low finished").await;
     tty.send("/model lab/two:high\r").await;
     tty.until_visible("Model: lab/two").await;
+    // Explicit levels can be tried live, but unknown capabilities cannot be saved.
+    assert_eq!(
+        IonHome::new(peer.0.home())
+            .load()
+            .unwrap()
+            .acp_effort("lab/two"),
+        None
+    );
     tty.send("second\r").await;
     tty.until_idle("two:high finished").await;
     for (i, key) in ["\x1b[27u", "\x03"].into_iter().enumerate() {
@@ -282,7 +358,7 @@ async fn resume_peer_after_a_different_default_and_save_effort() {
     success(run(&mut peer.cmd(&["models", "--refresh-acp"])).await);
     success(run(&mut peer.cmd(&["--model", "lab/one", "--prompt", "original question"])).await);
     success(run(&mut peer.cmd(&["use", "antigravity", "neon"])).await);
-    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen"]));
     tty.ready().await;
     tty.send("/resume\r").await;
     tty.until_visible("original question").await;
@@ -449,6 +525,68 @@ async fn handoff_stays_in_dirty_worktree_and_never_sends_a_draft() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn handoff_persists_a_discovered_connection_for_resume() {
+    let peer = Peer::new();
+    let sock = listen().await;
+    let home = IonHome::new(peer.0.home());
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.update_route(route("seed", sock.local_addr().unwrap()));
+        cfg.default_model = Some("lab/one".into());
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen"]));
+    tty.ready().await;
+    tty.send("source question\r").await;
+    tty.until_idle("one:low finished").await;
+    tty.send("\x0cnewcomer").await;
+    let mut conn = model_list_request(&sock, false).await;
+    let body = json!({"data":[{"id":"newcomer","meta":{"n_ctx":123456}}]}).to_string();
+    conn.write_all(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    tty.until_model_row("newcomer", "local").await;
+    assert!(home.load().unwrap().route("local", "newcomer").is_none());
+    tty.send("\r").await;
+    tty.until_visible("Continue with recent context").await;
+    tty.send("\x1b[H\r").await;
+    tty.until_visible("Model: local/newcomer").await;
+    let saved = home.load().unwrap().route("local", "newcomer").unwrap();
+    assert_eq!(saved.reported_context_window, Some(123456));
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let path = fs::read_dir(home.sessions())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.extension().is_some_and(|e| e == "db")
+                && ion_session::SqliteHistory::open(p)
+                    .unwrap()
+                    .reopen_state()
+                    .unwrap()
+                    .identity()
+                    .model
+                    .is_some_and(|m| m.model.0 == "newcomer")
+        })
+        .unwrap();
+    let mut cmd = peer.cmd(&["--session", path.to_str().unwrap(), "--prompt", "follow up"]);
+    let serve = async {
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(req["model"], "newcomer");
+        assert!(req["messages"].to_string().contains("source question"));
+        say(&mut conn, "resumed").await;
+    };
+    let (out, ()) = tokio::join!(run(&mut cmd), serve);
+    assert_eq!(success(out).trim(), "resumed");
 }
 
 #[tokio::test]
@@ -742,6 +880,9 @@ async fn agent_flag_and_controls_show_external_ownership() {
     tty.until_visible("lab manages its own context").await;
     tty.send("change\r").await;
     tty.until_idle("one:low finished").await;
+    // lab/default follows the live session's current model, lab/one.
+    tty.cycle_thinking().await;
+    tty.until_visible("Thinking level: low").await;
     tty.send("/changes\r").await;
     tty.until_frame("unverified", |s| {
         s.contains("Agent-reported") && s.contains("reported.txt")

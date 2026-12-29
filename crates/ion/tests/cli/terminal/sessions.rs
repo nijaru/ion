@@ -607,10 +607,7 @@ async fn resume_on_the_same_model_uses_cold_start_effort_not_the_previous_sessio
     success(out);
     assert_eq!(req["reasoning_effort"], "medium");
 
-    for (args, expected) in [
-        (vec!["--no-session"], "medium"),
-        (vec!["--no-session", "--thinking", "high"], "high"),
-    ] {
+    for (args, expected) in [(vec![], "medium"), (vec!["--thinking", "high"], "high")] {
         let mut tty = Pty::open(&mut cli.cmd(args));
         tty.ready().await;
         tty.send("/thinking low\r").await;
@@ -665,7 +662,7 @@ async fn resume_picker_checks_cli_thinking_against_the_saved_model() {
     saved.prompt("saved on astra").await.unwrap();
     saved.close().await.unwrap();
 
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--thinking", "minimal"]));
+    let mut tty = Pty::open(&mut cli.cmd(["--thinking", "minimal"]));
     tty.ready().await;
     tty.send("/resume\r").await;
     tty.until_visible("saved on astra").await;
@@ -787,11 +784,9 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
             alias.to_str()
         );
         let mut cmd = cli.cmd(["--read-only"]);
-        cmd.arg(if flag == "/resume" {
-            "--no-session"
-        } else {
-            flag
-        });
+        if flag != "/resume" {
+            cmd.arg(flag);
+        }
         if flag == "-c" {
             cmd.current_dir(&cwd);
         }
@@ -809,16 +804,11 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
             tty.until_visible("Tab scope").await;
             tty.until("\x1b[?2026l").await;
             tty.send("\t").await;
-            tty.until("unfinished fixture").await;
-            tty.until("\x1b[?2026l").await;
-            tty.send("\x10").await;
+            tty.until_visible("unfinished fixture").await;
+            tty.send("unfinished\x10").await;
             tty.until(path.file_name().unwrap().to_str().unwrap()).await;
             tty.until("\x1b[?2026l").await;
             tty.send("\r").await;
-        }
-        if flag == "/resume" {
-            tty.until_visible("Discard memory-only conversation?").await;
-            tty.send("\x1b[B\r").await;
         }
         tty.until("/recover").await;
         tty.send("/recover\r").await;
@@ -1069,6 +1059,76 @@ async fn seeded(
     session.prompt(prompt).await.unwrap();
     session.close().await.unwrap();
     path
+}
+
+#[tokio::test]
+async fn no_session_rejects_resume_and_keeps_new_in_memory() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let path = seeded(
+        cli.path(),
+        &dir,
+        "saved",
+        "stored prompt",
+        "reply",
+        SystemClock::default(),
+    )
+    .await;
+    let history = SqliteHistory::open(path).unwrap();
+    let before = history.reopen_state().unwrap().identity();
+    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen", "--no-session"]));
+    tty.ready().await;
+    tty.send("/resume\r").await;
+    tty.until_visible("/resume cannot be used with --no-session")
+        .await;
+    assert!(!tty.parser.screen().contents().contains("stored prompt"));
+    tty.send("\x1b[27u/new\r").await;
+    tty.until_frame("fresh memory session", |s| {
+        s.contains("ephemeral") && !s.contains("--no-session")
+    })
+    .await;
+    tty.send("/session\r").await;
+    tty.until_visible("Journal: in memory").await;
+    tty.send("\x1b[27u/quit\r").await;
+    tty.done().await;
+    assert_eq!(history.reopen_state().unwrap().identity(), before);
+}
+
+#[tokio::test]
+async fn resume_and_new_show_model_resolution_notices() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("available", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    seeded(
+        cli.path(),
+        &dir,
+        "saved",
+        "stored prompt",
+        "reply",
+        SystemClock::default(),
+    )
+    .await;
+    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen"]));
+    tty.ready().await;
+    tty.send("/resume\r").await;
+    tty.until_visible("stored prompt").await;
+    tty.send("\r").await;
+    tty.until_visible("Saved model local/test unavailable")
+        .await;
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.default_model = None;
+        cfg.last_model = None;
+        Ok(())
+    })
+    .unwrap();
+    tty.send("/new\r").await;
+    tty.until_visible("Using local/available (use /model to switch)")
+        .await;
+    tty.send("/quit\r").await;
+    tty.done().await;
 }
 
 #[tokio::test]

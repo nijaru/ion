@@ -1,12 +1,12 @@
 //! Bind a trusted command from configuration, never from discovery or history.
 use ion_agent::ExecutionBackend;
-use ion_ai::{ModelId, ModelRef, ProviderId};
+use ion_ai::{Effort, ModelId, ModelRef, ProviderId};
 use ion_harness::{
     ChildEnv,
     config::{AcpProvider, Config, IonHome},
     routes::{AcpCatalog, ModelQuery},
 };
-use ion_proto::acp::AcpBackend;
+use ion_proto::acp::{AcpBackend, PeerOptions};
 use ion_ui::ModelMeta;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -136,9 +136,22 @@ pub(super) fn backend(
     let backend = if opts.inbox.is_some() {
         let live = opts.live.clone();
         let peer = peer.clone();
-        backend.on_options(move |session| {
-            let catalog = session
-                .map(|s| acp::live(&peer, s).unwrap_or_else(|| AcpCatalog::empty(peer.clone())));
+        backend.on_options(move |update| {
+            let snapshot =
+                |s| acp::live(&peer, s).unwrap_or_else(|| AcpCatalog::empty(peer.clone()));
+            let catalog = match update {
+                PeerOptions::Current(session) => Some(snapshot(session)),
+                PeerOptions::Rejected {
+                    session,
+                    model,
+                    effort,
+                } => {
+                    let mut catalog = snapshot(session);
+                    catalog.reject_effort(&model.model.0, effort);
+                    Some(catalog)
+                }
+                PeerOptions::Closed => None,
+            };
             if let Ok(mut current) = live.0.lock() {
                 *current = catalog.map(Arc::new);
             }
@@ -150,15 +163,16 @@ pub(super) fn backend(
 }
 
 pub(super) fn meta(cfg: &Config, id: &str, catalog: Option<&AcpCatalog>) -> ModelMeta {
-    let route = catalog.and_then(|c| {
-        c.routes()
-            .find(|r| id.split_once('/').is_some_and(|(_, m)| r.model == m))
-    });
+    let levels = catalog.and_then(|c| c.efforts(id.split_once('/')?.1));
+    controls(cfg, id, levels)
+}
+
+pub(super) fn controls(cfg: &Config, id: &str, levels: Option<&[Effort]>) -> ModelMeta {
     ModelMeta {
         default_effort: cfg.acp_effort(id),
-        efforts: route
-            .and_then(|r| r.enabled_efforts)
-            .map(|levels| levels.iter().copied().collect()),
+        // None in ModelMeta enables the native fallback levels. An unprobed
+        // peer has no confirmed choices beyond its own default.
+        efforts: Some(levels.unwrap_or_default().iter().copied().collect()),
         ..Default::default()
     }
 }
