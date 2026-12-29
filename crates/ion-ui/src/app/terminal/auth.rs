@@ -123,6 +123,7 @@ async fn reload(
     let msg = host
         .credentials_changed(session, provider, change, msg)
         .await?;
+    app.ui.search_settings = host.search_settings();
     let settings = session.settings().await?;
     if settings.model.provider.0 == provider
         || app
@@ -148,11 +149,8 @@ pub(super) async fn logout(
     provider: &str,
 ) -> Result<(), TuiError> {
     app.session.scheduler.immediate();
-    let s = session.settings().await?;
-    if (s.model.provider.0 == provider
-        || s.compaction_model.is_some_and(|m| m.provider.0 == provider))
-        && !can_prompt(session, app, "signing out").await?
-    {
+    // A different provider can still own an explicit search route.
+    if !can_prompt(session, app, "signing out").await? {
         return Ok(());
     }
     app.ui.status = Some(match host.logout(provider).await {

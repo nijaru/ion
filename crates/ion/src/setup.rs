@@ -41,6 +41,7 @@ use crate::{Result, args::Cli, setup::profile::Options};
 pub struct Setup {
     home: IonHome,
     backend: ExecutionBackend,
+    search: ion_harness::SearchModels,
     model: ModelRef,
     cfg: Arc<Config>,
     temporary_model: bool,
@@ -266,7 +267,12 @@ impl Setup {
     }
 
     pub fn tool_scope(&self) -> ToolScope {
-        ToolScope::new(self.cfg.clone(), self.env.clone(), self.mcp_cfg.clone())
+        ToolScope::new(
+            self.cfg.clone(),
+            self.env.clone(),
+            self.mcp_cfg.clone(),
+            self.search.clone(),
+        )
     }
 
     pub async fn single(

@@ -167,7 +167,7 @@ impl Setup {
     }
 
     pub(super) fn web(&self) -> ion_harness::WebTools {
-        ion_harness::WebTools::new(&self.cfg.search)
+        ion_harness::WebTools::new(&self.cfg.search, self.search.clone())
     }
 
     pub(super) fn harness(

@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use crate::{
-    ChildEnv,
+    ChildEnv, SearchModels,
     config::{Config, Route},
     mcp::{McpConfig, McpManager},
 };
@@ -33,12 +33,17 @@ impl Resources {
 }
 
 impl ToolScope {
-    pub fn new(cfg: Arc<Config>, mut env: ChildEnv, definitions: McpConfig) -> Self {
+    pub fn new(
+        cfg: Arc<Config>,
+        mut env: ChildEnv,
+        definitions: McpConfig,
+        models: SearchModels,
+    ) -> Self {
         env.deny(credential_names(&cfg, None));
         let mcp = manager(&definitions, &env);
         Self {
             current: Resources {
-                web: crate::WebTools::new(&cfg.search),
+                web: crate::WebTools::new(&cfg.search, models),
                 summary: cfg.clone(),
                 cfg,
                 env,
@@ -50,15 +55,13 @@ impl ToolScope {
 
     /// Inherit accepted definitions and credential exclusions, never live
     /// connections or a process launched for a different session.
-    pub fn for_session(&self, mut cfg: Config, route: Option<&Route>) -> Self {
-        if let Some(route) = route {
-            cfg.update_route(route.clone());
-        }
+    pub fn for_session(&self, cfg: Arc<Config>, models: SearchModels) -> Self {
         self.observe(&cfg, None);
         Self::new(
-            Arc::new(cfg),
+            cfg,
             self.current.env.latest(),
             self.current.definitions.clone(),
+            models,
         )
     }
 
@@ -92,13 +95,13 @@ impl ToolScope {
         Arc::make_mut(&mut self.current.cfg).set_acp_effort(id, effort);
     }
 
-    pub fn switch_model(&self, mut cfg: Config, route: Option<&Route>) -> Resources {
+    pub fn switch_model(&self, mut cfg: Config, models: SearchModels) -> Resources {
         // Neither the tool selection nor the live summarizer changes on model selection.
         cfg.default_tools
             .clone_from(&self.current.cfg.default_tools);
-        self.observe(&cfg, route);
+        self.observe(&cfg, None);
         cfg.search.clone_from(&self.current.cfg.search);
-        let mut next = self.prepare(cfg, route, None);
+        let mut next = self.prepare(cfg, models, None);
         next.summary = self.current.summary.clone();
         next
     }
@@ -107,19 +110,16 @@ impl ToolScope {
     /// need fresh processes even when the definitions are unchanged.
     pub fn prepare(
         &self,
-        mut cfg: Config,
-        route: Option<&Route>,
+        cfg: Config,
+        models: SearchModels,
         definitions: Option<McpConfig>,
     ) -> Resources {
-        if let Some(route) = route {
-            cfg.update_route(route.clone());
-        }
         self.observe(&cfg, None);
         let env = self.current.env.latest();
         let web = if definitions.is_some() {
-            crate::WebTools::new(&cfg.search)
+            crate::WebTools::new(&cfg.search, models)
         } else {
-            self.current.web.with_search(&cfg.search)
+            self.current.web.with_search(&cfg.search, models)
         };
         let replace = definitions.is_some() || !env.same_binding(&self.current.env);
         let definitions = definitions.unwrap_or_else(|| self.current.definitions.clone());
@@ -187,16 +187,23 @@ mod tests {
         let bash = BashTool::with_env(Default::default(), env.clone());
         let identity = bash.execution_identity();
         let allowed = env.clone().with_allow(&["NEXT_CRED".into()]);
-        let a = ToolScope::new(Default::default(), env, McpConfig::default());
-        let mut b = a.for_session(Config::default(), None);
+        let a = ToolScope::new(
+            Default::default(),
+            env,
+            McpConfig::default(),
+            Default::default(),
+        );
+        let mut b = a.for_session(Default::default(), Default::default());
         let mut route = Route::new("local", "model", "http://127.0.0.1:1");
         route.api_key_env = Some("next_cred".into());
-        let next = b.switch_model(Config::default(), Some(&route));
+        let mut cfg = Config::default();
+        cfg.update_route(route);
+        let next = b.switch_model(cfg, Default::default());
         assert!(!next.env.same_binding(&a.current().env));
         assert!(b.finish(next, false).is_none());
 
         // Even an explicit MCP allow-list cannot undo credential scrubbing.
-        let c = a.for_session(Config::default(), None);
+        let c = a.for_session(Default::default(), Default::default());
         for policy in [
             &allowed,
             &a.current().env,

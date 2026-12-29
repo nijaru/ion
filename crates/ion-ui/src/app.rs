@@ -180,7 +180,7 @@ struct UiState {
 
     catalog: ion_agent::CatalogHandle,
     editable_tools: Vec<ToolSetting>,
-    search_settings: Option<ion_harness::config::SearchSettings>,
+    search_settings: Option<ion_harness::SearchStatus>,
     auto_compact_locked: bool,
 }
 

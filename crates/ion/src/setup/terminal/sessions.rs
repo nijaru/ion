@@ -12,7 +12,7 @@ use crate::{
 use ion_agent::Session;
 use ion_harness::SessionTarget;
 use ion_harness::config::Config;
-use ion_harness::routes::{UNCONFIGURED_PROVIDER, bind, unavailable_route};
+use ion_harness::routes::{ModelBinding, UNCONFIGURED_PROVIDER};
 use ion_session::{Seq, SqliteHistory};
 use ion_tui::PickerRow;
 use ion_ui::{SessionRows, Task, TuiHost};
@@ -146,8 +146,8 @@ impl Host<'_> {
             && temp.model == settings.model.model.0
         {
             selected = Selection::native(
-                bind(&setup.home, &temp)
-                    .unwrap_or_else(|_| unavailable_route(Some(settings.model.clone()))),
+                ModelBinding::current(&setup.home, &temp)
+                    .unwrap_or_else(|_| ModelBinding::unavailable(Some(settings.model.clone()))),
                 Some(temp),
                 None,
                 None,
@@ -208,7 +208,10 @@ impl Host<'_> {
         setup: super::Setup,
         open: Open,
     ) -> Result<Task<Self>> {
-        let scope = self.scope.borrow().for_session((*setup.cfg).clone(), None);
+        let scope = self
+            .scope
+            .borrow()
+            .for_session(setup.cfg.clone(), setup.search.clone());
         let (session, workspace) = setup.open_scoped(open, &scope).await?;
         let mut host = Self::new(self.setup, scope, self.cli, workspace);
         // A handoff still needs the original discovery results to revalidate

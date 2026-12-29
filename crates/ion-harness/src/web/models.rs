@@ -1,0 +1,300 @@
+//! Search authority comes from accepted connections, never from a model name
+//! or from finding an API key in the environment.
+use crate::{
+    auth::{AuthStatus, AuthStore, OAuthEndpoints, codex_endpoint_override},
+    config::{
+        Config, Credentials, IonHome, Route, SearchProvider as Provider, SearchSettings,
+        default_model,
+    },
+};
+use ion_ai::{WireFormat, http::Endpoint};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use url::Url;
+
+const BACKENDS: [(Provider, &str, WireFormat); 5] = [
+    (Provider::Codex, "openai-codex", WireFormat::CodexResponses),
+    (Provider::OpenAi, "openai", WireFormat::Responses),
+    (Provider::Anthropic, "anthropic", WireFormat::Anthropic),
+    (Provider::Gemini, "google", WireFormat::Gemini),
+    (Provider::Meta, "meta", WireFormat::Responses),
+];
+
+impl Provider {
+    pub(super) fn is_model(self) -> bool {
+        BACKENDS.iter().any(|&(p, _, _)| self == p)
+    }
+}
+
+#[derive(Clone)]
+enum Auth {
+    Api {
+        env: Option<String>,
+    },
+    Codex {
+        account: String,
+        oauth: OAuthEndpoints,
+    },
+}
+
+/// A non-secret description of the connection selected alongside the model.
+#[derive(Clone)]
+pub struct SearchTarget {
+    pub(super) provider: Provider,
+    pub(super) route: Route,
+    pub(super) base: Url,
+    auth: Option<Auth>,
+}
+
+impl SearchTarget {
+    pub fn unavailable(route: &Route) -> Option<Self> {
+        let &(provider, _, _) = BACKENDS
+            .iter()
+            .find(|&&(_, id, wire)| route.provider == id && route.wire == wire)?;
+        route.validate().ok()?;
+        Some(Self {
+            provider,
+            route: route.clone(),
+            base: Url::parse(&route.endpoint).ok()?,
+            auth: None,
+        })
+    }
+
+    pub(crate) fn bound(
+        route: &Route,
+        ep: &Endpoint,
+        env: Option<&str>,
+        codex: Option<(String, OAuthEndpoints)>,
+    ) -> Option<Self> {
+        let mut target = Self::unavailable(route)?;
+        target.base = ep.base_url.clone();
+        target.auth = if target.provider == Provider::Codex {
+            codex.map(|(account, oauth)| Auth::Codex { account, oauth })
+        } else {
+            ep.api_key
+                .as_deref()
+                .filter(|key| target.accepts(key))
+                .map(|_| Auth::Api {
+                    env: env.map(str::to_owned),
+                })
+        };
+        Some(target)
+    }
+
+    fn accepts(&self, key: &str) -> bool {
+        !key.trim().is_empty()
+            && key.is_ascii()
+            && !key.bytes().any(|b| b.is_ascii_control())
+            && !(self.provider == Provider::Anthropic && key.trim().starts_with("sk-ant-oat"))
+    }
+
+    fn explicit(home: &IonHome, route: &Route, credentials: Credentials) -> Option<Self> {
+        let Ok((mut ep, env)) = home.bind_endpoint(route, credentials) else {
+            return Self::unavailable(route);
+        };
+        let mut codex = None;
+        if ep.wire == WireFormat::CodexResponses {
+            match codex_endpoint_override() {
+                Ok(Some(url)) => ep.base_url = url,
+                Ok(None) => (),
+                Err(_) => return Self::unavailable(route),
+            }
+            if let AuthStatus::Ready { account_id, .. } | AuthStatus::RefreshDue { account_id, .. } =
+                AuthStore::new(home.clone()).status()
+                && let Ok(oauth) = OAuthEndpoints::from_env()
+            {
+                codex = Some((account_id, oauth));
+            }
+        }
+        Self::bound(route, &ep, env, codex)
+    }
+
+    pub(super) fn identity(&self) -> Value {
+        let account = match &self.auth {
+            Some(Auth::Codex { account, .. }) => Some(account),
+            _ => None,
+        };
+        json!([
+            self.route.provider,
+            self.route.wire,
+            self.base.as_str(),
+            self.route.model,
+            self.route.credential_env(),
+            account
+        ])
+    }
+
+    // Never retain a bearer in a frozen catalog. Recheck the credential source
+    // (and Codex account under its refresh lock) immediately before dispatch.
+    pub(super) async fn credential(
+        &self,
+        home: &IonHome,
+    ) -> Result<(String, Option<String>), &'static str> {
+        match &self.auth {
+            None => Err("missing credential"),
+            Some(Auth::Api { env }) => {
+                let (ep, source) = home
+                    .bind_endpoint(&self.route, Credentials::Current)
+                    .map_err(|_| "missing credential")?;
+                if source != env.as_deref() {
+                    return Err("credential source changed; use /reload");
+                }
+                ep.api_key
+                    .filter(|key| self.accepts(key))
+                    .map(|key| (key, None))
+                    .ok_or("missing credential")
+            }
+            Some(Auth::Codex { account, oauth }) => {
+                let token = AuthStore::new(home.clone())
+                    .ensure_fresh(None, Some(account), oauth)
+                    .await
+                    .map_err(|_| "Codex authentication unavailable; use /login")?;
+                Ok((token.access_token, Some(token.account_id)))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct SearchModels {
+    pub(super) home: Option<IonHome>,
+    active: Option<Provider>,
+    targets: HashMap<Provider, SearchTarget>,
+}
+
+impl SearchModels {
+    pub fn new(home: &IonHome, cfg: &Config, active: Option<SearchTarget>) -> Self {
+        let mut models = Self {
+            home: Some(home.clone()),
+            active: active.as_ref().map(|a| a.provider),
+            ..Self::default()
+        };
+        if let Some(target) = active {
+            models.targets.insert(target.provider, target);
+        }
+        // Explicit products can use another accepted model. Prefer the saved
+        // connection over the catalog default, even when its key is missing.
+        for (provider, id, wire) in BACKENDS {
+            if models.active == Some(provider) {
+                continue;
+            }
+            let route = cfg
+                .routes()
+                .find(|r| r.provider == id && r.wire == wire)
+                .or_else(|| cfg.bound_route(id, default_model(id)?));
+            if let Some(target) =
+                route.and_then(|r| SearchTarget::explicit(home, &r, Credentials::Current))
+            {
+                models.targets.insert(provider, target);
+            }
+        }
+        models
+    }
+
+    pub fn refresh(&mut self, id: &str, active: Option<SearchTarget>, credentials: Credentials) {
+        let Some((&p, target)) = self.targets.iter().find(|(_, t)| t.route.provider == id) else {
+            return;
+        };
+        let next = if self.active == Some(p) {
+            active.or_else(|| SearchTarget::unavailable(&target.route))
+        } else {
+            self.home
+                .as_ref()
+                .and_then(|home| SearchTarget::explicit(home, &target.route, credentials))
+        };
+        if let Some(next) = next {
+            self.targets.insert(p, next);
+        }
+    }
+
+    pub(super) fn target(&self, p: Provider) -> Option<&SearchTarget> {
+        self.targets.get(&if p == Provider::Native {
+            self.active?
+        } else {
+            p
+        })
+    }
+
+    pub(super) fn status(&self, settings: SearchSettings) -> SearchStatus {
+        SearchStatus {
+            settings,
+            active: self.active,
+            targets: self
+                .targets
+                .iter()
+                .map(|(&p, t)| {
+                    let state = if t.auth.is_some() {
+                        "available"
+                    } else {
+                        "missing credential"
+                    };
+                    let wire = json!(t.route.wire);
+                    (
+                        p,
+                        TargetStatus {
+                            ready: t.auth.is_some(),
+                            description: format!(
+                                "{state} · {}/{} · {} · {}",
+                                t.route.provider,
+                                t.route.model,
+                                wire.as_str().unwrap_or_default(),
+                                t.base
+                            ),
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Display-only snapshot. No credential values or account identifiers.
+#[derive(Clone, Default)]
+pub struct SearchStatus {
+    pub settings: SearchSettings,
+    pub active: Option<Provider>,
+    targets: HashMap<Provider, TargetStatus>,
+}
+
+#[derive(Clone)]
+struct TargetStatus {
+    ready: bool,
+    description: String,
+}
+
+impl SearchStatus {
+    pub fn chain(&self) -> String {
+        self.settings
+            .providers()
+            .iter()
+            .map(|route| {
+                if route.provider() != Provider::Native {
+                    return route.provider().label().into();
+                }
+                match self.active {
+                    Some(p) if self.targets.get(&p).is_some_and(|t| t.ready) => {
+                        format!("Native ({})", p.label())
+                    }
+                    Some(p) => format!("Native ({} · missing credential)", p.label()),
+                    None => "Native (unsupported active model)".into(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
+
+    pub fn describe(&self, p: Provider) -> Option<&str> {
+        if p == Provider::Native && self.active.is_none() {
+            return Some("unsupported active model");
+        }
+        let p = if p == Provider::Native {
+            self.active?
+        } else {
+            p
+        };
+        self.targets
+            .get(&p)
+            .map(|target| target.description.as_str())
+            .or_else(|| p.is_model().then_some("no compatible model"))
+    }
+}

@@ -8,11 +8,17 @@ use ion_session::ToolEvidence;
 use serde_json::Value;
 use std::time::Duration;
 
+pub(super) enum Excerpt {
+    Retrieved,
+    ProviderText,
+    Summary,
+}
+
 pub(super) struct Hit {
     pub url: String,
     pub title: Option<String>,
     pub excerpt: Option<String>,
-    pub summary: bool,
+    pub kind: Excerpt,
     pub published: Option<String>,
 }
 impl Hit {
@@ -24,9 +30,16 @@ impl Hit {
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned),
             excerpt,
-            summary: false,
+            kind: Excerpt::Retrieved,
             published,
         }
+    }
+    pub fn contains(&self, key: &str) -> bool {
+        self.url.contains(key)
+            || [&self.title, &self.excerpt, &self.published]
+                .into_iter()
+                .flatten()
+                .any(|v| v.contains(key))
     }
     fn merge(&mut self, new: Self) {
         if self.title.is_none() {
@@ -37,7 +50,7 @@ impl Hit {
         }
         if self.excerpt.is_none() {
             self.excerpt = new.excerpt;
-            self.summary = new.summary
+            self.kind = new.kind
         }
     }
 }
@@ -136,7 +149,8 @@ impl Report {
             (Provider::Firecrawl, Mode::Keyword | Mode::Fresh)
                 | (Provider::DeepSeek, Mode::Keyword)
                 | (Provider::X, Mode::Fresh)
-        ) || (p == Provider::DeepSeek && r.mode == Mode::Fresh && from.is_none())
+        ) || (p.is_model() && r.mode != Mode::Auto)
+            || (p == Provider::DeepSeek && r.mode == Mode::Fresh && from.is_none())
         {
             self.notes
                 .push("Requested ranking mode not guaranteed".into())
@@ -171,10 +185,15 @@ impl Report {
             }
         }
         if self.request_id.is_none() {
-            self.request_id = payload["search_id"]
-                .as_str()
-                .or_else(|| payload["requestId"].as_str())
-                .map(str::to_owned)
+            let keys = if p.is_model() {
+                ["id", "responseId"]
+            } else {
+                ["search_id", "requestId"]
+            };
+            self.request_id = keys
+                .into_iter()
+                .find_map(|name| payload[name].as_str())
+                .map(str::to_owned);
         }
         Ok(())
     }
@@ -276,10 +295,10 @@ impl Report {
             field(" · Published: ", hit.published, 100);
             field(" ", hit.title, 500);
             field(
-                if hit.summary {
-                    " — Provider summary: "
-                } else {
-                    " — Provider excerpt: "
+                match hit.kind {
+                    Excerpt::Summary => " — Provider summary: ",
+                    Excerpt::Retrieved => " — Provider excerpt: ",
+                    Excerpt::ProviderText => " — Provider text: ",
                 },
                 hit.excerpt,
                 1000,

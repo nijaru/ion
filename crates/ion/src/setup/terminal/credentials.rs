@@ -37,6 +37,7 @@ impl Host<'_> {
         let unconfigured = s.model.provider.0 == UNCONFIGURED_PROVIDER;
         let refresh_active = s.model.provider.0 == provider;
         let mut active = None;
+        let mut search = None;
         let mut summarizer = None;
         for (model, summary) in s
             .compaction_model
@@ -68,6 +69,9 @@ impl Host<'_> {
                         Some(env) => format!("{msg} · {env} overrides the saved key"),
                         None => format!("{msg} · {label} {id} reloaded"),
                     };
+                    if !summary {
+                        search = binding.search;
+                    }
                     binding.client
                 }
                 Err(err) => {
@@ -88,9 +92,21 @@ impl Host<'_> {
                 active = Some(route);
             }
         }
-        if active.is_some() || summarizer.is_some() {
-            session.refresh_providers(active, summarizer).await?;
-        }
+        // Explicit search routes may use a provider other than either model.
+        // Rebind from accepted resources, never a pending on-disk edit.
+        let (settings, web) = {
+            let scope = self.scope.borrow();
+            let current = scope.current();
+            let settings = current.cfg.search.clone();
+            let mut models = current.web.models().clone();
+            models.refresh(provider, search, credentials);
+            let web = current.web.with_search(&settings, models);
+            (settings, web)
+        };
+        session
+            .refresh_providers_with_tool(active, summarizer, Some(web.search()))
+            .await?;
+        self.scope.borrow_mut().set_search(settings, web);
         if !logout
             && unconfigured
             && session.passive_authority().await?.is_none()

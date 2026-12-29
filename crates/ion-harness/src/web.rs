@@ -7,6 +7,8 @@ use transport::public_url;
 mod evidence;
 mod fetch;
 mod html;
+mod models;
+pub use models::{SearchModels, SearchStatus, SearchTarget};
 mod providers;
 mod search;
 mod snapshot;
@@ -22,15 +24,25 @@ pub struct WebTools {
 }
 
 impl WebTools {
-    pub fn new(settings: &SearchSettings) -> Self {
+    pub fn new(settings: &SearchSettings, models: SearchModels) -> Self {
         Self {
-            search: Arc::new(search::Search::new(settings, Default::default())),
+            search: Arc::new(search::Search::new(settings, Default::default(), models)),
             fetch: Default::default(),
         }
     }
-    pub fn with_search(&self, settings: &SearchSettings) -> Self {
+    pub fn models(&self) -> &SearchModels {
+        &self.search.models
+    }
+    pub fn status(&self, settings: SearchSettings) -> SearchStatus {
+        self.models().status(settings)
+    }
+    pub fn with_search(&self, settings: &SearchSettings, models: SearchModels) -> Self {
         Self {
-            search: Arc::new(search::Search::new(settings, self.search.limits.clone())),
+            search: Arc::new(search::Search::new(
+                settings,
+                self.search.limits.clone(),
+                models,
+            )),
             fetch: self.fetch.clone(),
         }
     }
@@ -43,7 +55,7 @@ impl WebTools {
 }
 impl Default for WebTools {
     fn default() -> Self {
-        Self::new(&SearchSettings::default())
+        Self::new(&SearchSettings::default(), SearchModels::default())
     }
 }
 

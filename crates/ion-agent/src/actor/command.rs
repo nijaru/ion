@@ -13,6 +13,7 @@ pub(crate) enum Reconfigure {
     Providers {
         active: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
         summary: Option<(Arc<dyn crate::ModelProvider>, ModelRef)>,
+        tool: Option<Arc<dyn crate::Tool>>,
     },
     Model {
         backend: crate::ExecutionBackend,

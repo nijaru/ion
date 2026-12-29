@@ -103,7 +103,7 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
-pub(super) async fn get(url: &Url, raw_html: bool) -> Result<Response, ToolError> {
+pub(super) async fn public_client(url: &Url) -> Result<Client, ToolError> {
     let mut builder = client();
     if let Some(host) = url.domain() {
         // Pin the validated answers for this hop. A second resolution at connect
@@ -125,7 +125,11 @@ pub(super) async fn get(url: &Url, raw_html: bool) -> Result<Response, ToolError
     }
     builder
         .build()
-        .map_err(|_| failed("Cannot initialize HTTP"))?
+        .map_err(|_| failed("Cannot initialize HTTP"))
+}
+
+pub(super) async fn get(url: &Url, raw_html: bool) -> Result<Response, ToolError> {
+    public_client(url).await?
         .get(url.clone())
         .header(
             header::ACCEPT,

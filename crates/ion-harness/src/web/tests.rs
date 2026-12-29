@@ -56,9 +56,13 @@ fn credential_exclusions_beat_explicit_allow_lists_even_before_config_acceptance
     for name in &names {
         assert!(!env.permits(name.as_ref()))
     }
-    let mut scope =
-        crate::resources::ToolScope::new(Default::default(), env.clone(), Default::default());
-    let next = scope.prepare(cfg, None, Some(Default::default()));
+    let mut scope = crate::resources::ToolScope::new(
+        Default::default(),
+        env.clone(),
+        Default::default(),
+        Default::default(),
+    );
+    let next = scope.prepare(cfg, Default::default(), Some(Default::default()));
     assert!(!next.env.same_binding(&env));
     assert!(scope.finish(next, false).is_none());
     assert!(!scope.current().env.latest().same_binding(&env));

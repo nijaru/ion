@@ -7,11 +7,11 @@ use std::{
 use ion_agent::{ExecutionBackend, ModelProvider};
 use ion_ai::{Effort, ModelRef};
 use ion_harness::{
-    ChildEnv,
+    ChildEnv, SearchModels, SearchTarget,
     config::{AcpProvider, Config, IonHome, Route},
     mcp::McpConfig,
     resources::credential_names,
-    routes::{ModelRoute, check_effort, resolve_effort},
+    routes::{ModelBinding, check_effort, resolve_effort},
 };
 use ion_ui::{ModelMeta, ModelPricing};
 
@@ -21,6 +21,7 @@ use crate::Result;
 pub(super) struct Selection {
     pub model: ModelRef,
     pub source: Source,
+    search: Option<SearchTarget>,
     pub effort: Option<Effort>,
     pub notice: Option<String>,
 }
@@ -52,6 +53,7 @@ pub(super) struct Resolved {
     opts: Options,
     pub cfg: Config,
     pub backend: ExecutionBackend,
+    pub search: SearchModels,
     pub model: ModelRef,
     pub meta: ModelMeta,
     pub effort: Option<Effort>,
@@ -60,13 +62,17 @@ pub(super) struct Resolved {
 
 impl Selection {
     pub(super) fn native(
-        (client, model): ModelRoute,
+        binding: ModelBinding,
         route: Option<Route>,
         effort: Option<Effort>,
         notice: Option<String>,
     ) -> Self {
+        let (client, model) = binding.client;
         Self {
             model,
+            search: binding
+                .search
+                .or_else(|| route.as_ref().and_then(SearchTarget::unavailable)),
             source: Source::Native(client, route),
             effort,
             notice,
@@ -77,6 +83,7 @@ impl Selection {
         Self {
             model,
             source: Source::Agent(peer),
+            search: None,
             effort,
             notice: None,
         }
@@ -164,6 +171,7 @@ impl Selection {
             }
         };
         Ok(Resolved {
+            search: SearchModels::new(&home, &cfg, self.search.clone()),
             request,
             home,
             opts,
@@ -229,6 +237,7 @@ impl Resolved {
             cfg: Arc::new(self.cfg),
             env: self.env,
             backend: self.backend,
+            search: self.search,
             model: self.model,
             temporary_model: false,
         };

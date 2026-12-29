@@ -8,6 +8,7 @@ use std::{
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
 use ion_harness::SessionTarget;
+#[cfg(test)]
 use ion_harness::routes::unavailable_route;
 use ion_harness::{auth::CODEX_PROVIDER_ID, config::ConfigError};
 use ion_tui::PickerRow;
@@ -331,8 +332,10 @@ impl TuiHost for Host<'_> {
         self.cli.tuning.no_compaction
     }
 
-    fn search_settings(&self) -> Option<ion_harness::config::SearchSettings> {
-        Some(self.scope.borrow().current().cfg.search.clone())
+    fn search_settings(&self) -> Option<ion_harness::SearchStatus> {
+        let scope = self.scope.borrow();
+        let current = scope.current();
+        Some(current.web.status(current.cfg.search.clone()))
     }
 
     async fn set_search(

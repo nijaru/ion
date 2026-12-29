@@ -1,6 +1,6 @@
 use super::{
-    evidence, failed, invalid,
-    providers::{self, Limits},
+    SearchModels, evidence, failed, invalid,
+    providers::{self, Limits, Plan, native},
     transport,
 };
 use crate::{
@@ -230,11 +230,13 @@ impl Request {
 
 struct Binding {
     route: SearchRoute,
+    follows_model: bool,
     key: Option<(&'static str, HeaderValue)>,
 }
 
 pub(super) struct Search {
     routes: Vec<Binding>,
+    pub models: SearchModels,
     pub limits: Arc<Limits>,
     identity: String,
 }
@@ -246,18 +248,34 @@ pub(super) enum SendError {
 }
 
 impl Search {
-    pub fn new(settings: &SearchSettings, limits: Arc<Limits>) -> Self {
-        Self::bind(settings, limits, |name| std::env::var(name).ok())
+    pub fn new(settings: &SearchSettings, limits: Arc<Limits>, models: SearchModels) -> Self {
+        Self::bind(settings, limits, models, |name| std::env::var(name).ok())
     }
     pub fn bind(
         settings: &SearchSettings,
         limits: Arc<Limits>,
+        models: SearchModels,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Self {
+        let mut selected = HashSet::new();
+        let mut targets = Vec::new();
         let routes = settings
             .providers()
             .iter()
-            .map(|route| {
+            .filter_map(|route| {
+                if let Some(target) = models.target(route.provider()) {
+                    // An explicit entry and `native` can resolve to the same
+                    // backend. Never send the same query twice on refusal.
+                    if !selected.insert(target.provider) {
+                        return None;
+                    }
+                    targets.push(target.identity());
+                    return Some(Binding {
+                        route: SearchRoute::new(target.provider),
+                        follows_model: route.provider() == Provider::Native,
+                        key: None,
+                    });
+                }
                 let key = route.credential().and_then(&lookup).and_then(|key| {
                     let key = key.trim();
                     if key.is_empty() {
@@ -276,18 +294,20 @@ impl Search {
                     value.set_sensitive(true);
                     Some((name, value))
                 });
-                Binding {
+                Some(Binding {
                     route: route.clone(),
+                    follows_model: false,
                     key,
-                }
+                })
             })
             .collect();
         let identity = format!(
-            "ion:web_search:v3:{:x}",
-            Sha256::digest(json!(settings).to_string())
+            "ion:web_search:v4:{:x}",
+            Sha256::digest(json!([settings, targets]).to_string())
         );
         Self {
             routes,
+            models,
             limits,
             identity,
         }
@@ -341,19 +361,51 @@ impl Search {
                 reasons.push(format!("{id}: missing {name}"));
                 continue;
             }
-            let client = transport::client()
-                .https_only(true)
-                .build()
-                .map_err(|_| failed("Cannot initialize HTTPS"))?;
-            let request = plan
-                .request(&client, binding.key.as_ref())
-                .header(header::ACCEPT, "application/json")
-                .build()
-                .map_err(|_| failed("Cannot construct search request"))?;
             if !self.limits.admit(route).await {
                 reasons.push(format!("{id}: quota cooldown"));
                 continue;
             }
+            let target = self.models.target(p);
+            // Only the auth layer's validated Codex loopback override can be HTTP.
+            let client = transport::client()
+                .https_only(
+                    !target.is_some_and(|t| p == Provider::Codex && t.base.scheme() == "http"),
+                )
+                .build()
+                .map_err(|_| failed("Cannot initialize HTTPS"))?;
+            let mut secret = None;
+            let request = if let Plan::Model = plan {
+                let Some((target, home)) = target.zip(self.models.home.as_ref()) else {
+                    reasons.push(format!("{id}: no accepted model binding"));
+                    continue;
+                };
+                // An explicitly inherited tool can run in a child with a
+                // different model. Its parent's native binding is not a grant.
+                if binding.follows_model
+                    && ctx.active_model().is_some_and(|m| {
+                        m.provider.0 != target.route.provider || m.model.0 != target.route.model
+                    })
+                {
+                    reasons.push("native: unsupported active model".into());
+                    continue;
+                }
+                let (key, account) = match target.credential(home).await {
+                    Ok(auth) => auth,
+                    Err(reason) => {
+                        reasons.push(format!("{id}: {reason}"));
+                        continue;
+                    }
+                };
+                let request = native::request(&client, target, r, &key, account.as_deref())
+                    .map_err(failed)?;
+                secret = Some(key);
+                request
+            } else {
+                plan.request(&client, binding.key.as_ref())
+                    .header(header::ACCEPT, "application/json")
+            }
+            .build()
+            .map_err(|_| failed("Cannot construct search request"))?;
             // A refusal and the next send can happen within a single poll.
             if ctx.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
@@ -362,7 +414,7 @@ impl Search {
                 return Err(failed("Web search timed out"));
             }
             attempted.push(id);
-            let response = match send(client, request).await {
+            let response = match send(client.clone(), request).await {
                 Ok(response) => response,
                 Err(SendError::Network) if p == Provider::Firecrawl => {
                     notes.push(format!("{id}: network failure"));
@@ -384,13 +436,20 @@ impl Search {
             {
                 notes.push(note)
             }
-            let request_id = ["x-request-id", "request-id", "x-brave-request-id"]
-                .iter()
-                .find_map(|h| headers.get(*h)?.to_str().ok())
-                .map(str::to_owned);
+            let request_id = [
+                "x-request-id",
+                "request-id",
+                "x-brave-request-id",
+                "x-openai-request-id",
+                "x-goog-request-id",
+            ]
+            .iter()
+            .find_map(|h| headers.get(*h)?.to_str().ok())
+            .map(str::to_owned);
             let body = transport::body(response, 4 << 20).await?;
-            let payload: Value = if !status.is_success() && body.iter().all(u8::is_ascii_whitespace)
-            {
+            let payload: Value = if status.is_success() && p == Provider::OpenAi {
+                native::decode(&body)?
+            } else if !status.is_success() && body.iter().all(u8::is_ascii_whitespace) {
                 json!({})
             } else {
                 serde_json::from_slice(&body)
@@ -403,7 +462,22 @@ impl Search {
                 }
                 return Err(failed(format!("{id}: HTTP {status}; no safe fallback")));
             }
-            let results = providers::parse(p, &payload)?;
+            let mut results = if p.is_model() {
+                native::parse(p, &payload, &mut notes)?
+            } else {
+                providers::parse(p, &payload)?
+            };
+            // Reject reflected credentials before any link probes, clipping,
+            // whitespace normalization or inclusion in a journaled result.
+            if let Some(key) = secret.as_deref()
+                && (request_id.as_deref().is_some_and(|id| id.contains(key))
+                    || results.iter().any(|hit| hit.contains(key)))
+            {
+                return Err(failed("Unsafe search response"));
+            }
+            if p == Provider::Gemini {
+                native::resolve(&mut results, r.max_results, deadline, &client, &mut send).await;
+            }
             let mut report = evidence::Report {
                 provider: p,
                 attempted,
@@ -413,7 +487,11 @@ impl Search {
                 results,
             };
             report.normalize(r, &payload)?;
-            return Ok(report.render(r, ctx.byte_budget.min(45_000)));
+            let out = report.render(r, ctx.byte_budget.min(45_000));
+            if secret.is_some_and(|key| out.model_view.contains(&key)) {
+                return Err(failed("Unsafe search response"));
+            }
+            return Ok(out);
         }
         notes.extend(reasons);
         let advice = if r.query.len() > 1 {
@@ -465,6 +543,13 @@ impl Tool for Search {
     fn execute(&self, input: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             self.run(input, &ctx, async |client, request| {
+                let client = if request.method() == reqwest::Method::HEAD {
+                    transport::public_client(request.url())
+                        .await
+                        .map_err(|_| SendError::Network)?
+                } else {
+                    client
+                };
                 client.execute(request).await.map_err(|e| {
                     if e.is_timeout() {
                         SendError::Timeout

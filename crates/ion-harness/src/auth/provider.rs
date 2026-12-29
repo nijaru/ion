@@ -66,6 +66,10 @@ impl CodexProvider {
         })
     }
 
+    pub(crate) fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
     pub fn with_efforts(mut self, model: String, levels: ion_ai::EffortSet) -> Self {
         self.efforts = Some((model, levels));
         self

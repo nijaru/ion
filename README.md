@@ -611,8 +611,19 @@ Web tools require full access. Turn either off in `/settings` or use
 `ion --exclude-tools web_search,web_fetch` to disable both for one launch.
 
 `web_search` uses only the ordered routes in `search.providers`. The default
-is `["native"]`. Native search adapters aren't available yet. Choose a direct
-provider under **Search providers** in `/settings` (`Enter` adds or removes,
+is `["native"]`. It follows the active connection: `openai-codex` uses the
+Codex subscription; `openai`, `anthropic`, `gemini` (Google) and `meta` use
+metered APIs. A model served by a different provider or protocol doesn't grant
+search access. You can also name these products explicitly to use another
+provider. Ion prefers the active compatible connection, then the first saved
+compatible model, then the provider's catalog default. Search returns source
+links and excerpts, not the provider's generated answer.
+
+Codex and OpenAI accept allowed and blocked domains together. Anthropic
+accepts one list at a time. Gemini and Meta don't support domain filters.
+None of these routes supports a hard date range or batched queries.
+
+Choose routes under **Search providers** in `/settings` (`Enter` adds or removes,
 `Alt+↑/↓` reorders, `Ctrl+S` saves), or edit `~/.ion/config.json` and `/reload`:
 
 ```json

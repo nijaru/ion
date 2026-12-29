@@ -197,12 +197,13 @@ impl Host<'_> {
             let binding =
                 ModelBinding::resolve(&self.setup.home, &route, fast, Credentials::Current)
                     .map_err(|e| e.to_string())?;
+            let (fast, env) = (binding.fast, binding.env.clone());
             // A discovered endpoint must be resolvable on resume without rediscovery.
             persist |= self.binding(&cfg, p, m).as_ref() != Some(&route);
             (
-                Selection::native(binding.client, Some(route), None, None),
-                binding.fast,
-                binding.env,
+                Selection::native(binding, Some(route), None, None),
+                fast,
+                env,
             )
         } else if let Some(peer) = peer::provider(&cfg, p) {
             if fast == Some(true) {
@@ -216,7 +217,7 @@ impl Host<'_> {
         } else if p == ion_harness::routes::UNCONFIGURED_PROVIDER {
             persist = false;
             (
-                Selection::native(super::unavailable_route(None), None, None, None),
+                Selection::native(ModelBinding::unavailable(None), None, None, None),
                 false,
                 None,
             )
@@ -320,7 +321,7 @@ impl Host<'_> {
             return Err("Execution owner changed; choose a model explicitly".into());
         }
         let (tools, next) = self
-            .prepare_tools(session, resolved.cfg, &resolved.model)
+            .prepare_tools(session, resolved.cfg, &resolved.model, resolved.search)
             .map_err(|e| e.to_string())?;
         let meta = resolved.meta;
         let selected = ModelSwitch::apply_resolved(

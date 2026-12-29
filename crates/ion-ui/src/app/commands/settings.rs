@@ -1,5 +1,8 @@
 use ion_agent::{Session, ToolCatalog};
-use ion_harness::config::{SearchProvider, SearchRoute, SearchSettings};
+use ion_harness::{
+    SearchStatus,
+    config::{SearchProvider, SearchRoute, SearchSettings},
+};
 
 use super::{Choice, Menu, MenuScreen};
 use crate::display::{margin, width};
@@ -199,9 +202,9 @@ impl Menu {
         ready: bool,
         prefs: UiPrefs,
         catalog: &ToolCatalog,
-        search: Option<&SearchSettings>,
+        search: Option<&SearchStatus>,
     ) {
-        let chain = search.map(SearchSettings::chain).unwrap_or_default();
+        let chain = search.map(SearchStatus::chain).unwrap_or_default();
         let w = frame.size().0;
         let pad = margin(w);
         let empty = self.empty_text();
@@ -305,7 +308,7 @@ impl TuiApp {
                     return;
                 }
                 if let Some(search) = &self.ui.search_settings {
-                    let draft = search.providers().to_vec();
+                    let draft = search.settings.providers().to_vec();
                     let rows = route_rows(&draft, search);
                     self.push_menu(MenuScreen::SearchProviders(draft), rows, None);
                 }
@@ -348,7 +351,7 @@ impl TuiApp {
             match SearchSettings::new(draft.clone()) {
                 Err(err) => menu.warning = Some(err.into()),
                 Ok(settings) => {
-                    if &settings != saved {
+                    if settings != saved.settings {
                         self.session.actions.push_back(Action::SetSearch(settings))
                     }
                     self.return_menu();
@@ -376,9 +379,10 @@ impl TuiApp {
     }
 }
 
-fn route_rows(draft: &[SearchRoute], saved: &SearchSettings) -> Vec<PickerRow<Choice>> {
+fn route_rows(draft: &[SearchRoute], saved: &SearchStatus) -> Vec<PickerRow<Choice>> {
     let mut options = draft.to_vec();
     for route in saved
+        .settings
         .providers()
         .iter()
         .cloned()
@@ -398,12 +402,20 @@ fn route_rows(draft: &[SearchRoute], saved: &SearchSettings) -> Vec<PickerRow<Ch
                 "+".into()
             };
             let provider = route.provider();
-            let mut label = format!(
-                "{n} {} · {} · {}",
-                provider.label(),
-                provider.billing(),
-                route.availability()
+            let target = if provider == SearchProvider::Native {
+                saved.active
+            } else {
+                None
+            };
+            let title = target.map_or_else(
+                || provider.label().to_owned(),
+                |p| format!("Native ({})", p.label()),
             );
+            let status = saved
+                .describe(provider)
+                .unwrap_or_else(|| route.availability());
+            let billing = target.unwrap_or(provider).billing();
+            let mut label = format!("{n} {title} · {billing} · {status}");
             if let Some(name) = route.credential() {
                 label.push_str(" · ");
                 label.push_str(name)

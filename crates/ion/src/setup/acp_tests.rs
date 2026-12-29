@@ -88,6 +88,7 @@ for line in sys.stdin:
     let setup = Setup {
         home: IonHome::new(dir.path().into()),
         backend: ExecutionBackend::Model(Arc::new(p)),
+        search: Default::default(),
         model: ModelRef {
             provider: ProviderId("script".into()),
             model: ModelId("test".into()),

@@ -5,7 +5,7 @@ use ion_harness::{
     config::{Config, ConfigError},
     mcp::McpConfig,
     resources::Resources,
-    routes::bind,
+    routes::ModelBinding,
 };
 
 use super::Host;
@@ -21,6 +21,7 @@ impl Host<'_> {
         let current = current.current();
         setup.cfg = current.cfg.clone();
         setup.env = current.env.clone();
+        setup.search = current.web.models().clone();
         setup
     }
 
@@ -46,7 +47,11 @@ impl Host<'_> {
         }
         cfg.search = settings.clone();
         self.scope.borrow().observe(&cfg, None);
-        let web = self.scope.borrow().current().web.with_search(&settings);
+        let web = {
+            let scope = self.scope.borrow();
+            let web = &scope.current().web;
+            web.with_search(&settings, web.models().clone())
+        };
         session
             .rebind_tool(web.search())
             .await
@@ -129,17 +134,19 @@ impl Host<'_> {
         } else {
             let route = self.binding(&cfg, &model.provider.0, &model.model.0);
             let binding = match route.as_ref() {
-                Some(route) => match bind(&self.setup.home, route) {
+                Some(route) => match ModelBinding::current(&self.setup.home, route) {
                     Ok(binding) => binding,
                     Err(
                         ConfigError::Credential(_) | ConfigError::Wire(ion_ai::WireError::Auth(_)),
-                    ) if !settings.model_available => super::unavailable_route(Some(model.clone())),
+                    ) if !settings.model_available => {
+                        ModelBinding::unavailable(Some(model.clone()))
+                    }
                     Err(err) => return Err(err.to_string()),
                 },
                 None if settings.model_available => {
                     return Err("Current model is unavailable; choose /model".into());
                 }
-                None => super::unavailable_route(Some(model.clone())),
+                None => ModelBinding::unavailable(Some(model.clone())),
             };
             Selection::native(binding, route, None, None)
         };
@@ -158,10 +165,11 @@ impl Host<'_> {
         let setup = resolved
             .session(definitions.clone(), self.setup.worktrees.clone())
             .map_err(|err| err.to_string())?;
-        let next = self
-            .scope
-            .borrow()
-            .prepare((*setup.cfg).clone(), None, Some(definitions));
+        let next = self.scope.borrow().prepare(
+            (*setup.cfg).clone(),
+            setup.search.clone(),
+            Some(definitions),
+        );
         let mcp = next.mcp();
         let web = next.web.clone();
         let out = async {
@@ -208,8 +216,9 @@ impl Host<'_> {
         session: &Session,
         cfg: Config,
         model: &ion_ai::ModelRef,
+        search: ion_harness::SearchModels,
     ) -> Result<(Option<ToolUpdate>, Resources), RuntimeError> {
-        let next = self.scope.borrow().switch_model(cfg, None);
+        let next = self.scope.borrow().switch_model(cfg, search);
         let mut setup = self.setup.clone();
         setup.model = model.clone();
         let subagents = session.catalog().active().spec("subagent").is_some();

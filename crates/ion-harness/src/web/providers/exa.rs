@@ -18,7 +18,7 @@ pub(super) fn hit(row: &Value) -> Hit {
     let mut hit = Hit::new(row, excerpt, text(&row["publishedDate"]));
     if hit.excerpt.is_none() {
         hit.excerpt = text(&row["summary"]);
-        hit.summary = true;
+        hit.kind = crate::web::evidence::Excerpt::Summary;
     }
     hit
 }

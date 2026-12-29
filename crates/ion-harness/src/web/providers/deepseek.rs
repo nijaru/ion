@@ -32,6 +32,8 @@ pub(super) fn hit(row: &Value) -> Hit {
         summary.or_else(|| text(&row["snippet"])),
         text(&row["date"]),
     );
-    hit.summary = is_summary;
+    if is_summary {
+        hit.kind = crate::web::evidence::Excerpt::Summary;
+    }
     hit
 }

@@ -18,10 +18,12 @@ mod brave;
 mod deepseek;
 mod exa;
 mod firecrawl;
+pub(super) mod native;
 mod parallel;
 mod x;
 
 pub(super) enum Plan {
+    Model,
     Get(Url),
     Post(&'static str, Value),
 }
@@ -32,6 +34,7 @@ impl Plan {
         key: Option<&(&'static str, HeaderValue)>,
     ) -> RequestBuilder {
         let request = match self {
+            Self::Model => unreachable!("model requests need a bound connection"),
             Self::Get(url) => client.get(url),
             Self::Post(url, body) => client.post(url).json(&body),
         };
@@ -68,9 +71,9 @@ pub(super) fn plan(p: Provider, r: &Request) -> Result<Plan, &'static str> {
         Brave => brave::plan(r),
         DeepSeek => deepseek::plan(r),
         X => x::plan(r),
-        Native | Codex | OpenAi | Anthropic | Gemini | Meta | Xai | XaiX => {
-            Err("native search adapter unavailable; configure a direct provider in /settings")
-        }
+        Codex | OpenAi | Anthropic | Gemini | Meta => native::plan(p, r),
+        Native => Err("unsupported active model; configure a provider in /settings"),
+        Xai | XaiX => Err("native search adapter unavailable"),
         Cloudflare => Err("gateway adapter unavailable"),
     }
 }
@@ -141,6 +144,12 @@ fn reports_usage(value: &Value) -> bool {
             matches!(
                 name.as_str(),
                 "usage"
+                    | "usageMetadata"
+                    | "promptTokenCount"
+                    | "candidatesTokenCount"
+                    | "totalTokenCount"
+                    | "web_search_requests"
+                    | "webSearchQueries"
                     | "cost"
                     | "costUsd"
                     | "cost_usd"
@@ -196,7 +205,7 @@ fn bucket(route: &SearchRoute) -> &str {
     if route.provider() == Provider::Brave {
         "brave"
     } else {
-        route.credential().unwrap_or("firecrawl")
+        route.credential().unwrap_or_else(|| route.provider().id())
     }
 }
 impl Limits {

@@ -187,6 +187,122 @@ async fn search_authority_follows_accepted_settings_through_toggle_switch_and_re
 }
 
 #[tokio::test]
+async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env_is_unchanged() {
+    use ion_harness::{auth::AuthStore, config::SearchProvider};
+    use ion_ui::{CredentialChange, ToolSetting::WebSearch};
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().join("ion"));
+    let store = AuthStore::new(home.clone());
+    let route = |id: &str, model: &str| {
+        let mut r = Provider::find(id).unwrap().route(model);
+        r.api_key_env = Some("ION_TEST_MISSING_NATIVE_ENV_48".into());
+        r
+    };
+    let openai = route("openai", "first");
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.select_route(openai.clone());
+        cfg.update_route(route("openai", "second"));
+        cfg.update_route(route("google", "gemini"));
+        cfg.update_route(Route::new("proxy", "gemini", "http://localhost:1234"));
+        Ok(())
+    })
+    .unwrap();
+    for id in ["openai", "google"] {
+        store
+            .save_api_key(id, format!("{id}-test-secret"))
+            .await
+            .unwrap();
+    }
+    let cli = Cli::try_parse_from(["ion", "--no-session"]).unwrap();
+    let (setup, _) = Setup::load(
+        home.clone(),
+        &cli,
+        super::super::startup::Mode::Terminal,
+        None,
+    )
+    .unwrap();
+    let scope = setup.tool_scope();
+    let (session, workspace) = setup
+        .open_scoped(
+            Open {
+                cwd: Some(dir.path().to_owned()),
+                target: Target::Memory,
+            },
+            &scope,
+        )
+        .await
+        .unwrap();
+    let host = Host::new(&setup, scope, &cli, workspace);
+    let id = || {
+        session
+            .catalog()
+            .active()
+            .get("web_search")
+            .map(|t| t.execution_identity())
+    };
+    let status = || {
+        host.search_settings()
+            .unwrap()
+            .describe(SearchProvider::Native)
+            .unwrap()
+            .to_owned()
+    };
+    let first = id().unwrap();
+    assert!(status().contains("openai/first"));
+    host.switch_model(&session, "openai/second", Default::default())
+        .await
+        .unwrap();
+    assert_ne!(first, id().unwrap());
+    assert!(status().contains("openai/second"));
+    host.switch_model(&session, "google/gemini", Default::default())
+        .await
+        .unwrap();
+    let google = id().unwrap();
+    assert_ne!(first, google);
+    assert!(status().contains("available · google/gemini"));
+    assert!(host.scope.borrow().current().env.same_binding(&setup.env));
+    store.remove_api_key("google").await.unwrap();
+    host.credentials_changed(&session, "google", CredentialChange::Logout, String::new())
+        .await
+        .unwrap();
+    assert!(!session.settings().await.unwrap().model_available);
+    assert!(status().contains("missing credential"));
+    assert!(
+        host.switch_model(&session, "google/gemini", Default::default())
+            .await
+            .is_err()
+    );
+    assert!(status().contains("missing credential"));
+    host.set_tool(&session, WebSearch, false).await.unwrap();
+    store
+        .save_api_key("google", "rotated-secret".into())
+        .await
+        .unwrap();
+    host.credentials_changed(&session, "google", CredentialChange::Login, String::new())
+        .await
+        .unwrap();
+    assert!(session.settings().await.unwrap().model_available);
+    assert!(status().contains("available · google/gemini") && !status().contains("secret"));
+    assert!(id().is_none());
+    host.set_tool(&session, WebSearch, true).await.unwrap();
+    assert_eq!(id(), Some(google));
+    host.set_tool(&session, WebSearch, false).await.unwrap();
+    host.switch_model(&session, "proxy/gemini", Default::default())
+        .await
+        .unwrap();
+    host.set_tool(&session, WebSearch, true).await.unwrap();
+    assert_eq!(status(), "unsupported active model");
+    host.switch_model(&session, "openai/first", Default::default())
+        .await
+        .unwrap();
+    assert_eq!(id(), Some(first));
+    host.reload(&session).await.unwrap();
+    assert!(status().contains("openai/first"));
+    session.close().await.unwrap();
+    host.close_resources().await.unwrap();
+}
+
+#[tokio::test]
 async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().join("ion"));

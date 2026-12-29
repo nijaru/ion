@@ -66,7 +66,11 @@ impl SessionActor {
                 }
                 self.provider_changed();
             }
-            Reconfigure::Providers { active, summary } => {
+            Reconfigure::Providers {
+                active,
+                summary,
+                tool,
+            } => {
                 if active.as_ref().is_some_and(|(_, m)| {
                     *m != self.profile.model || self.profile.backend.provider().is_none()
                 }) || summary.as_ref().is_some_and(|(_, m)| {
@@ -84,6 +88,10 @@ impl SessionActor {
                     Ok(()) | Err(RuntimeError::PassiveTurn(_)) => {}
                     Err(err) => return Err(err),
                 }
+                let next = tool
+                    .map(|tool| self.prepare_rebind(tool))
+                    .transpose()?
+                    .flatten();
                 if let Some((provider, model)) = &active {
                     RuntimeProfile::validate_effort(provider.as_ref(), model, self.profile.effort)?;
                 }
@@ -97,6 +105,9 @@ impl SessionActor {
                 if let Some((provider, _)) = active {
                     profile.backend = crate::ExecutionBackend::Model(provider);
                     self.provider_changed();
+                }
+                if let Some(next) = next {
+                    self.install(next);
                 }
             }
             Reconfigure::Reload(mut profile) => {
@@ -134,13 +145,7 @@ impl SessionActor {
             Reconfigure::Rebind(tool) => {
                 self.require_idle_root("tool changes require an idle root session")
                     .await?;
-                let mut next = self.prepare_tools();
-                let name = tool.spec().name;
-                if next.tools.spec(&name).is_some() {
-                    next.tools = next
-                        .tools
-                        .without_tools(vec![tool.clone()])
-                        .with_tools(vec![tool], &self.profile.policy)?;
+                if let Some(next) = self.prepare_rebind(tool)? {
                     self.install(next);
                 }
             }
@@ -157,6 +162,21 @@ impl SessionActor {
             }
         }
         Ok(())
+    }
+
+    fn prepare_rebind(
+        &self,
+        tool: Arc<dyn crate::Tool>,
+    ) -> Result<Option<Activation>, RuntimeError> {
+        let mut next = self.prepare_tools();
+        if next.tools.spec(&tool.spec().name).is_none() {
+            return Ok(None);
+        }
+        next.tools = next
+            .tools
+            .without_tools(vec![tool.clone()])
+            .with_tools(vec![tool], &self.profile.policy)?;
+        Ok(Some(next))
     }
 
     async fn require_idle_root(&self, message: &str) -> Result<(), RuntimeError> {

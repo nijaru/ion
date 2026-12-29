@@ -517,6 +517,7 @@ async fn select_model(
         }
     }
     let selected = host.switch_model(session, id, options).await?;
+    app.ui.search_settings = host.search_settings();
     let fast = selected.meta.fast;
     let settings = session.settings().await.map_err(notice)?;
     rebind_model(app, settings, selected.meta);

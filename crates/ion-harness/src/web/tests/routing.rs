@@ -2,9 +2,11 @@ use super::super::search::{Request, Search, SendError};
 use super::*;
 use reqwest::Request as Http;
 
+mod native;
+
 fn bind(ids: &[&str], available: bool) -> Search {
     let s = serde_json::from_value(json!({"providers":ids})).unwrap();
-    Search::bind(&s, Default::default(), |_| {
+    Search::bind(&s, Default::default(), Default::default(), |_| {
         available.then(|| "mock-secret".into())
     })
 }
@@ -47,10 +49,7 @@ async fn default_is_not_keyless_and_batch_schema_depends_on_configured_availabil
         .execute(json!({"query":"hello"}), ctx(1024))
         .await
         .unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("native search adapter unavailable")
-    );
+    assert!(err.to_string().contains("unsupported active model"));
     for (ids, available, ok) in [
         (&["parallel/fast"][..], true, true),
         (&["parallel/fast"], false, false),
@@ -381,7 +380,7 @@ async fn cooldowns_use_account_names_and_explicit_delays() {
         {"provider":"parallel/fast","credential":"PARALLEL_WORK_API_KEY"}
     ]}))
     .unwrap();
-    let s = Search::bind(&settings, Default::default(), |name| {
+    let s = Search::bind(&settings, Default::default(), Default::default(), |name| {
         Some(format!("test-{name}"))
     });
     let first = http::Response::builder()

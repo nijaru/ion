@@ -78,7 +78,7 @@ pub(super) fn parse(root: &Value) -> Result<Vec<Hit>, ToolError> {
             title,
             excerpt: text(&post["text"]),
             published: text(&post["created_at"]),
-            summary: false,
+            kind: crate::web::evidence::Excerpt::Retrieved,
         });
     }
     if !posts.is_empty() && hits.is_empty() {

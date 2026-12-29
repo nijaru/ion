@@ -482,7 +482,7 @@ pub trait TuiHost: Sized {
         false
     }
 
-    fn search_settings(&self) -> Option<ion_harness::config::SearchSettings> {
+    fn search_settings(&self) -> Option<ion_harness::SearchStatus> {
         None
     }
 

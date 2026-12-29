@@ -1,5 +1,5 @@
 use ion_ai::{ModelRef, WireError};
-use ion_harness::routes::{bind, model_ref, qualified_route, unavailable_route};
+use ion_harness::routes::{ModelBinding, model_ref, qualified_route};
 use ion_harness::{
     auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
     config::{Config, ConfigError, IonHome, PROVIDERS, default_model},
@@ -33,7 +33,7 @@ pub(super) fn launch(
         // No follow-up prompt: record the unknown outcome without activating
         // any backend. The journal retains its private agent binding.
         return Ok(Selection::native(
-            unavailable_route(saved.and_then(|s| s.model.clone())),
+            ModelBinding::unavailable(saved.and_then(|s| s.model.clone())),
             None,
             None,
             None,
@@ -50,7 +50,7 @@ pub(super) fn launch(
             && let Some(reason) = opts.peer_restriction()
         {
             return Ok(Selection::native(
-                unavailable_route(None),
+                ModelBinding::unavailable(None),
                 None,
                 None,
                 Some(format!("{reason} · choose a native model with /model")),
@@ -108,7 +108,7 @@ fn resolve(
     };
     // Keep the selected route's policy even if building its client fails.
     let (route, effort, err) = match route {
-        Ok((route, effort)) => match bind(home, &route) {
+        Ok((route, effort)) => match ModelBinding::current(home, &route) {
             Ok(provider) => {
                 return Ok(Selection::native(provider, Some(route), effort, None));
             }
@@ -150,7 +150,7 @@ fn resolve(
             ),
         };
         return Ok(Selection::native(
-            unavailable_route(Some(saved)),
+            ModelBinding::unavailable(Some(saved)),
             route,
             effort,
             Some(notice),
@@ -173,7 +173,7 @@ fn resolve(
         Some(p.route(model))
     });
     for route in cfg.routes().chain(defaults) {
-        if let Ok(provider) = bind(home, &route) {
+        if let Ok(provider) = ModelBinding::current(home, &route) {
             let notice = format!(
                 "Using {}/{} (use /model to switch)",
                 route.provider, route.model
@@ -181,7 +181,12 @@ fn resolve(
             return Ok(Selection::native(provider, Some(route), None, Some(notice)));
         }
     }
-    Ok(Selection::native(unavailable_route(None), None, None, None))
+    Ok(Selection::native(
+        ModelBinding::unavailable(None),
+        None,
+        None,
+        None,
+    ))
 }
 
 pub(super) fn paused_notice(model: &ModelRef) -> String {

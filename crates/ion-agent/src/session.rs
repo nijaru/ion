@@ -264,8 +264,24 @@ impl Session {
         active: Option<(Arc<dyn ModelProvider>, ModelRef)>,
         summary: Option<(Arc<dyn ModelProvider>, ModelRef)>,
     ) -> Result<(), RuntimeError> {
-        self.reconfigure(Reconfigure::Providers { active, summary })
+        self.refresh_providers_with_tool(active, summary, None)
             .await
+    }
+
+    /// Install a new credential binding for an already enabled tool in the
+    /// same actor command as the model clients, including on a paused turn.
+    pub async fn refresh_providers_with_tool(
+        &self,
+        active: Option<(Arc<dyn ModelProvider>, ModelRef)>,
+        summary: Option<(Arc<dyn ModelProvider>, ModelRef)>,
+        tool: Option<Arc<dyn Tool>>,
+    ) -> Result<(), RuntimeError> {
+        self.reconfigure(Reconfigure::Providers {
+            active,
+            summary,
+            tool,
+        })
+        .await
     }
 
     /// Replace a root session's idle runtime configuration without rebinding its model or cwd.

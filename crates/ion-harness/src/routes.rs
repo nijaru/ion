@@ -26,15 +26,29 @@ pub fn model_ref(route: &Route) -> ModelRef {
 /// connection. Resolution never searches for another route or provider.
 pub struct ModelBinding {
     pub client: ModelRoute,
+    pub search: Option<crate::SearchTarget>,
     pub fast: bool,
     pub env: Option<String>,
 }
 
 pub fn bind(home: &IonHome, route: &Route) -> Result<ModelRoute, ConfigError> {
-    Ok(ModelBinding::resolve(home, route, None, Credentials::Current)?.client)
+    Ok(ModelBinding::current(home, route)?.client)
 }
 
 impl ModelBinding {
+    pub fn current(home: &IonHome, route: &Route) -> Result<Self, ConfigError> {
+        Self::resolve(home, route, None, Credentials::Current)
+    }
+
+    pub fn unavailable(model: Option<ModelRef>) -> Self {
+        Self {
+            client: unavailable_route(model),
+            fast: false,
+            env: None,
+            search: None,
+        }
+    }
+
     pub fn resolve(
         home: &IonHome,
         route: &Route,
@@ -48,24 +62,30 @@ impl ModelBinding {
         let (mut ep, env) = home.bind_endpoint(route, credentials)?;
         let model = model_ref(route);
         let efforts = route.efforts();
+        let search;
         let provider: Arc<dyn ModelProvider> = if ep.wire == WireFormat::CodexResponses {
             if let Some(url) = codex_endpoint_override()? {
                 ep.base_url = url;
             }
-            Arc::new(
-                CodexProvider::new(
-                    AuthStore::new(home.clone()),
-                    OAuthEndpoints::from_env()?,
-                    ep,
-                )?
-                .with_efforts(model.model.0.clone(), efforts)
-                .with_priority(fast),
-            )
+            let oauth = OAuthEndpoints::from_env()?;
+            let provider =
+                CodexProvider::new(AuthStore::new(home.clone()), oauth.clone(), ep.clone())?
+                    .with_efforts(model.model.0.clone(), efforts)
+                    .with_priority(fast);
+            search = crate::SearchTarget::bound(
+                route,
+                &ep,
+                env,
+                Some((provider.account_id().to_owned(), oauth)),
+            );
+            Arc::new(provider)
         } else {
+            search = crate::SearchTarget::bound(route, &ep, env, None);
             Arc::new(HttpProvider::new(ep)?.with_efforts(model.model.0.clone(), efforts))
         };
         Ok(Self {
             client: (provider, model),
+            search,
             fast,
             env: env.map(str::to_owned),
         })

@@ -2060,6 +2060,42 @@ async fn refused_connection_shows_bounded_retries_and_recovers() {
 }
 
 #[tokio::test]
+async fn native_search_settings_follow_model_switch_and_logout() {
+    let cli = Cli::new();
+    let mut google = ion_harness::config::Provider::find("google")
+        .unwrap()
+        .route("fixture");
+    google.api_key_env = Some("ION_TEST_MISSING_SEARCH_KEY".into());
+    let home = save(&cli, vec![route("first", "127.0.0.1:1"), google]);
+    let store = ion_harness::auth::AuthStore::new(home);
+    store
+        .save_api_key("google", "private-google-key".into())
+        .await
+        .unwrap();
+    let mut tty = Pty::sized(&mut cli.cmd(["--no-session"]), None, 150, 32);
+    tty.ready().await;
+    tty.send("/model google/fixture\r").await;
+    tty.until_visible("Model: google/fixture").await;
+    for status in ["available", "missing credential"] {
+        tty.send("/settings\rsearch providers\r").await;
+        tty.until_visible(&format!("1. Native (Gemini) · metered · {status} · google/fixture · gemini · https://generativelanguage.googleapis.com/v1beta")).await;
+        assert!(
+            !tty.parser
+                .screen()
+                .contents()
+                .contains("private-google-key")
+        );
+        tty.send("\x1b[27u\x1b[27u\x1b[27u").await;
+        if status == "available" {
+            tty.send("/logout google\r").await;
+            tty.until_visible("Removed stored API key for google").await;
+        }
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn web_settings_advertise_only_the_selected_network_tools() {
     let sock = listen().await;
     let cli = Cli::new();
@@ -2069,7 +2105,10 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
     // A staged edit cannot affect disclosure until the owner accepts it.
     tty.send("/settings\rsearch providers\r").await;
     tty.until_visible("Each fallback may receive").await;
-    tty.until_visible("1. Native").await;
+    tty.until_frame("native status", |frame| {
+        frame.contains("1. Native") && frame.contains("unsupported active model")
+    })
+    .await;
     tty.send("firecrawl\r").await;
     tty.until_visible("2. Firecrawl · keyless").await;
     tty.send("\x1b[1;3A").await;

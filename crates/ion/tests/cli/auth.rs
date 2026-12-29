@@ -282,6 +282,86 @@ pub(super) async fn login_device(cli: &Cli) {
 }
 
 #[tokio::test]
+async fn codex_native_search_refreshes_under_custody_and_publishes_only_sources() {
+    let cli = Cli::new();
+    let sock = listen().await;
+    let issuer = url(&sock);
+    login_browser(&cli, &sock, false).await;
+    let mut cmd = cli.cmd([
+        "--no-session",
+        "-p",
+        "look it up",
+        "--model",
+        "openai-codex/gpt-6.3-astra",
+    ]);
+    cmd.env("ION_OAUTH_ISSUER", &issuer)
+        .env("ION_CODEX_ENDPOINT", format!("{issuer}/backend-api/codex"))
+        .env("OPENAI_API_KEY", API_KEY);
+    let (out, ()) = tokio::join!(run(&mut cmd), async {
+        let (conn, headers, _) = request(&sock, "/backend-api/codex/responses").await;
+        assert_eq!(headers["authorization"], format!("Bearer {FIRST}"));
+        // Expire the token after inference but before tool dispatch.
+        let file = cli.home().join("auth.json");
+        let mut doc = decode(&fs::read_to_string(&file).unwrap());
+        doc["openai_codex"]["expires_at"] = json!(1);
+        fs::write(&file, doc.to_string()).unwrap();
+        let args = json!({"query":"rust", "mode":"fresh", "domains":{"include":["docs.org"], "exclude":["old.docs.org"]}});
+        let event = json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call", "call_id":"search-1", "name":"web_search", "arguments":args.to_string()}]}});
+        respond(
+            conn,
+            "200 OK",
+            "text/event-stream",
+            &format!("data: {event}\n\n"),
+        )
+        .await;
+        let (conn, _, body) = request(&sock, "/oauth/token").await;
+        assert_eq!(form(&body)["refresh_token"], REFRESH);
+        respond(
+            conn,
+            "200 OK",
+            "application/json",
+            &json!({"access_token":SECOND,"refresh_token":ROTATED}).to_string(),
+        )
+        .await;
+        let (conn, headers, body) = request(&sock, "/backend-api/codex/alpha/search").await;
+        assert_eq!(headers["authorization"], format!("Bearer {SECOND}"));
+        assert_eq!(headers["chatgpt-account-id"], "cli-account");
+        assert_eq!(headers["accept"], "application/json");
+        redacted(&body);
+        let body = decode(&body);
+        assert_eq!(body["model"], "gpt-6.3-astra");
+        assert_eq!(
+            body["commands"],
+            json!({"search_query":[{"q":"rust", "recency":7, "domains":["docs.org"]}]})
+        );
+        assert_eq!(
+            body["settings"]["filters"],
+            json!({"allowed_domains":["docs.org"], "blocked_domains":["old.docs.org"]})
+        );
+        let reply = json!({"output":"made up prose https://docs.org/K_(2).", "results":[{"url":"https://old.docs.org/"},{"url":"https://docs.org/a","snippet":"actual snippet","published_date":"2026-01-01"}], "usage":{"total_tokens":5}});
+        respond(conn, "200 OK", "application/json", &reply.to_string()).await;
+        let (conn, headers, body) = request(&sock, "/backend-api/codex/responses").await;
+        assert_eq!(headers["authorization"], format!("Bearer {SECOND}"));
+        redacted(&body);
+        let result =
+            decode(&body)["input"].as_array().unwrap().last().unwrap()["output"].to_string();
+        for expected in [
+            "Provider: openai-codex",
+            "<https://docs.org/a>",
+            "actual snippet",
+            "2026-01-01",
+            "<https://docs.org/K_(2)>",
+            "total_tokens=5",
+        ] {
+            assert!(result.contains(expected), "{result}");
+        }
+        assert!(!result.contains("made up prose") && !result.contains("old.docs.org"));
+        respond(conn,"200 OK","text/event-stream", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"done\"}\n\ndata: {\"type\":\"response.done\",\"response\":{\"status\":\"completed\"}}\n\n").await;
+    });
+    assert_eq!(checked(out).trim(), "done");
+}
+
+#[tokio::test]
 async fn codex_rpc_cannot_bypass_model_effort_preferences() {
     use ion_harness::config::{ConfigError, IonHome, Provider};
     let cli = Cli::new();
