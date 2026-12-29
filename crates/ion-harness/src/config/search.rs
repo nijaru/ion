@@ -37,6 +37,7 @@ products! {
     Anthropic => "anthropic", "Anthropic";
     Gemini => "gemini", "Gemini";
     Meta => "meta", "Meta";
+    OpenRouter => "openrouter", "OpenRouter";
     Xai => "xai", "xAI";
     XaiX => "xai-x", "xAI X";
     Cloudflare => "cloudflare", "Cloudflare";

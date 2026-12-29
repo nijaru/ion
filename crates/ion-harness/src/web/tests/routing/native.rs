@@ -24,7 +24,14 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let home = IonHome::new(dir.path().join("home"));
         let mut config = Config::default();
-        for id in ["openai", "anthropic", "google", "meta"] {
+        for id in [
+            "openai",
+            "anthropic",
+            "google",
+            "meta",
+            "deepseek",
+            "openrouter",
+        ] {
             config.update_route(route(id));
             AuthStore::new(home.clone())
                 .save_api_key(id, format!("sk-{id}-secret"))
@@ -352,19 +359,33 @@ async fn explicit_models_skip_incompatible_routes_and_never_repeat_or_relax_cons
     proxy.wire = WireFormat::Gemini;
     let mut wrong_wire = route("google");
     wrong_wire.wire = WireFormat::ChatCompletions;
+    let mut wrong_router = route("openrouter");
+    wrong_router.wire = WireFormat::Responses;
     for active in [
         proxy.clone(),
         wrong_wire,
-        route("openrouter").for_model("google/gemini", None),
+        wrong_router,
+        Route::new(
+            "desktop",
+            "deepseek/deepseek-chat",
+            "http://localhost:8000/v1",
+        ),
+        Route::new(
+            "ollama",
+            "openrouter/google/gemini",
+            "http://localhost:11434/v1",
+        ),
     ] {
         let s = f.search(&active, &["native"]);
         let (calls, err) = script(&s, json!({"query":"test"}), vec![]).await;
+        assert!(calls.is_empty());
+        let message = err.unwrap_err().to_string();
         assert!(
-            calls.is_empty()
-                && err
-                    .unwrap_err()
-                    .to_string()
-                    .contains("unsupported active model")
+            message.contains(&format!(
+                "native: {} does not support native web search; configure a provider in /settings",
+                active.provider
+            )),
+            "{message}"
         );
     }
     let s = f.search(&proxy, &["native", "gemini", "meta", "anthropic", "openai"]);
@@ -414,6 +435,184 @@ async fn explicit_models_skip_incompatible_routes_and_never_repeat_or_relax_cons
     ] {
         let (calls, err) = script(&s, json!({"query":"test"}), vec![response(code, body)]).await;
         assert!(calls.len() == 1 && err.is_err());
+    }
+}
+
+#[tokio::test]
+async fn native_deepseek_uses_the_active_key_with_the_standalone_search_api() {
+    let f = Fixture::new().await;
+    let active = route("deepseek");
+    let s = Search::bind(
+        &SearchSettings::default(),
+        Default::default(),
+        f.models(&active),
+        |_| panic!("native must not look up direct search keys"),
+    );
+    let status = s.models.status(SearchSettings::default());
+    assert_eq!(status.chain(), "Native (DeepSeek)");
+    assert!(status.describe(Product::DeepSeek).is_none());
+    let input = json!({"query":"rust", "max_results":3, "mode":"fresh",
+        "domains":{"include":["docs.org"], "exclude":["old.docs.org"]},
+        "date_range":{"from":"2025-01-01", "to":"2025-01-31"}});
+    let reply = json!({"results":[
+        {"url":"https://docs.org/a","summary":"source summary","date":"2025-01-08"},
+        {"url":"https://old.docs.org/b"}, {"url":"https://docs.org/c","date":"2024-01-01"}
+    ]});
+    let (calls, out) = script(&s, input.clone(), vec![response(200, reply)]).await;
+    let req = &calls[0];
+    assert_eq!(
+        req.url().as_str(),
+        "https://api.deepseek.com/v1/tools/search"
+    );
+    assert_eq!(req.headers()["authorization"], "Bearer sk-deepseek-secret");
+    assert!(req.headers()["authorization"].is_sensitive());
+    assert_eq!(
+        payload(req),
+        json!({"query":"rust site:docs.org -site:old.docs.org after:2024-12-31 before:2025-02-01","count":3,"need_content":false})
+    );
+    let text = out.unwrap().model_view;
+    assert!(
+        text.contains("Provider: deepseek") && text.contains("Provider summary: source summary")
+    );
+    assert!(text.contains("ranking mode not supported") && text.contains("Removed 2 results"));
+    let (calls, err) = script(&s, json!({"query":"x".repeat(129)}), vec![]).await;
+    assert!(calls.is_empty() && err.unwrap_err().to_string().contains("128 characters"));
+    AuthStore::new(f.home.clone())
+        .remove_api_key("deepseek")
+        .await
+        .unwrap();
+    let (calls, err) = script(&s, input, vec![]).await;
+    assert!(calls.is_empty() && err.unwrap_err().to_string().contains("missing credential"));
+}
+
+#[tokio::test]
+async fn openrouter_uses_selected_chat_model_and_only_structured_citations() {
+    let f = Fixture::new().await;
+    let active = route("openrouter").for_model("google/gemini", None);
+    let reply = json!({"id":"gen-123", "choices":[{"message":{
+        "content":"not evidence https://made-up.org", "annotations":[
+            {"type":"other", "url_citation":{"url":"https://unrelated.org"}},
+            {"type":"url_citation", "url_citation":{"url":"https://docs.org/a", "title":"Guide"}},
+            {"type":"url_citation", "url_citation":{"url":"https://docs.org/a#top", "content":"Source passage"}},
+            {"type":"url_citation", "url_citation":{"url":"http://localhost/private"}},
+            {"type":"url_citation", "url_citation":{"url":"https://docs.org/b", "title":"Reference"}}
+        ]}}, {"message":{"annotations":[{"type":"url_citation", "url_citation":{"url":"https://other.org"}}]}}]});
+    for (model, product, expected) in [
+        (&active, "native", "google/gemini"),
+        (&active, "openrouter", "google/gemini"),
+        (&route("openai"), "openrouter", "test-model"),
+    ] {
+        let s = f.search(model, &[product]);
+        let (calls, out) = script(
+            &s,
+            json!({"query":"rust", "max_results":2, "mode":"keyword"}),
+            vec![response(200, reply.clone())],
+        )
+        .await;
+        let req = &calls[0];
+        assert_eq!(
+            req.url().as_str(),
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+        assert_eq!(
+            req.headers()["authorization"],
+            "Bearer sk-openrouter-secret"
+        );
+        assert!(req.headers()["authorization"].is_sensitive());
+        let body = payload(req);
+        assert_eq!(body["model"], expected);
+        assert_eq!(
+            body["messages"][1],
+            json!({"role":"user", "content":"rust"})
+        );
+        assert_eq!(body["plugins"], json!([{"id":"web", "max_results":2}]));
+        let out = out.unwrap();
+        assert!(
+            out.evidence
+                .preview()
+                .unwrap()
+                .starts_with("2 results · openrouter")
+        );
+        let text = out.model_view;
+        assert!(text.contains("<https://docs.org/a> Guide — Provider excerpt: Source passage"));
+        assert!(
+            text.contains("<https://docs.org/b> Reference") && text.contains("Request ID: gen-123")
+        );
+        assert!(text.contains("ranking mode not supported"));
+        for absent in [
+            "not evidence",
+            "made-up",
+            "unrelated",
+            "localhost",
+            "other.org",
+            "secret",
+        ] {
+            assert!(!text.contains(absent), "{text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn openrouter_skips_hard_filters_and_never_retries_ambiguous_results() {
+    let f = Fixture::new().await;
+    let active = route("openrouter");
+    let native = f.search(&active, &["native"]);
+    for (filter, reason) in [
+        (
+            json!({"query":"rust","domains":{"include":["docs.org"]}}),
+            "domains",
+        ),
+        (
+            json!({"query":"rust","domains":{"exclude":["docs.org"]}}),
+            "domains",
+        ),
+        (
+            json!({"query":"rust","date_range":{"from":"2025-01-01"}}),
+            "dates",
+        ),
+    ] {
+        let (calls, err) = script(&native, filter, vec![]).await;
+        assert!(
+            calls.is_empty()
+                && err
+                    .unwrap_err()
+                    .to_string()
+                    .contains(&format!("openrouter: cannot filter {reason}"))
+        );
+    }
+    let s = f.search(&active, &["native", "openrouter", "firecrawl"]);
+    let (calls, out) = script(
+        &s,
+        json!({"query":"rust", "domains":{"include":["docs.org"]}}),
+        vec![fire()],
+    )
+    .await;
+    assert!(out.is_ok() && calls.len() == 1);
+    assert_eq!(calls[0].url().host_str(), Some("api.firecrawl.dev"));
+    assert!(!calls[0].headers().contains_key("authorization"));
+    let (calls, out) = script(
+        &s,
+        json!({"query":"rust"}),
+        vec![response(401, json!({})), fire()],
+    )
+    .await;
+    assert!(out.is_ok() && calls.len() == 2);
+    assert_eq!(calls[1].url().host_str(), Some("api.firecrawl.dev"));
+    for reply in [
+        response(
+            200,
+            json!({"choices":[{"message":{"content":"https://made-up.org"}}]}),
+        ),
+        response(
+            200,
+            json!({"choices":[{"message":{"annotations":[{"type":"url_citation", "url_citation":{"url":"https://docs.org", "content":"sk-openrouter-secret"}}]}}]}),
+        ),
+        response(429, json!({"usage":{"cost":0}})),
+    ] {
+        let (calls, err) = script(&s, json!({"query":"rust"}), vec![reply]).await;
+        let message = err.unwrap_err().to_string();
+        assert_eq!(calls.len(), 1);
+        assert!(!message.contains("made-up") && !message.contains("secret"));
     }
 }
 

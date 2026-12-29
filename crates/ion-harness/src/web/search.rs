@@ -1,6 +1,6 @@
 use super::{
     SearchModels, evidence, failed, invalid,
-    providers::{self, Limits, Plan, native},
+    providers::{self, Limits, native},
     transport,
 };
 use crate::{
@@ -10,10 +10,7 @@ use crate::{
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, ToolSpec};
-use reqwest::{
-    Response,
-    header::{self, HeaderValue},
-};
+use reqwest::{Response, header::HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -230,8 +227,13 @@ impl Request {
 
 struct Binding {
     route: SearchRoute,
-    follows_model: bool,
-    key: Option<(&'static str, HeaderValue)>,
+    grant: Grant,
+}
+
+enum Grant {
+    Native,
+    ExplicitModel,
+    Direct(Option<(&'static str, HeaderValue)>),
 }
 
 pub(super) struct Search {
@@ -263,16 +265,22 @@ impl Search {
             .providers()
             .iter()
             .map(|route| {
-                if let Some(target) = models.target(route.provider()) {
-                    // Keep the identity's distinct target list, but retain both
-                    // grants: only `native` follows the executing model.
-                    if selected.insert(target.provider) {
+                let provider = route.provider();
+                if provider == Provider::Native || provider.is_model() {
+                    let (product, grant) = if provider == Provider::Native {
+                        (models.active().unwrap_or(provider), Grant::Native)
+                    } else {
+                        (provider, Grant::ExplicitModel)
+                    };
+                    // Keep both grants, but identify each bound connection once.
+                    if selected.insert(product)
+                        && let Some((target, _)) = models.target(product)
+                    {
                         targets.push(target.identity());
                     }
                     return Binding {
-                        route: SearchRoute::new(target.provider),
-                        follows_model: route.provider() == Provider::Native,
-                        key: None,
+                        route: SearchRoute::new(product),
+                        grant,
                     };
                 }
                 let key = route.credential().and_then(&lookup).and_then(|key| {
@@ -295,8 +303,7 @@ impl Search {
                 });
                 Binding {
                     route: route.clone(),
-                    follows_model: false,
-                    key,
+                    grant: Grant::Direct(key),
                 }
             })
             .collect();
@@ -314,7 +321,7 @@ impl Search {
     fn batch(&self) -> bool {
         self.routes
             .iter()
-            .any(|b| b.route.provider().batch() && b.key.is_some())
+            .any(|b| b.route.provider().batch() && matches!(b.grant, Grant::Direct(Some(_))))
     }
 
     pub async fn run(
@@ -348,9 +355,16 @@ impl Search {
             let route = &binding.route;
             let p = route.provider();
             let id = p.id();
-            // Only model products share a single target. Other routes may
-            // deliberately use different accounts for the same product.
-            if p.is_model() && attempted.contains(&id) {
+            if p == Provider::Native {
+                let reason = self.models.unsupported(active);
+                reasons.push(format!(
+                    "native: {reason}; configure a provider in /settings"
+                ));
+                continue;
+            }
+            // Native and explicit grants may name the same route. Distinct
+            // configured accounts remain eligible after a safe refusal.
+            if attempted.contains(&route) {
                 continue;
             }
             let plan = match providers::plan(p, r) {
@@ -360,8 +374,8 @@ impl Search {
                     continue;
                 }
             };
-            if let Some(name) = route.credential()
-                && binding.key.is_none()
+            if let Grant::Direct(None) = binding.grant
+                && let Some(name) = route.credential()
             {
                 reasons.push(format!("{id}: missing {name}"));
                 continue;
@@ -373,26 +387,29 @@ impl Search {
             let target = self.models.target(p);
             // Only the auth layer's validated Codex loopback override can be HTTP.
             let client = transport::client()
-                .https_only(
-                    !target.is_some_and(|t| p == Provider::Codex && t.base.scheme() == "http"),
-                )
+                .https_only(!target.is_some_and(|(t, _)| t.codex_loopback()))
                 .build()
                 .map_err(|_| failed("Cannot initialize HTTPS"))?;
             let mut secret = None;
+            let model = plan.model();
             let ranking = plan.ranking(r);
-            let request = if let Plan::Model { prefer_recent } = plan {
-                let Some((target, home)) = target.zip(self.models.home.as_ref()) else {
+            let request = if let Grant::Direct(key) = &binding.grant {
+                plan.request(&client, key.as_ref())
+            } else {
+                let Some((target, home)) = target else {
                     reasons.push(format!("{id}: no accepted model binding"));
                     continue;
                 };
-                // An explicitly inherited tool can run in a child with a
-                // different model. Its parent's native binding is not a grant.
-                if binding.follows_model
-                    && active.is_some_and(|m| {
-                        m.provider.0 != target.route.provider || m.model.0 != target.route.model
-                    })
+                // An inherited tool cannot spend its parent's native grant on
+                // behalf of a child executing a different model.
+                if matches!(binding.grant, Grant::Native)
+                    && let Some(active) = active
+                    && !target.matches(active)
                 {
-                    reasons.push("native: unsupported active model".into());
+                    reasons.push(format!(
+                        "native: unsupported active model for this binding ({}); configure a provider in /settings",
+                        active.provider.0
+                    ));
                     continue;
                 }
                 let (key, account) = match target.credential(home).await {
@@ -402,14 +419,9 @@ impl Search {
                         continue;
                     }
                 };
-                let request =
-                    native::request(&client, target, r, prefer_recent, &key, account.as_deref())
-                        .map_err(failed)?;
+                let request = native::request(&client, plan, target, r, &key, account.as_deref()).map_err(failed)?;
                 secret = Some(key);
                 request
-            } else {
-                plan.request(&client, binding.key.as_ref())
-                    .header(header::ACCEPT, "application/json")
             }
             .build()
             .map_err(|_| failed("Cannot construct search request"))?;
@@ -420,7 +432,7 @@ impl Search {
             if Instant::now() >= deadline {
                 return Err(failed("Web search timed out"));
             }
-            attempted.push(id);
+            attempted.push(route);
             let response = match send(client.clone(), request).await {
                 Ok(response) => response,
                 Err(SendError::Network) if p == Provider::Firecrawl => {
@@ -454,14 +466,15 @@ impl Search {
             .find_map(|h| headers.get(*h)?.to_str().ok())
             .map(str::to_owned);
             let body = transport::body(response, 4 << 20).await?;
-            let payload: Value = if status.is_success() && p == Provider::OpenAi {
-                native::decode(&body)?
-            } else if !status.is_success() && body.iter().all(u8::is_ascii_whitespace) {
-                json!({})
-            } else {
-                serde_json::from_slice(&body)
-                    .map_err(|_| failed(format!("{id}: malformed response (HTTP {status})")))?
-            };
+            let payload: Value =
+                if status.is_success() && model.is_some_and(native::Adapter::streams) {
+                    native::decode(&body)?
+                } else if !status.is_success() && body.iter().all(u8::is_ascii_whitespace) {
+                    json!({})
+                } else {
+                    serde_json::from_slice(&body)
+                        .map_err(|_| failed(format!("{id}: malformed response (HTTP {status})")))?
+                };
             if !status.is_success() {
                 if providers::safe_refusal(p, status.as_u16(), &payload) {
                     notes.push(format!("{id}: HTTP {status}"));
@@ -469,10 +482,9 @@ impl Search {
                 }
                 return Err(failed(format!("{id}: HTTP {status}; no safe fallback")));
             }
-            let mut results = if p.is_model() {
-                native::parse(p, &payload, &mut notes)?
-            } else {
-                providers::parse(p, &payload)?
+            let mut results = match model {
+                Some(adapter) => native::parse(adapter, &payload, &mut notes)?,
+                None => providers::parse(p, &payload)?,
             };
             // Reject reflected credentials before any link probes, clipping,
             // whitespace normalization or inclusion in a journaled result.
@@ -482,13 +494,16 @@ impl Search {
             {
                 return Err(failed("Unsafe search response"));
             }
-            if p == Provider::Gemini {
+            if model.is_some_and(native::Adapter::grounding_links) {
                 native::resolve(&mut results, r.max_results, deadline, &client, &mut send).await;
             }
             let mut report = evidence::Report {
                 provider: p,
                 ranking,
-                attempted,
+                attempted: attempted
+                    .iter()
+                    .map(|route| route.provider().id())
+                    .collect(),
                 notes,
                 request_id,
                 elapsed: start.elapsed(),

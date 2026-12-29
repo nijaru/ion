@@ -28,11 +28,21 @@ pub(super) struct Ranking {
 }
 
 pub(super) enum Plan {
-    Model { prefer_recent: bool },
+    Model {
+        adapter: &'static native::Adapter,
+        prefer_recent: bool,
+    },
     Get(Url),
     Post(&'static str, Value),
 }
 impl Plan {
+    pub fn model(&self) -> Option<&'static native::Adapter> {
+        match self {
+            Self::Model { adapter, .. } => Some(*adapter),
+            Self::Get(_) | Self::Post(..) => None,
+        }
+    }
+
     pub fn ranking(&self, r: &Request) -> Ranking {
         // Parallel and Exa combine both hints into the outgoing objective.
         let objective = matches!(self, Self::Post(_, body) if body.get("objective").is_some());
@@ -40,7 +50,8 @@ impl Plan {
             mode: matches!(
                 self,
                 Self::Model {
-                    prefer_recent: true
+                    prefer_recent: true,
+                    ..
                 }
             ) || (objective && r.mode != super::search::Mode::Auto),
             objective: objective && r.objective.is_some(),
@@ -56,7 +67,8 @@ impl Plan {
             Self::Model { .. } => unreachable!("model requests need a bound connection"),
             Self::Get(url) => client.get(url),
             Self::Post(url, body) => client.post(url).json(&body),
-        };
+        }
+        .header(reqwest::header::ACCEPT, "application/json");
         match key {
             Some((header, value)) => request.header(*header, value.clone()),
             None => request,
@@ -88,12 +100,10 @@ pub(super) fn plan(p: Provider, r: &Request) -> Result<Plan, &'static str> {
         ExaAuto => Ok(exa::plan(r, "auto")),
         Firecrawl => firecrawl::plan(r),
         Brave => brave::plan(r),
-        DeepSeek => deepseek::plan(r),
         X => x::plan(r),
-        Codex | OpenAi | Anthropic | Gemini | Meta => native::plan(p, r),
-        Native => Err("unsupported active model; configure a provider in /settings"),
         Xai | XaiX => Err("native search adapter unavailable"),
         Cloudflare => Err("gateway adapter unavailable"),
+        _ => p.adapter().ok_or("no search adapter")?.plan(r),
     }
 }
 

@@ -877,6 +877,12 @@ fn search_disclosure_and_shortcuts_follow_the_highlight_at_desktop_and_phone_siz
         check(&mut app, "1. Firecrawl", "Esc clear", true);
         key(&mut app, Key::Escape);
         check(&mut app, "1. Firecrawl", "Esc back", true);
+        for c in "openrouter".chars() {
+            key(&mut app, Key::Char(c));
+        }
+        check(&mut app, "+ OpenRouter · metered", "Esc clear", false);
+        key(&mut app, Key::Enter);
+        check(&mut app, "3. OpenRouter · metered", "Esc clear", true);
     }
 }
 

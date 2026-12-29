@@ -1,5 +1,6 @@
 //! Search authority comes from accepted connections, never from a model name
 //! or from finding an API key in the environment.
+use super::providers::native::ADAPTERS;
 use crate::{
     auth::{AuthStatus, AuthStore, OAuthEndpoints, codex_endpoint_override},
     config::{
@@ -11,20 +12,6 @@ use ion_ai::{WireFormat, http::Endpoint};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use url::Url;
-
-const BACKENDS: [(Provider, &str, WireFormat); 5] = [
-    (Provider::Codex, "openai-codex", WireFormat::CodexResponses),
-    (Provider::OpenAi, "openai", WireFormat::Responses),
-    (Provider::Anthropic, "anthropic", WireFormat::Anthropic),
-    (Provider::Gemini, "google", WireFormat::Gemini),
-    (Provider::Meta, "meta", WireFormat::Responses),
-];
-
-impl Provider {
-    pub(super) fn is_model(self) -> bool {
-        BACKENDS.iter().any(|&(p, _, _)| self == p)
-    }
-}
 
 #[derive(Clone)]
 enum Auth {
@@ -40,7 +27,6 @@ enum Auth {
 /// A non-secret description of the connection selected alongside the model.
 #[derive(Clone)]
 pub struct SearchTarget {
-    pub(super) provider: Provider,
     pub(super) route: Route,
     pub(super) base: Url,
     auth: Option<Auth>,
@@ -48,12 +34,8 @@ pub struct SearchTarget {
 
 impl SearchTarget {
     pub fn unavailable(route: &Route) -> Option<Self> {
-        let &(provider, _, _) = BACKENDS
-            .iter()
-            .find(|&&(_, id, wire)| route.provider == id && route.wire == wire)?;
         route.validate().ok()?;
         Some(Self {
-            provider,
             route: route.clone(),
             base: Url::parse(&route.endpoint).ok()?,
             auth: None,
@@ -68,7 +50,7 @@ impl SearchTarget {
     ) -> Option<Self> {
         let mut target = Self::unavailable(route)?;
         target.base = ep.base_url.clone();
-        target.auth = if target.provider == Provider::Codex {
+        target.auth = if route.wire == WireFormat::CodexResponses {
             codex.map(|(account, oauth)| Auth::Codex { account, oauth })
         } else {
             ep.api_key
@@ -85,7 +67,7 @@ impl SearchTarget {
         !key.trim().is_empty()
             && key.is_ascii()
             && !key.bytes().any(|b| b.is_ascii_control())
-            && !(self.provider == Provider::Anthropic && key.trim().starts_with("sk-ant-oat"))
+            && !(self.route.wire == WireFormat::Anthropic && key.trim().starts_with("sk-ant-oat"))
     }
 
     fn explicit(home: &IonHome, route: &Route, credentials: Credentials) -> Option<Self> {
@@ -107,6 +89,14 @@ impl SearchTarget {
             }
         }
         Self::bound(route, &ep, env, codex)
+    }
+
+    pub(super) fn matches(&self, active: &ion_ai::ModelRef) -> bool {
+        active.provider.0 == self.route.provider && active.model.0 == self.route.model
+    }
+
+    pub(super) fn codex_loopback(&self) -> bool {
+        self.route.wire == WireFormat::CodexResponses && self.base.scheme() == "http"
     }
 
     pub(super) fn identity(&self) -> Value {
@@ -156,9 +146,17 @@ impl SearchTarget {
 }
 
 #[derive(Clone, Default)]
+enum Active {
+    #[default]
+    None,
+    Unsupported(String),
+    Bound(Provider),
+}
+
+#[derive(Clone, Default)]
 pub struct SearchModels {
-    pub(super) home: Option<IonHome>,
-    active: Option<Provider>,
+    home: Option<IonHome>,
+    active: Active,
     targets: HashMap<Provider, SearchTarget>,
 }
 
@@ -166,22 +164,30 @@ impl SearchModels {
     pub fn new(home: &IonHome, cfg: &Config, active: Option<SearchTarget>) -> Self {
         let mut models = Self {
             home: Some(home.clone()),
-            active: active.as_ref().map(|a| a.provider),
             ..Self::default()
         };
         if let Some(target) = active {
-            models.targets.insert(target.provider, target);
+            models.active = match ADAPTERS.iter().find(|a| a.matches(&target.route)) {
+                Some(adapter) => {
+                    models.targets.insert(adapter.product, target);
+                    Active::Bound(adapter.product)
+                }
+                None => Active::Unsupported(target.route.provider),
+            };
         }
         // Explicit products can use another accepted model. Prefer the saved
         // connection over the catalog default, even when its key is missing.
-        for (provider, id, wire) in BACKENDS {
-            if models.active == Some(provider) {
+        for adapter in ADAPTERS {
+            let provider = adapter.product;
+            if !adapter.is_model() || models.targets.contains_key(&provider) {
                 continue;
             }
+            let id = adapter.provider;
             let route = cfg
                 .routes()
-                .find(|r| r.provider == id && r.wire == wire)
-                .or_else(|| cfg.bound_route(id, default_model(id)?));
+                .find(|r| adapter.matches(r))
+                .or_else(|| cfg.bound_route(id, default_model(id)?))
+                .filter(|r| adapter.matches(r));
             if let Some(target) =
                 route.and_then(|r| SearchTarget::explicit(home, &r, Credentials::Current))
             {
@@ -195,8 +201,10 @@ impl SearchModels {
         let Some((&p, target)) = self.targets.iter().find(|(_, t)| t.route.provider == id) else {
             return;
         };
-        let next = if self.active == Some(p) {
-            active.or_else(|| SearchTarget::unavailable(&target.route))
+        let next = if self.active() == Some(p) {
+            active
+                .filter(|t| p.adapter().is_some_and(|a| a.matches(&t.route)))
+                .or_else(|| SearchTarget::unavailable(&target.route))
         } else {
             self.home
                 .as_ref()
@@ -207,18 +215,35 @@ impl SearchModels {
         }
     }
 
-    pub(super) fn target(&self, p: Provider) -> Option<&SearchTarget> {
-        self.targets.get(&if p == Provider::Native {
-            self.active?
-        } else {
-            p
-        })
+    pub(super) fn active(&self) -> Option<Provider> {
+        match self.active {
+            Active::Bound(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub(super) fn unsupported(&self, active: Option<&ion_ai::ModelRef>) -> String {
+        let provider = active
+            .map(|m| m.provider.0.as_str())
+            .or(match &self.active {
+                Active::Unsupported(id) => Some(id),
+                _ => None,
+            });
+        match provider {
+            Some(id) => format!("{id} does not support native web search"),
+            None => "unsupported active model".into(),
+        }
+    }
+
+    pub(super) fn target(&self, p: Provider) -> Option<(&SearchTarget, &IonHome)> {
+        Some((self.targets.get(&p)?, self.home.as_ref()?))
     }
 
     pub(super) fn status(&self, settings: SearchSettings) -> SearchStatus {
         SearchStatus {
             settings,
-            active: self.active,
+            active: self.active(),
+            unsupported: self.active().is_none().then(|| self.unsupported(None)),
             targets: self
                 .targets
                 .iter()
@@ -253,6 +278,7 @@ impl SearchModels {
 pub struct SearchStatus {
     pub settings: SearchSettings,
     pub active: Option<Provider>,
+    unsupported: Option<String>,
     targets: HashMap<Provider, TargetStatus>,
 }
 
@@ -276,16 +302,27 @@ impl SearchStatus {
                         format!("Native ({})", p.label())
                     }
                     Some(p) => format!("Native ({} · missing credential)", p.label()),
-                    None => "Native (unsupported active model)".into(),
+                    None => format!("Native ({})", self.unsupported()),
                 }
             })
             .collect::<Vec<_>>()
             .join(" → ")
     }
 
+    fn unsupported(&self) -> &str {
+        self.unsupported
+            .as_deref()
+            .unwrap_or("unsupported active model")
+    }
+
     pub fn describe(&self, p: Provider) -> Option<&str> {
         if p == Provider::Native && self.active.is_none() {
-            return Some("unsupported active model");
+            return Some(self.unsupported());
+        }
+        // A direct route uses its own configured key, even when native can
+        // reach the same product with the active model's credentials.
+        if p != Provider::Native && !p.is_model() {
+            return None;
         }
         let p = if p == Provider::Native {
             self.active?

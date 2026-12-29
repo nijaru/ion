@@ -612,16 +612,22 @@ Web tools require full access. Turn either off in `/settings` or use
 
 `web_search` uses only the ordered routes in `search.providers`. The default
 is `["native"]`. It follows the active connection: `openai-codex` uses the
-Codex subscription; `openai`, `anthropic`, `gemini` (Google) and `meta` use
-metered APIs. A model served by a different provider or protocol doesn't grant
-search access. You can also name these products explicitly to use another
-provider. Ion prefers the active compatible connection, then the first saved
-compatible model, then the provider's catalog default. Search returns source
-links and excerpts, not the provider's generated answer.
+Codex subscription; `openai`, `anthropic`, `gemini` (Google), `meta` and
+`openrouter` use metered APIs. OpenRouter runs its web plugin on the selected
+Chat model. Ion returns source links and excerpts, not the generated answer.
+You can name these products explicitly to use another provider. Ion prefers
+the active compatible connection, then the first saved compatible model,
+then the provider's catalog default. A model name alone never grants search
+access on a custom endpoint.
 
 Codex and OpenAI accept allowed and blocked domains together. Anthropic
-accepts one list at a time. Gemini and Meta don't support domain filters.
-None of these routes supports a hard date range or batched queries.
+accepts one list at a time. Gemini, Meta and OpenRouter don't support domain
+filters. None of these routes supports a hard date range or batched queries.
+
+On a DeepSeek Chat connection, `native` calls DeepSeek’s standalone search
+API with the active credential. The explicit `deepseek` route uses the direct
+key below. Both accept domain and date filters within a 128-character query
+limit including the added operators.
 
 Choose routes under **Search providers** in `/settings` (`Enter` adds or removes,
 `Alt+↑/↓` reorders, `Ctrl+S` saves), or edit `~/.ion/config.json` and `/reload`:

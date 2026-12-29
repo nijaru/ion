@@ -2100,16 +2100,28 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
     let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
-    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    let mut tty = Pty::open(
+        cli.cmd(["--no-session"])
+            .env("OPENROUTER_API_KEY", "fixture-router-key"),
+    );
     tty.ready().await;
     // A staged edit cannot affect disclosure until the owner accepts it.
     tty.send("/settings\rsearch providers\r").await;
     tty.until_visible("Each fallback may receive").await;
     tty.until_frame("native status", |frame| {
-        frame.contains("1. Native") && frame.contains("unsupported active model")
+        frame.contains("1. Native") && frame.contains("local does not support native web search")
     })
     .await;
-    tty.send("firecrawl\r").await;
+    tty.send("openrouter").await;
+    tty.until_visible("+ OpenRouter · metered · available · openrouter/")
+        .await;
+    assert!(
+        !tty.parser
+            .screen()
+            .contents()
+            .contains("fixture-router-key")
+    );
+    tty.send("\x15firecrawl\r").await;
     tty.until_visible("2. Firecrawl · keyless").await;
     tty.send("\x1b[1;3A").await;
     tty.until_visible("1. Firecrawl").await;

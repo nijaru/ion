@@ -203,11 +203,12 @@ async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env
         cfg.select_route(openai.clone());
         cfg.update_route(route("openai", "second"));
         cfg.update_route(route("google", "gemini"));
+        cfg.update_route(route("openrouter", "google/gemini"));
         cfg.update_route(Route::new("proxy", "gemini", "http://localhost:1234"));
         Ok(())
     })
     .unwrap();
-    for id in ["openai", "google"] {
+    for id in ["openai", "google", "openrouter"] {
         store
             .save_api_key(id, format!("{id}-test-secret"))
             .await
@@ -291,7 +292,18 @@ async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env
         .await
         .unwrap();
     host.set_tool(&session, WebSearch, true).await.unwrap();
-    assert_eq!(status(), "unsupported active model");
+    assert_eq!(status(), "proxy does not support native web search");
+    let explicit = serde_json::from_value(serde_json::json!({"providers":["openrouter"]})).unwrap();
+    host.set_search(&session, explicit).await.unwrap();
+    let settings = host.search_settings().unwrap();
+    assert_eq!(settings.chain(), "OpenRouter");
+    let desc = settings.describe(SearchProvider::OpenRouter).unwrap();
+    assert!(
+        desc.contains("available · openrouter/google/gemini · chat · https://openrouter.ai/api/v1")
+    );
+    assert!(!desc.contains("secret"));
+    assert_eq!(home.load().unwrap().search, settings.settings);
+    host.set_search(&session, Default::default()).await.unwrap();
     host.switch_model(&session, "openai/first", Default::default())
         .await
         .unwrap();
