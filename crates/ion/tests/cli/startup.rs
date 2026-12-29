@@ -39,6 +39,26 @@ async fn json_stdout_does_not_disable_terminal_stderr_filtering() {
 }
 
 #[tokio::test]
+async fn sessions_is_not_an_implicit_prompt() {
+    let cli = Cli::new();
+    for args in [
+        &["sessions"][..],
+        &["sessions", "--json"],
+        &["--json", "sessions"],
+    ] {
+        let out = cli.run(args).await;
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{err}");
+        assert!(
+            err.contains("ion --resume") && err.contains("ion -- sessions"),
+            "{err}"
+        );
+        assert!(out.stdout.is_empty());
+    }
+    assert!(!cli.home().join("sessions").exists());
+}
+
+#[tokio::test]
 async fn startup_failures_leave_session_storage_untouched() {
     let cli = Cli::new();
     let sessions = cli.home().join("sessions");
@@ -184,6 +204,31 @@ async fn timeout_covers_waiting_for_stdin_before_session_creation() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("print mode timed out after 1s"));
     assert!(!cli.home().exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn config_filters_terminal_controls_only_in_human_fields() {
+    let cli = Cli::new();
+    let home = cli.path().join("ion-\x1b[31mhome\x1b[0m");
+    fs::create_dir(&home).unwrap();
+    let path = home.join("config.json");
+    let cfg = json!({
+        "worktree": {"dir": "trees\x1b]0;hidden\x07"},
+        "enabled_models": ["lab/\u{9b}2J*", "other\nmodel"],
+    });
+    fs::write(&path, cfg.to_string()).unwrap();
+    let report = success(run(cli.cmd(["config"]).env("ION_HOME", &home)).await);
+    assert!(!report.contains(['\x1b', '\u{9b}', '\x07']));
+    assert!(report.contains("ion-home/config.json"));
+    assert!(report.contains("Directory: trees\n"));
+    assert!(report.contains("Model cycle: lab/*, other model\n"));
+    let raw = decode(&success(
+        run(cli.cmd(["config", "--json"]).env("ION_HOME", &home)).await,
+    ));
+    assert_eq!(raw["path"], json!(path));
+    assert_eq!(raw["worktree"]["dir"], cfg["worktree"]["dir"]);
+    assert_eq!(raw["enabled_models"], cfg["enabled_models"]);
 }
 
 #[tokio::test]

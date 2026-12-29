@@ -126,5 +126,11 @@ fn looks_like_path(s: &str) -> bool {
                     | "yml"
                     | "txt"
                     | "sh"
+                    | "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "gif"
+                    | "webp"
+                    | "svg"
             ))
 }

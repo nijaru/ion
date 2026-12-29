@@ -281,6 +281,16 @@ mod tests {
     }
 
     #[test]
+    fn isolated_alt_bracket_expires_even_while_probing_colors() {
+        let mut d = Decoder::default();
+        d.expect_colors();
+        assert!(d.feed(b"\x1b]").is_empty());
+        assert!(d.awaiting_escape());
+        assert_eq!(d.expire_escape(), [TermEvent::Key(Key::AltChar(']'))]);
+        assert!(!d.input_pending());
+    }
+
+    #[test]
     fn fragmented_and_late_reports_are_not_keystrokes_or_paste() {
         let mut d = Decoder::default();
         d.expect_colors();
@@ -288,7 +298,8 @@ mod tests {
         let reports = "\x1b]10;rgb:ffff/fff/f\x07\x1b]11;rgb:00/0/0000\x1b\\";
         for byte in reports.bytes() {
             assert!(d.feed(&[byte]).is_empty());
-            if byte == b']' {
+            if byte == b';' {
+                assert!(!d.awaiting_escape());
                 assert!(d.expire_escape().is_empty());
             }
         }

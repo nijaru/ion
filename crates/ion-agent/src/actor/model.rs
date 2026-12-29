@@ -1,4 +1,9 @@
-use std::{collections::HashSet, future::Future, time::Duration};
+use std::{
+    collections::HashSet,
+    future::Future,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use futures_util::StreamExt;
 use ion_ai::{ReplaySource, Request, Response, StreamEvent, WireError};
@@ -11,11 +16,7 @@ use crate::{
     turn::{Model, Refusal, driver::Delivery},
 };
 
-use super::store::Port;
-use std::sync::{Arc, OnceLock};
-
-const CAP: usize = 50 * 1024;
-use super::execution::authorize;
+use super::{execution::authorize, store::Port};
 
 pub(super) async fn attempt(
     p: &RuntimeProfile,
@@ -105,7 +106,6 @@ async fn stream(
         let mut first = None;
         let mut events = provider.stream(req).await?;
         let mut live = LiveTail::default();
-        let (mut text_room, mut reasoning_room) = (CAP, CAP);
         let mut tools = HashSet::new();
         let mut at = Instant::now();
         let mut dirty = false;
@@ -151,18 +151,8 @@ async fn stream(
                     return Ok(resp);
                 }
                 _ if sink.is_none() => continue,
-                StreamEvent::TextDelta(text) => append(
-                    &mut live.text,
-                    &text,
-                    &mut text_room,
-                    &mut live.preview_limited,
-                ),
-                StreamEvent::ReasoningDelta(text) => append(
-                    &mut live.reasoning,
-                    &text,
-                    &mut reasoning_room,
-                    &mut live.preview_limited,
-                ),
+                StreamEvent::TextDelta(text) => live.append_text(&text),
+                StreamEvent::ReasoningDelta(text) => live.append_reasoning(&text),
                 StreamEvent::ToolCallDelta {
                     id,
                     name: Some(name),
@@ -201,15 +191,4 @@ pub(super) async fn cancelled<T>(
         () = cancel.cancelled() => Err(WireError::Transport("model work cancelled".into())),
         out = fut => Ok(out),
     }
-}
-
-fn append(out: &mut String, text: &str, room: &mut usize, limited: &mut bool) -> bool {
-    let n = text.floor_char_boundary(*room);
-    // A shorter later delta must not fill a gap left by a split code point.
-    *room = room.saturating_sub(text.len());
-    out.push_str(&text[..n]);
-    // A delta arriving just after an exact fit changes only the notice.
-    let changed = n != 0 || (!*limited && n < text.len());
-    *limited |= n < text.len();
-    changed
 }

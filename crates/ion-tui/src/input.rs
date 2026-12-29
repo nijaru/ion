@@ -64,7 +64,7 @@ const PASTE_END: &[u8] = b"\x1b[201~";
 pub struct Decoder {
     buf: Vec<u8>,
     paste: Option<Paste>,
-    expired_escape: bool,
+    delayed_opener: Option<&'static [u8]>,
     discarding_csi: bool,
     colors: Option<crate::palette::Reports>,
 }
@@ -88,10 +88,6 @@ impl Decoder {
         self.colors.as_ref()?.palette()
     }
 
-    fn partial_color(&self) -> bool {
-        self.colors.is_some() && self.buf.starts_with(b"\x1b]")
-    }
-
     pub fn input_pending(&self) -> bool {
         self.paste.is_some() || !self.buf.is_empty() || self.discarding_csi
     }
@@ -99,7 +95,9 @@ impl Decoder {
     /// A cursor probe must leave possible paste payloads entirely to the decoder.
     pub fn may_contain_paste(&self, bytes: &[u8]) -> bool {
         self.input_pending()
-            || (self.expired_escape && bytes.starts_with(&PASTE_START[1..]))
+            || self
+                .delayed_opener
+                .is_some_and(|suffix| bytes.starts_with(suffix))
             || bytes.windows(PASTE_START.len()).any(|s| s == PASTE_START)
     }
 
@@ -121,15 +119,14 @@ impl Decoder {
         self.buf.extend_from_slice(bytes);
         // A lone ESC has to be delivered on timeout. Still recognize a delayed
         // paste suffix; on mismatch decode the bytes literally, not as Alt/CSI.
-        if self.expired_escape {
-            let suffix = &PASTE_START[1..];
+        if let Some(suffix) = self.delayed_opener {
             if self.buf.starts_with(suffix) {
                 self.buf.drain(..suffix.len());
                 self.paste = Some(Paste::default());
             } else if suffix.starts_with(&self.buf) {
                 return Vec::new();
             }
-            self.expired_escape = false;
+            self.delayed_opener = None;
         }
         let mut events = Vec::new();
         let mut i = 0;
@@ -194,11 +191,30 @@ impl Decoder {
     }
 
     pub fn expire_escape(&mut self) -> Vec<TermEvent> {
+        if let Some(suffix) = self.delayed_opener {
+            // Release the literal ASCII now, but keep watching for the rest
+            // of the delimiter. A second stall must not turn pasted CR into Enter.
+            self.delayed_opener = Some(&suffix[self.buf.len()..]);
+            return self
+                .buf
+                .drain(..)
+                .map(|b| TermEvent::Key(Key::Char(char::from(b))))
+                .collect();
+        }
+        if self.buf == b"\x1b\x1b[" {
+            // Alt+arrow timed out, but the second ESC may still open a paste.
+            self.buf.remove(0);
+            return vec![TermEvent::Key(Key::Escape)];
+        }
+        if self.colors.is_some() && self.buf == b"\x1b]" {
+            self.buf.clear();
+            return vec![TermEvent::Key(Key::AltChar(']'))];
+        }
         // Two escapes can prefix Alt+Up/Down. Once the sequence times out,
         // deliver both presses rather than treating them as one dismissal.
         if matches!(self.buf.as_slice(), [27] | [27, 27]) {
             let count = self.buf.len();
-            self.expired_escape = true;
+            self.delayed_opener = Some(&PASTE_START[1..]);
             self.buf.clear();
             return vec![TermEvent::Key(Key::Escape); count];
         }
@@ -208,9 +224,23 @@ impl Decoder {
         Vec::new()
     }
 
+    pub fn escape_timeout(&self) -> Option<Duration> {
+        // A fragmented paste has already missed the short Escape deadline.
+        // Allow slow links another inter-byte interval before replaying text.
+        self.awaiting_escape()
+            .then_some(if self.delayed_opener.is_some() {
+                Duration::from_millis(200)
+            } else {
+                Duration::from_millis(40)
+            })
+    }
+
     pub fn awaiting_escape(&self) -> bool {
-        !self.partial_color()
-            && self.buf.starts_with(b"\x1b")
+        if self.delayed_opener.is_some() {
+            return !self.buf.is_empty();
+        }
+        self.buf.starts_with(b"\x1b")
+            && !(self.colors.is_some() && self.buf.starts_with(b"\x1b]") && self.buf.len() > 2)
             && !self.buf.starts_with(b"\x1b[<")
             && (self.buf.len() == 1
                 || !(PASTE_START.starts_with(&self.buf) || PASTE_END.starts_with(&self.buf)))
@@ -221,7 +251,7 @@ impl Decoder {
         if self.paste.take().is_some() {
             return vec![TermEvent::PasteAborted];
         }
-        if !self.buf.starts_with(b"\x1b") && !self.buf.is_empty() {
+        if self.delayed_opener.is_none() && !self.buf.starts_with(b"\x1b") && !self.buf.is_empty() {
             self.buf.clear();
             return vec![TermEvent::Key(Key::Char('�'))];
         }
@@ -365,9 +395,22 @@ fn sequence(params: &[u8], end: u8) -> Option<TermEvent> {
     }
     let mut parts = params.split(';');
     let first = parts.next().unwrap_or_default();
-    let mut mods = parts.next().unwrap_or("1").split(':');
+    let modifiers = parts.next();
+    // Cursor movement and positioning reports share these final bytes. Only
+    // accept bare keys or the keyboard protocol's 1;modifier[:event] form.
+    if matches!(end, b'A'..=b'D' | b'H' | b'F' | b'Z')
+        && !params.is_empty()
+        && (first != "1" || modifiers.is_none() || parts.next().is_some())
+    {
+        return None;
+    }
+    let mut mods = modifiers.unwrap_or("1").split(':');
     // Kitty reports Caps Lock and Num Lock even on otherwise unmodified keys.
-    let flags = mods.next()?.parse::<u32>().ok()?.checked_sub(1)? & !(64 | 128);
+    let bits = mods.next()?;
+    if !bits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let flags = bits.parse::<u32>().ok()?.checked_sub(1)? & !(64 | 128);
     let event = match mods.next() {
         None | Some("1") => TermEvent::Key,
         Some("2") => TermEvent::Repeat,
@@ -550,6 +593,72 @@ impl FrameScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_before_a_split_paste_does_not_release_the_payload() {
+        let mut dec = Decoder::default();
+        assert!(dec.feed(b"\x1b\x1b[").is_empty());
+        assert!(dec.awaiting_escape());
+        assert_eq!(dec.expire_escape(), [TermEvent::Key(Key::Escape)]);
+        assert!(!dec.awaiting_escape());
+        assert!(dec.expire_escape().is_empty());
+        assert!(dec.feed(b"200~/quit\r").is_empty());
+        assert_eq!(dec.feed(PASTE_END), [TermEvent::Paste("/quit\r".into())]);
+    }
+
+    #[test]
+    fn delayed_paste_prefix_expires_as_literal_input() {
+        for prefix in ["[", "[2", "[20", "[200"] {
+            let mut dec = Decoder::default();
+            assert!(dec.feed(b"\x1b").is_empty());
+            assert_eq!(dec.expire_escape(), [TermEvent::Key(Key::Escape)]);
+            assert!(dec.feed(prefix.as_bytes()).is_empty());
+            assert!(dec.awaiting_escape());
+            let literal = prefix
+                .chars()
+                .map(|c| TermEvent::Key(Key::Char(c)))
+                .collect::<Vec<_>>();
+            assert_eq!(dec.expire_escape(), literal);
+            assert!(!dec.input_pending());
+            assert_eq!(dec.feed(b"x"), [TermEvent::Key(Key::Char('x'))]);
+        }
+    }
+
+    #[test]
+    fn a_second_stall_does_not_release_paste_payload_as_keys() {
+        let mut dec = Decoder::default();
+        assert!(dec.feed(b"\x1b").is_empty());
+        assert_eq!(dec.expire_escape(), [TermEvent::Key(Key::Escape)]);
+        assert!(dec.feed(b"[").is_empty());
+        assert_eq!(dec.expire_escape(), [TermEvent::Key(Key::Char('['))]);
+        assert!(dec.escape_timeout().is_none());
+        assert!(dec.may_contain_paste(b"200~x\r"));
+        assert_eq!(
+            dec.feed(b"200~x\r\x1b[201~"),
+            [TermEvent::Paste("x\r".into())]
+        );
+    }
+
+    #[test]
+    fn only_keyboard_csi_parameters_dispatch_navigation() {
+        let mut dec = Decoder::default();
+        for end in ['A', 'B', 'C', 'D', 'H', 'F', 'Z'] {
+            for params in ["99", "?1", "2;5", ";3", "1;5;2", "1;+5"] {
+                assert_eq!(
+                    dec.feed(format!("\x1b[{params}{end}x").as_bytes()),
+                    [TermEvent::Key(Key::Char('x'))]
+                );
+            }
+        }
+        assert_eq!(
+            dec.feed(b"\x1b[A\x1b[1;5:2H\x1b[Z"),
+            [
+                TermEvent::Key(Key::Up),
+                TermEvent::Repeat(Key::CtrlHome),
+                TermEvent::Key(Key::ShiftTab)
+            ]
+        );
+    }
 
     #[test]
     fn a_stalled_paste_requires_a_fresh_cancel_and_never_replays_payload() {

@@ -106,7 +106,7 @@ impl TuiApp {
             Phase::Settling => " Finishing…",
             Phase::Compacting => " Compacting context",
             Phase::Queued => " Queued",
-            Phase::Running if live.preview_limited && w >= 17 => " Preview limited",
+            Phase::Running if live.preview_limited() && w >= 17 => " Preview limited",
             Phase::Running if w >= 15 => " Working",
             _ => "",
         };

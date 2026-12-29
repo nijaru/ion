@@ -257,7 +257,16 @@ impl ToolContext {
         &self,
         run: impl FnOnce() -> Result<T, ToolError> + Send + 'static,
     ) -> Result<T, ToolError> {
-        blocking(self.scope.as_ref(), run).await
+        let cancel = self.cancel.clone();
+        blocking(self.scope.as_ref(), move || {
+            // The context can be cancelled while waiting for a worker, even
+            // when an SDK caller constructed it without a session scope.
+            if cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            run()
+        })
+        .await
     }
 
     /// A persisted child that fails after opening returns [`RuntimeError::SavedChild`].

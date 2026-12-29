@@ -9,8 +9,6 @@ pub(super) fn interactive() -> bool {
 
 #[cfg(unix)]
 pub(super) async fn choose(title: &str, rows: &[ProviderItem]) -> Result<Option<String>> {
-    use std::time::Duration;
-
     use ion_tui::{Decoder, TermEvent};
     use tokio::io::AsyncReadExt;
 
@@ -18,20 +16,16 @@ pub(super) async fn choose(title: &str, rows: &[ProviderItem]) -> Result<Option<
     let mut rx = ion_proto::stdio::stdin()?;
     let mut decoder = Decoder::default();
     select(title, rows, async || {
-        let mut partial = false;
         loop {
             let mut buf = [0];
-            let events = if partial {
-                match tokio::time::timeout(Duration::from_millis(40), rx.read(&mut buf)).await {
+            let events = if let Some(delay) = decoder.escape_timeout() {
+                match tokio::time::timeout(delay, rx.read(&mut buf)).await {
                     Ok(Ok(0)) => return Ok(None),
                     Ok(res) => {
                         res?;
                         decoder.feed(&buf)
                     }
-                    Err(_) => {
-                        partial = false;
-                        decoder.expire_escape()
-                    }
+                    Err(_) => decoder.expire_escape(),
                 }
             } else {
                 if rx.read(&mut buf).await? == 0 {
@@ -39,7 +33,6 @@ pub(super) async fn choose(title: &str, rows: &[ProviderItem]) -> Result<Option<
                 }
                 decoder.feed(&buf)
             };
-            partial |= buf == [27];
             if let Some(TermEvent::Key(key)) = events.into_iter().next() {
                 return Ok(Some(key));
             }

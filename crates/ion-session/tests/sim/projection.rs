@@ -366,6 +366,25 @@ fn legacy_reasoning_survives_reopen_but_does_not_project() {
 }
 
 #[test]
+fn peer_previews_stop_independently_at_the_first_truncated_character() {
+    use ion_session::AgentUpdate::{Reasoning, Text};
+    let prefix = "a".repeat(50 * 1024 - 1);
+    let mut live = std::sync::Arc::new(LiveTail::default());
+    for update in [
+        Text(format!("{prefix}界")),
+        Text("x".into()),
+        Reasoning(prefix.clone()),
+        Reasoning("é".into()),
+        Reasoning("y".into()),
+    ] {
+        LiveTail::agent_update(&mut live, &update);
+    }
+    assert!(live.preview_limited());
+    assert_eq!(live.text, prefix);
+    assert_eq!(live.reasoning, prefix);
+}
+
+#[test]
 fn transcript_clears_live_tail_at_committed_boundaries() {
     let mut j = MemJournal::new(sid());
     let mut transcript = Transcript::new();
@@ -373,7 +392,8 @@ fn transcript_clears_live_tail_at_committed_boundaries() {
     let step = run(&mut j, batch(attempt, 1));
     let live = LiveTail {
         retry: None,
-        preview_limited: true,
+        text_limited: true,
+        reasoning_limited: false,
         text: "preview".into(),
         reasoning: "draft".into(),
         active_tools: vec![ion_session::ActiveTool::new("tool")],

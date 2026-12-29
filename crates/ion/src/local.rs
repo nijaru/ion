@@ -180,6 +180,22 @@ pub fn access(mode: Option<ion_harness::Access>, json: bool) -> Result<()> {
 }
 
 pub fn config(json: bool) -> Result<()> {
+    // Filter fields separately: an unterminated OSC in a path must not hide
+    // the rest of the report. Each value occupies a single display line.
+    fn field(value: &str) -> String {
+        crate::terminal_text::Filter::default()
+            .strip(value)
+            .replace(['\n', '\t'], " ")
+    }
+
+    fn fields(values: &[String]) -> String {
+        values
+            .iter()
+            .map(|s| field(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     #[derive(Serialize)]
     struct Effective {
         context_window: Option<u64>,
@@ -258,16 +274,16 @@ pub fn config(json: bool) -> Result<()> {
         writeln!(
             out,
             "Config {} ({})",
-            path.display(),
+            field(&path.to_string_lossy()),
             if report.saved { "saved" } else { "defaults" }
         )?;
         writeln!(
             out,
             "Active model: {}",
-            report.active.as_deref().unwrap_or("none")
+            field(report.active.as_deref().unwrap_or("none"))
         )?;
         if let Some(err) = report.route_error {
-            writeln!(out, "Model configuration error: {err}")?;
+            writeln!(out, "Model configuration error: {}", field(&err))?;
         }
         let retention = match report.cache_retention {
             ion_ai::CacheRetention::None => "none",
@@ -278,10 +294,10 @@ pub fn config(json: bool) -> Result<()> {
         writeln!(out, "Default access: {}", report.access.summary())?;
         writeln!(out, "Worktree: {}", enabled(report.worktree.enabled))?;
         if let Some(dir) = report.worktree.dir {
-            writeln!(out, "  Directory: {}", dir.display())?;
+            writeln!(out, "  Directory: {}", field(&dir.to_string_lossy()))?;
         }
         let c = report.compaction;
-        writeln!(out, "Selected tools: {}", report.effective.tools.join(", "))?;
+        writeln!(out, "Selected tools: {}", fields(&report.effective.tools))?;
         writeln!(out, "Subagents: {}", enabled(report.subagents))?;
         writeln!(
             out,
@@ -313,7 +329,7 @@ pub fn config(json: bool) -> Result<()> {
         writeln!(
             out,
             "  Summary model: {}",
-            c.model.as_deref().unwrap_or("active model")
+            field(c.model.as_deref().unwrap_or("active model"))
         )?;
         writeln!(
             out,
@@ -321,7 +337,7 @@ pub fn config(json: bool) -> Result<()> {
             if report.enabled_models.is_empty() {
                 "all available".into()
             } else {
-                report.enabled_models.join(", ")
+                fields(report.enabled_models)
             }
         )?;
         writeln!(
@@ -330,7 +346,7 @@ pub fn config(json: bool) -> Result<()> {
             if report.default_tools.is_empty() {
                 "stock".into()
             } else {
-                report.default_tools.join(", ")
+                fields(report.default_tools)
             }
         )?;
         writeln!(out, "UI:")?;

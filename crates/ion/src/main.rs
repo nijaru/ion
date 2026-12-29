@@ -89,6 +89,14 @@ fn diagnostic(msg: impl std::fmt::Display) {
 
 async fn run(mut cli: Cli, headless: bool, program_resume: Option<ProgramResume>) -> Result<u8> {
     match cli.cmd.take() {
+        Some(Command::Sessions) => {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::InvalidSubcommand,
+                "unknown command 'sessions'; use `ion --resume` to choose a session \
+                 or `ion -- sessions` to send a literal prompt\n",
+            )
+            .into());
+        }
         Some(Command::Inspect { path, children }) => local::inspect(&path, children, cli.json)?,
         Some(Command::Models { refresh_acp }) => local::models(cli.json, refresh_acp).await?,
         Some(Command::Use(args)) => local::activate(args, cli.tuning.context_window, cli.json)?,

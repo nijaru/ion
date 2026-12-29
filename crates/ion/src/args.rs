@@ -108,7 +108,7 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
             let shared = match id {
                 "json" => matches!(
                     name,
-                    "use" | "config" | "access" | "models" | "inspect" | "acp"
+                    "use" | "config" | "access" | "models" | "inspect" | "acp" | "sessions"
                 ),
                 "context_window" => matches!(name, "use" | "rpc" | "acp"),
                 "print" | "print_prompts" | "prompts" | "timeout" | "fullscreen" | "inline"
@@ -405,6 +405,9 @@ impl Thinking {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Use `ion --resume` to choose a session, or `ion -- sessions` for a literal prompt.
+    #[command(hide = true)]
+    Sessions,
     /// Read a saved session by file path or ID.
     Inspect {
         #[arg(value_name = "PATH_OR_ID")]
@@ -736,6 +739,7 @@ mod tests {
             (&["ion", "-p"][..], &[][..]),
             (&["ion", "--print", "first", "second"], &["first", "second"]),
             (&["ion", "-p", "--", "inspect", "-x"], &["inspect", "-x"]),
+            (&["ion", "-p", "--", "sessions"], &["sessions"]),
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
             assert!(cli.print && cli.cmd.is_none());

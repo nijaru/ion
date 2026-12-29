@@ -268,7 +268,7 @@ mod live {
     pub(super) fn serialize<S: Serializer>(live: &LiveTail, ser: S) -> Result<S::Ok, S::Error> {
         Tail {
             retry: live.retry,
-            preview_limited: live.preview_limited,
+            preview_limited: live.preview_limited(),
             text: live.text.as_str(),
             reasoning: live.reasoning.as_str(),
             active_tools: live
@@ -292,7 +292,10 @@ mod live {
         } = Tail::<String, Vec<String>>::deserialize(de)?;
         Ok(LiveTail {
             retry,
-            preview_limited,
+            // RPC snapshots carry only the aggregate notice. Neither stream
+            // can safely be extended from a truncated snapshot.
+            text_limited: preview_limited,
+            reasoning_limited: preview_limited,
             text,
             reasoning,
             active_tools: active_tools.into_iter().map(ActiveTool::new).collect(),

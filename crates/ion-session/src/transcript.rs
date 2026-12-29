@@ -135,8 +135,8 @@ pub struct Item {
 pub struct LiveTail {
     /// Transient only: never project a retry as assistant text or a tool call.
     pub retry: Option<RetryProgress>,
-    /// The provisional text or reasoning hit its display cap, not a model stop.
-    pub preview_limited: bool,
+    pub text_limited: bool,
+    pub reasoning_limited: bool,
     pub text: String,
     pub reasoning: String,
     pub active_tools: Vec<ActiveTool>,
@@ -149,14 +149,42 @@ pub struct RetryProgress {
     pub refused: bool,
 }
 
+fn append_preview(dst: &mut String, limited: &mut bool, delta: &str) -> bool {
+    // Never fill the gap left by a split code point with a later delta.
+    if *limited || delta.is_empty() {
+        return false;
+    }
+    let n = delta.floor_char_boundary((50 * 1024usize).saturating_sub(dst.len()));
+    dst.push_str(&delta[..n]);
+    *limited = n < delta.len();
+    true
+}
+
 impl LiveTail {
+    /// The provisional text or reasoning hit its display cap, not a model stop.
+    pub fn preview_limited(&self) -> bool {
+        self.text_limited || self.reasoning_limited
+    }
+
+    pub fn append_text(&mut self, delta: &str) -> bool {
+        append_preview(&mut self.text, &mut self.text_limited, delta)
+    }
+
+    pub fn append_reasoning(&mut self, delta: &str) -> bool {
+        append_preview(&mut self.reasoning, &mut self.reasoning_limited, delta)
+    }
+
     /// Project committed peer progress without inferring local tool custody.
     pub fn agent_update(live: &mut Arc<Self>, update: &crate::AgentUpdate) {
         use crate::AgentUpdate;
         let tail = Arc::make_mut(live);
-        let (dst, delta) = match update {
-            AgentUpdate::Text(text) => (&mut tail.text, text),
-            AgentUpdate::Reasoning(text) => (&mut tail.reasoning, text),
+        match update {
+            AgentUpdate::Text(text) => {
+                tail.append_text(text);
+            }
+            AgentUpdate::Reasoning(text) => {
+                tail.append_reasoning(text);
+            }
             AgentUpdate::Tool {
                 occ,
                 tool,
@@ -176,12 +204,8 @@ impl LiveTail {
                         output: bounded_preview(output),
                     });
                 }
-                return;
             }
-        };
-        let n = delta.floor_char_boundary((50 * 1024usize).saturating_sub(dst.len()));
-        dst.push_str(&delta[..n]);
-        tail.preview_limited |= n < delta.len();
+        }
     }
 
     /// A result replaces only its own preview, even when sibling labels match.

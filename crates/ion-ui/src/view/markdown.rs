@@ -25,9 +25,10 @@ const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH
 pub(super) fn visible(text: &str) -> bool {
     Parser::new_ext(text, OPTIONS).any(|event| match event {
         Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => !s.is_empty(),
-        Event::Code(_) | Event::Rule | Event::TaskListMarker(_) | Event::Start(Tag::Table(_)) => {
-            true
-        }
+        Event::Code(_)
+        | Event::Rule
+        | Event::TaskListMarker(_)
+        | Event::Start(Tag::Table(_) | Tag::Image { .. }) => true,
         Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => !info.trim().is_empty(),
         _ => false,
     })
@@ -311,6 +312,7 @@ impl Markdown {
 
     fn start(&mut self, tag: Tag<'_>, at: Range<usize>) {
         let style = self.style();
+        let image = matches!(tag, Tag::Image { .. });
         match tag {
             Tag::Paragraph => self.paragraph = self.quotes == 0 && self.lists.is_empty(),
             Tag::Heading { level, .. } => {
@@ -388,7 +390,10 @@ impl Markdown {
                     table.cell();
                 }
             }
-            Tag::Link { dest_url, .. } => {
+            Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+                if image {
+                    self.add("![", style, at.start..at.start);
+                }
                 let role = references::destination(&dest_url);
                 self.links.push(Link {
                     target: role.map(|style| (dest_url.into_string(), style)),
@@ -449,16 +454,25 @@ impl Markdown {
                     if std::mem::take(&mut self.blank) {
                         self.out.push(Row::default(), table.at.saturating_sub(1));
                     }
-                    table.render(&mut self.out, self.w);
+                    let rails = self.prefixes();
+                    table.render(&mut self.out, self.w, rails);
                     self.break_block();
                 }
             }
-            TagEnd::Link => {
+            TagEnd::Link | TagEnd::Image => {
                 self.styles.pop();
-                if let Some(Link {
-                    target: Some((url, role)),
-                    text,
-                }) = self.links.pop()
+                let Some(Link { target, text }) = self.links.pop() else {
+                    return;
+                };
+                if tag == TagEnd::Image {
+                    let end = if text.trim().is_empty() {
+                        "image]"
+                    } else {
+                        "]"
+                    };
+                    self.add(end, self.style(), at.end..at.end);
+                }
+                if let Some((url, role)) = target
                     && text.trim() != url
                 {
                     self.add(&format!(" ({url})"), role, at.end..at.end);
@@ -473,10 +487,7 @@ impl Markdown {
         self.blank = self.out.emissions() != 0;
     }
 
-    fn flush(&mut self) {
-        let Some(at) = self.offsets.first().map(|r| r.start) else {
-            return;
-        };
+    fn prefixes(&mut self) -> (Row, Row) {
         let mut prefix = Row::plain("│ ".repeat(self.quotes), BORDER);
         let mut next = prefix.clone();
         for list in &mut self.lists {
@@ -491,6 +502,14 @@ impl Markdown {
             prefix.push("│ ", BORDER);
             next.push("│ ", BORDER);
         }
+        (prefix, next)
+    }
+
+    fn flush(&mut self) {
+        let Some(at) = self.offsets.first().map(|r| r.start) else {
+            return;
+        };
+        let (prefix, next) = self.prefixes();
         if std::mem::take(&mut self.blank) {
             self.out.push(Row::default(), at.saturating_sub(1));
         }

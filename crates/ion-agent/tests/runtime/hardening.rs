@@ -277,6 +277,25 @@ async fn hook_denial_returns_typed_denied_error() {
     }
 }
 
+#[test]
+fn standalone_blocking_tool_checks_cancellation_after_queueing() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let worker = tokio::task::spawn_blocking(|| wait.blocking_recv());
+        let ctx = ToolContext::new(std::env::temp_dir(), CancellationToken::new(), 1024);
+        let mut queued = std::pin::pin!(ctx.spawn_blocking::<()>(|| panic!("cancelled tool ran")));
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        ctx.cancel.cancel();
+        release.send(()).unwrap();
+        worker.await.unwrap().unwrap();
+        assert!(matches!(queued.await, Err(ToolError::Cancelled)));
+    });
+}
+
 #[tokio::test]
 async fn fn_tool_reports_the_serde_argument_error() {
     #[derive(serde::Deserialize)]

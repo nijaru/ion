@@ -87,28 +87,25 @@ impl ModelContext {
     }
 
     pub fn is_nested(&self, name: &str) -> bool {
-        self.nested
-            .binary_search_by(|s| s.as_str().cmp(name))
-            .is_ok()
+        self.nested.iter().any(|s| s == name)
     }
 
     pub fn active_tools(&self) -> impl Iterator<Item = &ToolSpec> {
         self.tools
             .iter()
-            .filter(|t| self.disabled.binary_search(&t.name).is_err())
+            .filter(|t| !self.disabled.contains(&t.name))
     }
 
     pub fn request(mut self, session_id: String, history: Vec<crate::ToolPeriod>) -> Request {
         if !self.nested.is_empty() {
-            self.tools
-                .retain(|t| self.nested.binary_search(&t.name).is_err());
+            self.tools.retain(|t| !self.nested.contains(&t.name));
         }
         let (tools, inactive_tools) = if self.disabled.is_empty() {
             (self.tools, Vec::new())
         } else {
             self.tools
                 .into_iter()
-                .partition(|t| self.disabled.binary_search(&t.name).is_err())
+                .partition(|t| !self.disabled.contains(&t.name))
         };
         let mut req = Request {
             model: self.source.model,
@@ -235,9 +232,8 @@ mod tests {
     use super::*;
     use crate::{ModelId, ModelRef, ProviderId, ReplayScope};
 
-    #[test]
-    fn instructions_do_not_redeclare_tools_and_scope_changes_start_over() {
-        let old = ModelContext {
+    fn context() -> ModelContext {
+        ModelContext {
             source: ReplaySource {
                 model: ModelRef {
                     provider: ProviderId("p".into()),
@@ -259,7 +255,42 @@ mod tests {
             validated_tools: false,
             max_output: 100,
             effort: Some(Effort::High),
-        };
+        }
+    }
+
+    #[test]
+    fn tool_availability_does_not_depend_on_input_order() {
+        let mut ctx = context();
+        for name in ["a", "b", "c", "d"] {
+            ctx.tools.push(ToolSpec {
+                name: name.into(),
+                ..ctx.tools[0].clone()
+            });
+        }
+        ctx.disabled = vec!["d".into(), "b".into()];
+        ctx.nested = vec!["c".into(), "a".into()];
+        let ctx: ModelContext = serde_json::from_value(serde_json::to_value(ctx).unwrap()).unwrap();
+        assert!(ctx.is_nested("a") && ctx.is_nested("c"));
+        assert_eq!(
+            ctx.active_tools()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            ["read", "a", "c"]
+        );
+        let req = ctx.request("session".into(), vec![]);
+        assert_eq!(req.tools, context().tools);
+        assert_eq!(
+            req.inactive_tools
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "d"]
+        );
+    }
+
+    #[test]
+    fn instructions_do_not_redeclare_tools_and_scope_changes_start_over() {
+        let old = context();
         let mut desired = old.clone();
         desired.system.clear();
         desired.effort = None;

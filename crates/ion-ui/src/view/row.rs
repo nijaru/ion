@@ -176,6 +176,33 @@ pub(super) fn row_at(starts: &[usize], source: usize, sub_row: usize) -> usize {
     first.saturating_add(sub_row).min(end.saturating_sub(1))
 }
 
+/// Reserve the same margin for the marker and its continuation. If the
+/// container would leave no room for content, omit both rails.
+pub(super) fn layout_rails<'a>(
+    (prefix, next): (&'a Row, &'a Row),
+    w: u16,
+) -> (u16, impl Fn(bool) -> Row + 'a) {
+    let w = w.max(1);
+    let indent = width(&next.text(), w);
+    let margin = width(&prefix.text(), w).max(indent);
+    let inner = if margin < usize::from(w) {
+        w - margin as u16
+    } else {
+        w
+    };
+    (inner, move |first| {
+        if inner == w {
+            return Row::default();
+        }
+        let mut row = if first { prefix } else { next }.clone();
+        row.prefix = row.spans.iter().map(|s| s.text.len()).sum();
+        if !first || prefix == next {
+            row.continuation.indent = indent as u16;
+        }
+        row
+    })
+}
+
 impl Rows {
     pub(super) fn recording(resume: Checkpoint, native: bool) -> Self {
         Self {
@@ -300,7 +327,7 @@ impl Rows {
         &mut self,
         runs: &[Span],
         source: impl Fn(usize, usize) -> usize,
-        (prefix, next): (&Row, &Row),
+        rails: (&Row, &Row),
         w: u16,
         policy: BreakPolicy,
         window: Window,
@@ -309,7 +336,6 @@ impl Rows {
         if self.published(checkpoint.block) {
             return false;
         }
-        let w = w.max(1);
         let joined: String;
         let text = if let [run] = runs {
             run.text.as_str()
@@ -317,13 +343,7 @@ impl Rows {
             joined = runs.iter().map(|s| s.text.as_str()).collect();
             &joined
         };
-        let indent = width(&next.text(), w);
-        let margin = width(&prefix.text(), w).max(indent);
-        let inner = if margin < usize::from(w) {
-            w - margin as u16
-        } else {
-            w
-        };
+        let (inner, prefixed) = layout_rails(rails, w);
         let mut i = 0;
         let mut start = 0;
         let offset = checkpoint.byte;
@@ -355,17 +375,7 @@ impl Rows {
                 i += 1;
             }
             let at = source(i, r.start - start);
-            let mut row = if inner == w {
-                Row::default()
-            } else if first {
-                prefix.clone()
-            } else {
-                next.clone()
-            };
-            row.prefix = row.spans.iter().map(|s| s.text.len()).sum();
-            if inner != w && (!first || prefix == next) {
-                row.continuation.indent = indent as u16;
-            }
+            let mut row = prefixed(first);
             if let Some(last) = prev {
                 row.join(text, last, r.clone());
             }

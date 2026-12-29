@@ -40,8 +40,6 @@ pub(super) struct Terminal {
 }
 
 impl Terminal {
-    const ESCAPE: Duration = Duration::from_millis(40);
-
     pub fn open() -> io::Result<Self> {
         let path = ttyname(io::stdin(), Vec::new()).or_else(|_| ttyname(io::stdout(), Vec::new()));
         let fd = File::from(open(
@@ -196,8 +194,8 @@ impl Terminal {
         self.early.extend(events);
         self.deadline = self
             .decoder
-            .awaiting_escape()
-            .then(|| Instant::now() + Self::ESCAPE);
+            .escape_timeout()
+            .map(|delay| Instant::now() + delay);
         cursor.filter(|_| size(self.fd.get_ref()).ok() == Some(geometry))
     }
 
@@ -265,7 +263,7 @@ impl Terminal {
                 Ok(0) => return Ok(self.finish(events)),
                 Ok(n) => {
                     events.extend(self.decode(&buf[..n]));
-                    self.deadline = self.decoder.awaiting_escape().then_some(now + Self::ESCAPE);
+                    self.deadline = self.decoder.escape_timeout().map(|delay| now + delay);
                 }
                 Err(e) if disconnected(&e) => return Ok(self.finish(events)),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -386,7 +384,7 @@ fn input_tracks_paste_across_reads() {
     let now = Instant::now();
     for byte in b"\x1b[200~a\r\x1b[8;1R\x1b[201" {
         assert!(decoder.feed(&[*byte]).is_empty());
-        let deadline = decoder.awaiting_escape().then_some(now + Terminal::ESCAPE);
+        let deadline = decoder.escape_timeout().map(|delay| now + delay);
         if deadline.is_some_and(|at| now + Duration::from_millis(100) >= at) {
             assert_eq!(
                 decoder.expire_escape(),

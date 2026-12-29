@@ -4,7 +4,7 @@ use crate::display::width;
 
 use super::{Row, Rows, Style};
 use crate::view::{
-    row::{CellRun, Checkpoint},
+    row::{CellRun, Checkpoint, layout_rails},
     style::BORDER,
 };
 
@@ -42,9 +42,9 @@ impl Table {
         }
     }
 
-    pub fn render(self, out: &mut Rows, w: u16) {
+    pub fn render(self, out: &mut Rows, w: u16, (first, next): (Row, Row)) {
         let n = self.align.len();
-        let w = w.max(1);
+        let (w, prefixed) = layout_rails((&first, &next), w);
         let sep = if 4 * n <= usize::from(w) + 3 {
             " │ "
         } else {
@@ -90,6 +90,11 @@ impl Table {
             if out.published(cursor.block) && i != 0 {
                 continue;
             }
+            // A resumed header may already have published the list marker.
+            let mut marker = i == 0
+                && cursor.byte == 0
+                && cursor.column.unwrap_or(0) == 0
+                && cursor.cells.iter().all(|cell| *cell == Some(0));
             let wrapped: Vec<_> = cells
                 .into_iter()
                 .zip(&cols)
@@ -136,7 +141,11 @@ impl Table {
                             cursor.column = Some(j);
                             cursor.byte = position(cell, y).unwrap_or_default();
                         }
-                        out.emit(row.clone(), at, cursor.clone());
+                        let mut line = prefixed(std::mem::take(&mut marker));
+                        line.wrap = row.wrap;
+                        line.continuation.gap = row.continuation.gap;
+                        line.spans.extend_from_slice(&row.spans);
+                        out.emit(line, at, cursor.clone());
                     }
                 }
                 if i == 0 {
@@ -154,9 +163,9 @@ impl Table {
                     cursor.column = None;
                     cursor.cells = wrapped.iter().map(|cell| position(cell, y)).collect();
                 }
-                let mut row = Row::default();
+                let mut row = prefixed(std::mem::take(&mut marker));
                 let mut runs = Vec::new();
-                let mut offset = 0;
+                let mut offset = row.prefix;
                 for (j, &col) in cols.iter().enumerate() {
                     if j != 0 {
                         row.push(sep, BORDER);
@@ -198,7 +207,9 @@ impl Table {
                     .map(|&col| "─".repeat(col))
                     .collect::<Vec<_>>()
                     .join(if gap == 3 { "─┼─" } else { "┼" });
-                out.push(Row::plain(bar, BORDER), at);
+                let mut row = prefixed(false);
+                row.push(&bar, BORDER);
+                out.push(row, at);
             }
         }
     }

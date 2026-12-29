@@ -646,6 +646,21 @@ fn pending_blocks_regenerate_prefixes_styles_and_glyphs_from_source() {
 }
 
 #[test]
+fn resuming_a_wrapped_table_header_does_not_repeat_the_list_marker() {
+    let reply = item(
+        1,
+        assistant(vec![ContentPart::Text(
+            "- | abcd | efgh |\n  |---|---|\n  | x | y |".into(),
+        )]),
+    );
+    let mut pending = super::Compact::new(&reply, 4, false, Detail::Inline(false), None);
+    assert_eq!(pending.row().unwrap().text(), "• ab");
+    pending.advance(&reply);
+    pending.resize(std::slice::from_ref(&reply), 40);
+    assert_eq!(pending.row().unwrap().text(), "  cd   │ efgh");
+}
+
+#[test]
 fn table_publication_resumes_each_cell_independently_across_stacking() {
     let reply = item(
         1,
@@ -1127,6 +1142,48 @@ fn local_links_keep_their_destination_without_promising_navigation() {
         80,
     );
     assert_eq!(rows.rows[0].text(), "a b c d");
+}
+
+#[test]
+fn images_keep_a_visible_placeholder_and_only_safe_destinations() {
+    for (source, expected) in [
+        ("![](plot.png)", "![image] (plot.png)"),
+        (
+            "![**chart**](https://example.org/a)",
+            "![chart] (https://example.org/a)",
+        ),
+        ("![alt](javascript:bad)", "![alt]"),
+        ("![](data:image/png,abc)", "![image]"),
+        (
+            "[![logo](./a.png)](https://example.org)",
+            "![logo] (./a.png) (https://example.org)",
+        ),
+    ] {
+        assert!(markdown::visible(source));
+        assert_eq!(markdown::render(source, 80).rows[0].text(), expected);
+    }
+}
+
+#[test]
+fn tables_keep_quote_and_list_prefixes_when_wrapped_or_stacked() {
+    let source = "> - | A | B |\n>   |---|---|\n>   | abcdef | 123 |";
+    for w in [80, 10, 6] {
+        let rows = markdown::render(source, w).rows;
+        assert!(rows[0].text().starts_with("│ • A"));
+        assert!(rows[1..].iter().all(|row| row.text().starts_with("│   ")));
+        for row in &rows {
+            let text = row.text();
+            assert!(crate::display::width(&text, w) <= usize::from(w));
+            for cell in &row.cells {
+                assert!(cell.bytes.start >= row.prefix);
+                assert!(text[cell.bytes.clone()].chars().all(char::is_alphanumeric));
+            }
+        }
+        if w == 80 {
+            assert_eq!(rows[1].text(), "│   ───────┼────");
+            assert_eq!(rows[2].text(), "│   abcdef │ 123");
+        }
+    }
 }
 
 #[test]

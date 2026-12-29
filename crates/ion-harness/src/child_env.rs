@@ -93,6 +93,17 @@ impl ChildEnv {
                 | "AWS_SECRET_ACCESS_KEY"
                 | "AWS_CREDENTIAL_FILE"
                 | "GOOGLE_APPLICATION_CREDENTIALS"
+                | "AZURE_STORAGE_CONNECTION_STRING"
+                | "AZURE_STORAGE_KEY"
+                | "DATABASE_URL"
+                | "PGPASSWORD"
+                | "PGPASSFILE"
+                | "POSTGRES_URL"
+                | "MYSQL_PWD"
+                | "MYSQL_URL"
+                | "REDIS_URL"
+                | "REDISCLI_AUTH"
+                | "MONGODB_URI"
                 | "SSH_AUTH_SOCK"
         ) && ![
             "_TOKEN",
@@ -116,6 +127,26 @@ impl ChildEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_secrets_require_explicit_permission() {
+        let defaults = ChildEnv::default();
+        for key in [
+            "DATABASE_URL",
+            "PGPASSWORD",
+            "REDIS_URL",
+            "AZURE_STORAGE_CONNECTION_STRING",
+            "MYSQL_PWD",
+            "MONGODB_URI",
+        ] {
+            let name = OsStr::new(key);
+            assert!(!defaults.permits(name), "{key}");
+            let mut env = ChildEnv::new(vec![key.to_ascii_lowercase()], vec![]);
+            assert!(env.permits(name));
+            env.deny([key.into()]);
+            assert!(!env.permits(name));
+        }
+    }
 
     #[test]
     fn common_host_tokens_and_credentials_are_scrubbed() {
