@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, path::PathBuf};
 
 use bstr::ByteSlice;
-use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, spawn_blocking};
+use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
 use ion_ai::ToolSpec;
 use ion_session::ReplayPolicy;
 use regex::bytes::{Regex, RegexBuilder};
@@ -97,15 +97,22 @@ impl Tool for GrepTool {
 
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let a: Args = args(val)?;
-            let root = self.root.clone();
-            spawn_blocking(move || run(root, a, ctx)).await
+            let mut a: Args = args(val)?;
+            let workspace = ctx.cwd.join(&self.root);
+            paths::read_tool(&self.root, a.path.take(), ctx, move |path, ctx| {
+                run(workspace, path, a, ctx)
+            })
+            .await
         })
     }
 }
 
-fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
-    let path = paths::resolve_read(&root, &ctx.cwd, a.path.as_deref().unwrap_or("."))?;
+fn run(
+    workspace: PathBuf,
+    path: PathBuf,
+    a: Args,
+    ctx: ToolContext,
+) -> Result<ToolOutput, ToolError> {
     let pattern = if a.literal {
         regex::escape(&a.pattern)
     } else {
@@ -128,6 +135,7 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
         .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
     let mut buf = Vec::new();
     let mut skipped = 0;
+    let mut binary = 0;
     let limit = a.limit.unwrap_or(100);
     let context = a.context.unwrap_or(0);
     if limit == 0 || context > 2000 {
@@ -143,7 +151,7 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
         context,
         out: Output::new(ctx.byte_budget, None, usize::MAX)?,
     };
-    let missed = walk(&ctx.cwd.join(&root), &path, &ctx.cancel, |file, rel| {
+    let missed = walk(&workspace, &path, &ctx.cancel, |file, rel| {
         let rel = posix(rel);
         if glob
             .as_ref()
@@ -153,7 +161,10 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
         }
         match source(file, &ctx, &mut buf) {
             Ok(true) => hits.scan(&rel, &buf, &ctx),
-            Ok(false) => Ok(true),
+            Ok(false) => {
+                binary += 1;
+                Ok(true)
+            }
             Err(err) if file == path || matches!(err, ToolError::Cancelled) => Err(err),
             Err(_) => {
                 skipped += 1;
@@ -161,9 +172,7 @@ fn run(root: PathBuf, a: Args, ctx: ToolContext) -> Result<ToolOutput, ToolError
             }
         }
     })?;
-    Ok(hits
-        .out
-        .finish_page("(no matches)", skipped + missed, a.offset))
+    Ok(hits.out.finish_grep(binary, skipped + missed, a.offset))
 }
 
 // A late NUL or a changed file invalidates earlier hits. Reuse the scan buffer

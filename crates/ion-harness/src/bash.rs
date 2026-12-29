@@ -72,6 +72,8 @@ struct Args {
     timeout_secs: Option<f64>,
 }
 
+const STDIN_LIMIT: usize = 65_536;
+
 fn yield_wait(ms: u64) -> Duration {
     Duration::from_millis(ms.min(60_000))
 }
@@ -143,8 +145,8 @@ impl Tool for BashTool {
             json!({
                 "command": {"type": ["string","null"]},
                 "command_id": {"type": ["string","null"]},
-                "yield_ms": {"type": ["integer","null"], "minimum":0, "description":"Wait before returning, capped at 60000 ms. Omit to wait for exit on launch or 1s on follow-up. 0 polls."},
-                "stdin": {"type": ["string","null"], "maxLength":65536},
+                "yield_ms": {"type": ["integer","null"], "minimum":0, "description":"Wait up to 60000 ms; 0 polls. On launch, omit to wait for exit with stdin from /dev/null (immediate EOF). Setting yield_ms keeps an interactive stdin pipe open: readers wait for input or EOF sent via command_id and stdin. Follow-ups default to 1s."},
+                "stdin": {"type": ["string","null"], "description":format!("Send up to {STDIN_LIMIT} UTF-8 bytes per call. An empty string closes stdin.")},
                 "stop": {"type": ["boolean","null"]},
                 "timeout_secs": {"type": ["number", "null"], "exclusiveMinimum": 0, "description":"Runtime limit in seconds, set at launch. No default."}
             }),
@@ -160,8 +162,10 @@ impl Tool for BashTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            if a.stdin.as_ref().is_some_and(|s| s.len() > 65536) {
-                return Err(ToolError::InvalidArgs("stdin exceeds 65536 bytes".into()));
+            if a.stdin.as_ref().is_some_and(|s| s.len() > STDIN_LIMIT) {
+                return Err(ToolError::InvalidArgs(format!(
+                    "stdin exceeds {STDIN_LIMIT} UTF-8 bytes"
+                )));
             }
             let wait = a.yield_ms.map(yield_wait);
             if let Some(id) = a.command_id {

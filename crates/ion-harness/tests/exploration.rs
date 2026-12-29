@@ -189,7 +189,7 @@ async fn exploration_tools_search_and_bound_output() {
         .unwrap();
     assert_eq!(
         out.model_view,
-        "src/keep.log:1:MATCH.\nsrc/main.rs-1-first\nsrc/main.rs:2:match.\nsrc/main.rs-3-next"
+        "[Skipped 1 binary file]\nsrc/keep.log:1:MATCH.\nsrc/main.rs-1-first\nsrc/main.rs:2:match.\nsrc/main.rs-3-next"
     );
     let out = grep
         .execute(
@@ -200,7 +200,7 @@ async fn exploration_tools_search_and_bound_output() {
         .unwrap();
     assert_eq!(
         out.model_view,
-        "main.rs:2:match.\n[Results truncated: match limit; next_offset=1]"
+        "[Skipped 1 binary file]\nmain.rs:2:match.\n[Results truncated: match limit; next_offset=1]"
     );
     let out = grep
         .execute(json!({"pattern":"needle","glob":"*.rs"}), ctx(cwd, 4096))
@@ -278,6 +278,34 @@ async fn ls_keeps_dangling_links_and_marks_directory_targets() {
         .await
         .unwrap();
     assert!(out.truncated && out.model_view.starts_with("broken\n"));
+}
+
+#[tokio::test]
+async fn exploration_tools_disclose_only_substituted_paths_within_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let actual = cwd.join("author’s notes");
+    fs::create_dir(&actual).unwrap();
+    fs::write(actual.join("main.rs"), "needle").unwrap();
+    let note = format!("Matched path: {}\n", json!(actual));
+    for (tool, pattern, expected) in [
+        (&LsTool::default() as &dyn Tool, None, "main.rs"),
+        (&FindTool::default(), Some("*.rs"), "main.rs"),
+        (&GrepTool::default(), Some("needle"), "main.rs:1:needle"),
+    ] {
+        let mut args = json!({"path":"author's\u{a0}notes"});
+        if let Some(pattern) = pattern {
+            args["pattern"] = json!(pattern);
+        }
+        let out = tool.execute(args.clone(), ctx(cwd, 1024)).await.unwrap();
+        assert_eq!(out.model_view, format!("{note}{expected}"));
+        let cap = note.len() + 5;
+        let out = tool.execute(args.clone(), ctx(cwd, cap)).await.unwrap();
+        assert!(out.model_view.starts_with(&note) && out.model_view.len() <= cap);
+        args["path"] = json!("author’s notes");
+        let out = tool.execute(args, ctx(cwd, 1024)).await.unwrap();
+        assert_eq!(out.model_view, expected);
+    }
 }
 
 #[tokio::test]
@@ -381,7 +409,7 @@ async fn search_pages_count_results_not_context_and_resume_after_byte_clipping()
         .unwrap();
     assert_eq!(
         out.model_view,
-        "file00.rs-1-hit hit\nfile00.rs-2-middle\nfile00.rs:3:hit\n[Results truncated: match limit; next_offset=2]"
+        "[Skipped 1 binary file]\nfile00.rs-1-hit hit\nfile00.rs-2-middle\nfile00.rs:3:hit\n[Results truncated: match limit; next_offset=2]"
     );
     let out = grep
         .execute(
@@ -390,7 +418,10 @@ async fn search_pages_count_results_not_context_and_resume_after_byte_clipping()
         )
         .await
         .unwrap();
-    assert_eq!(out.model_view, "file13.rs:2\nfile14.rs:2");
+    assert_eq!(
+        out.model_view,
+        "[Skipped 1 binary file]\nfile13.rs:2\nfile14.rs:2"
+    );
     assert!(!out.truncated);
     for (tool, mut args) in [
         (&grep as &dyn Tool, json!({"pattern":"hit","mode":"files"})),
@@ -404,6 +435,9 @@ async fn search_pages_count_results_not_context_and_resume_after_byte_clipping()
             let page = tool.execute(args.clone(), ctx(cwd, 96)).await.unwrap();
             assert!(page.model_view.len() <= 96);
             let mut lines = page.model_view.lines();
+            if tool.spec().name == "grep" {
+                assert_eq!(lines.next(), Some("[Skipped 1 binary file]"));
+            }
             if page.truncated {
                 let footer = lines.next_back().unwrap();
                 let next: usize = footer
@@ -552,6 +586,53 @@ async fn find_uses_smart_case_and_grep_excludes_relative_globs() {
             .unwrap();
         assert_eq!(out.model_view, expected, "{glob}");
     }
+}
+
+#[tokio::test]
+async fn grep_reports_binary_files_even_when_nul_follows_an_early_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::write(
+        cwd.join("late"),
+        format!("needle\n{}\0", "x".repeat(65_536)),
+    )
+    .unwrap();
+    fs::write(cwd.join("early"), "\0needle").unwrap();
+    let grep = GrepTool::default();
+    let out = grep
+        .execute(json!({"pattern":"needle","path":"late"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert!(
+        out.model_view.contains("Skipped") && out.model_view.contains("binary"),
+        "{}",
+        out.model_view
+    );
+    assert!(!out.model_view.contains("no matches") && !out.model_view.contains("needle"));
+    fs::write(cwd.join("text"), "needle").unwrap();
+    let out = grep
+        .execute(json!({"pattern":"needle"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "[Skipped 2 binary files]\ntext:1:needle");
+
+    // The skip notice and one long match leave room only for a short cursor.
+    fs::write(
+        cwd.join("text"),
+        format!("needle{}\nneedle", "x".repeat(120)),
+    )
+    .unwrap();
+    let out = grep
+        .execute(json!({"pattern":"needle", "limit":1}), ctx(cwd, 128))
+        .await
+        .unwrap();
+    assert!(out.truncated && out.model_view.len() <= 128);
+    assert!(out.model_view.contains("text:1:needle"));
+    assert!(
+        out.model_view.contains("next_offset=1"),
+        "{}",
+        out.model_view
+    );
 }
 
 #[tokio::test]

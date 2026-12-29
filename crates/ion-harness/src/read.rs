@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, spawn_blocking};
+use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
 
 use super::{CAP, args, file, paths, spec, text};
 
@@ -63,7 +63,7 @@ impl Tool for ReadTool {
             json!({
                 "path": {"type": "string"},
                 "offset": {"type": ["integer", "null"], "minimum": 1, "description": "First line to read (1-indexed)."},
-                "byte_offset": {"type": ["integer", "null"], "minimum": 0, "description": "Absolute UTF-8 byte offset from next_byte_offset. Takes precedence over offset (0 is treated as unset when offset is also set)."},
+                "byte_offset": {"type": ["integer", "null"], "minimum": 0, "description": "Absolute byte offset on a UTF-8 character boundary, as given by next_byte_offset. Takes precedence over offset (0 is treated as unset when offset is also set)."},
                 "limit": {"type": ["integer", "null"], "minimum": 1, "description": "Maximum number of lines to read."}
             }),
             &["path"],
@@ -86,23 +86,9 @@ impl Tool for ReadTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            let root = self.root.clone();
             let cache = self.cache.clone();
-            spawn_blocking(move || {
-                let literal = paths::resolve(&root, &ctx.cwd, &a.path)?;
-                let Some(path) = paths::fallback(&root, &ctx.cwd, &a.path, &literal) else {
-                    return read(literal, a, ctx, &cache);
-                };
-                let note = format!("Matched path: {}\n", json!(path.to_string_lossy()));
-                let mut ctx = ctx;
-                ctx.byte_budget = ctx
-                    .byte_budget
-                    .min(CAP)
-                    .checked_sub(note.len())
-                    .ok_or_else(|| ToolError::Failed("matched path exceeds read budget".into()))?;
-                let mut out = read(path, a, ctx, &cache)?;
-                out.model_view.insert_str(0, &note);
-                Ok(out)
+            paths::read_tool(&self.root, Some(a.path.clone()), ctx, move |path, ctx| {
+                read(path, a, ctx, &cache)
             })
             .await
         })
@@ -194,6 +180,12 @@ fn read(
     if a.byte_offset.is_some_and(|pos| pos >= at && pos != 0) {
         return Err(ToolError::InvalidArgs(
             "byte_offset is at or beyond EOF".into(),
+        ));
+    }
+    // The file is valid UTF-8, so only a mid-character offset can start on a continuation byte.
+    if matches!(page.bytes.first(), Some(0x80..=0xbf)) {
+        return Err(ToolError::InvalidArgs(
+            "byte_offset must be on a UTF-8 character boundary; use next_byte_offset".into(),
         ));
     }
     if page.start > total.max(1) {

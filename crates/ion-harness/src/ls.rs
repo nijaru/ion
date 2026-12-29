@@ -1,6 +1,6 @@
 use std::{collections::BinaryHeap, fs, path::PathBuf};
 
-use ion_agent::{Tool, ToolContext, ToolFuture, spawn_blocking};
+use ion_agent::{Tool, ToolContext, ToolFuture};
 use ion_ai::ToolSpec;
 use ion_session::ReplayPolicy;
 use serde::Deserialize;
@@ -61,9 +61,7 @@ impl Tool for LsTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            let root = self.root.clone();
-            spawn_blocking(move || {
-                let path = paths::resolve_read(&root, &ctx.cwd, a.path.as_deref().unwrap_or("."))?;
+            paths::read_tool(&self.root, a.path, ctx, move |path, ctx| {
                 let mut out = Output::new(ctx.byte_budget, a.limit, 500)?;
                 let max = a.limit.unwrap_or(500).min(ctx.byte_budget.min(crate::CAP));
                 let mut entries = BinaryHeap::new();

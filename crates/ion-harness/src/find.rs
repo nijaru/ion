@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, spawn_blocking};
+use ion_agent::{Tool, ToolContext, ToolError, ToolFuture};
 use ion_ai::ToolSpec;
 use ion_session::ReplayPolicy;
 use serde::Deserialize;
@@ -70,9 +70,8 @@ impl Tool for FindTool {
     fn execute(&self, val: Value, ctx: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let a: Args = args(val)?;
-            let root = self.root.clone();
-            spawn_blocking(move || {
-                let path = paths::resolve_read(&root, &ctx.cwd, a.path.as_deref().unwrap_or("."))?;
+            let workspace = ctx.cwd.join(&self.root);
+            paths::read_tool(&self.root, a.path, ctx, move |path, ctx| {
                 let pattern = std::path::Path::new(&a.pattern);
                 // The walker canonicalizes its root for ignore rules. A glob can
                 // still name the original directory (e.g. /tmp on macOS).
@@ -83,7 +82,7 @@ impl Tool for FindTool {
                     .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
                 let mut out = Output::new(ctx.byte_budget, a.limit, 1000)?;
                 let mut skip = a.offset;
-                let skipped = walk(&ctx.cwd.join(&root), &path, &ctx.cancel, |file, rel| {
+                let skipped = walk(&workspace, &path, &ctx.cancel, |file, rel| {
                     let name = posix(rel);
                     let matched = match &base {
                         Some(base) => {

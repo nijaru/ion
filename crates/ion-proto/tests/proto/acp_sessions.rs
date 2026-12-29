@@ -102,7 +102,8 @@ async fn prompts_validate_blocks_and_forward_text_resources() {
                 {"type":"text", "text":"Inspect this"},
                 {"type":"resource_link", "name":"notes", "uri":"file:///workspace/notes"},
                 {"type":"resource", "resource":{"uri":"file:///empty", "mimeType":"text/plain", "text":""}},
-                {"type":"resource", "resource":{"uri":"file:///notes", "mimeType":"text/plain", "text":"embedded notes"}}
+                {"type":"resource", "resource":{"uri":"file:///notes", "name":"draft", "mimeType":"text/plain", "text":"embedded notes"}},
+                {"type":"resource", "name":"copy", "resource":{"uri":"file:///copy", "text":"embedded notes"}}
             ]}),
         ))
         .await;
@@ -111,15 +112,16 @@ async fn prompts_validate_blocks_and_forward_text_resources() {
         "end_turn"
     );
     let requests = script.requests();
-    assert!(requests[0].messages.iter().any(|msg| msg.parts.iter().any(
-        |p| matches!(p, ContentPart::Text(s) if s.contains("notes (file:///workspace/notes)"))
-    )));
-    assert!(
-        requests[0]
-            .messages
-            .iter()
-            .flat_map(|m| &m.parts)
-            .any(|p| matches!(p, ContentPart::Text(s) if s == "embedded notes"))
+    let parts = &requests[0].messages.last().unwrap().parts;
+    assert_eq!(
+        parts,
+        &[
+            ContentPart::Text("Inspect this".into()),
+            ContentPart::Text("notes (file:///workspace/notes)".into()),
+            ContentPart::Text("file:///empty\n".into()),
+            ContentPart::Text("draft (file:///notes)\nembedded notes".into()),
+            ContentPart::Text("copy (file:///copy)\nembedded notes".into()),
+        ]
     );
 
     client.eof().await;

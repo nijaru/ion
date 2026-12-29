@@ -521,6 +521,35 @@ impl Output {
         true
     }
 
+    pub(crate) fn finish_grep(
+        mut self,
+        binary: usize,
+        skipped: usize,
+        offset: usize,
+    ) -> ToolOutput {
+        if binary == 0 {
+            return self.finish_page("(no matches)", skipped, offset);
+        }
+        // Unlike traversal errors, skipping binary files doesn't invalidate text offsets.
+        // A late NUL can leave less room for rows already collected on this page.
+        let plural = if binary == 1 { "" } else { "s" };
+        let mut note = format!("[Skipped {binary} binary file{plural}]");
+        if note.len() > self.cap {
+            note.truncate(self.cap);
+            self.clipped_row = true;
+        }
+        self.cap = self.cap.saturating_sub(note.len() + 1);
+        if self.text.len() > self.cap {
+            self.truncated.get_or_insert("byte budget");
+        }
+        let mut out = self.finish_page("", skipped, offset);
+        if !out.model_view.is_empty() {
+            note.push('\n');
+        }
+        out.model_view.insert_str(0, &note);
+        out
+    }
+
     pub(crate) fn finish_page(mut self, empty: &str, skipped: usize, offset: usize) -> ToolOutput {
         // An incomplete traversal has no reliable continuation position.
         if skipped == 0
@@ -529,7 +558,11 @@ impl Output {
             let total = self.ends.len();
             while let Some(&end) = self.ends.last() {
                 let next = offset.saturating_add(self.ends.len());
-                let note = format!("[Results truncated: {reason}; next_offset={next}]");
+                let mut note = format!("[Results truncated: {reason}; next_offset={next}]");
+                // Keep the cursor if a disclosure would otherwise displace the only result.
+                if self.ends.len() == 1 && end + note.len() >= self.cap {
+                    note = format!("[next_offset={next}]");
+                }
                 if end + note.len() < self.cap {
                     if self.ends.len() != total {
                         self.text.truncate(end);

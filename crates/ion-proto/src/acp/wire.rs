@@ -182,7 +182,7 @@ impl Prompt {
             return Err(Fault::params("prompt must contain at least one block"));
         }
         if self.prompt.iter().any(|block| {
-            matches!(block, Block::Resource { resource }
+            matches!(block, Block::Resource { resource, .. }
                 if resource.uri.trim().is_empty() || resource.blob.is_some())
         }) {
             return Err(Fault::params(
@@ -203,10 +203,14 @@ impl Prompt {
                 .prompt
                 .into_iter()
                 .map(|block| match block {
-                    Block::Text { text }
-                    | Block::Resource {
-                        resource: Resource { text, .. },
-                    } => ContentPart::Text(text),
+                    Block::Text { text } => ContentPart::Text(text),
+                    Block::Resource { resource, name } => {
+                        let label = match resource.name.or(name) {
+                            Some(name) => format!("{name} ({})", resource.uri),
+                            None => resource.uri,
+                        };
+                        ContentPart::Text(format!("{label}\n{}", resource.text))
+                    }
                     Block::ResourceLink { uri, name } => {
                         ContentPart::Text(format!("{name} ({uri})"))
                     }
@@ -227,6 +231,7 @@ enum Block {
         text: String,
     },
     Resource {
+        name: Option<String>,
         resource: Resource,
     },
     ResourceLink {
@@ -243,6 +248,7 @@ enum Block {
 #[derive(Deserialize)]
 struct Resource {
     uri: String,
+    name: Option<String>,
     text: String,
     #[serde(default, deserialize_with = "present")]
     blob: Option<Box<RawValue>>,

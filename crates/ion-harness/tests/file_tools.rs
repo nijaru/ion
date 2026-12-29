@@ -780,6 +780,31 @@ async fn edit_matches_unicode_bom_and_bare_cr_and_preserves_context() {
 }
 
 #[tokio::test]
+async fn read_rejects_byte_offsets_inside_a_character_on_cold_and_cached_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let src = format!("{}🦀tail", "x".repeat(65_535));
+    fs::write(cwd.join("file"), src).unwrap();
+    let read = ReadTool::default();
+    for offset in 65_536..=65_538 {
+        let err = read
+            .execute(json!({"path":"file","byte_offset":offset}), ctx(cwd))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ion_agent::ToolError::InvalidArgs(ref msg)
+            if msg.contains("byte_offset") && msg.contains("UTF-8 character boundary")),
+            "{err}"
+        );
+    }
+    let out = read
+        .execute(json!({"path":"file","byte_offset":65539}), ctx(cwd))
+        .await
+        .unwrap();
+    assert!(out.model_view.ends_with("\ntail"));
+}
+
+#[tokio::test]
 async fn read_classifies_images_and_rejects_binary_outside_the_page() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();

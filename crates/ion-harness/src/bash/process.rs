@@ -28,22 +28,22 @@ pub(super) async fn run(
     if ctx.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
-    match tokio::fs::metadata(&cwd).await {
-        Ok(meta) if meta.is_dir() => {}
-        Err(err)
-            if !matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Err(err.into());
-        }
-        _ => {
+    let is_dir = match tokio::fs::metadata(&cwd).await {
+        Ok(meta) => meta.is_dir(),
+        Err(err) if err.kind() == io::ErrorKind::NotADirectory => false,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Err(ToolError::Failed(format!(
                 "Working directory does not exist: {}",
                 cwd.display()
             )));
         }
+        Err(err) => return Err(err.into()),
+    };
+    if !is_dir {
+        return Err(ToolError::Failed(format!(
+            "Working directory is not a directory: {}",
+            cwd.display()
+        )));
     }
     let cap = ctx.byte_budget.min(CAP);
     let capture = Capture::new(cap).await?;

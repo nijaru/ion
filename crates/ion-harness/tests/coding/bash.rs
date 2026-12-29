@@ -17,6 +17,42 @@ fn empty_stdin_records_close_input_in_both_control_labels() {
 }
 
 #[tokio::test]
+async fn bash_describes_launch_stdin_and_limits_input_by_utf8_bytes() {
+    let bash = BashTool::default();
+    let props = &bash.spec().schema["properties"];
+    let wait = props["yield_ms"]["description"].as_str().unwrap();
+    for term in ["/dev/null", "EOF", "pipe", "command_id", "stdin"] {
+        assert!(wait.contains(term), "{wait}");
+    }
+    let input = &props["stdin"];
+    assert!(input.get("maxLength").is_none());
+    assert!(
+        input["description"]
+            .as_str()
+            .unwrap()
+            .contains("65536 UTF-8 bytes")
+    );
+
+    let dir = tempdir().unwrap();
+    let err = bash
+        .execute(
+            json!({"command_id":"job", "stdin":"é".repeat(32_769)}),
+            ctx(dir.path(), 1024),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ToolError::InvalidArgs(msg) if msg.contains("65536 UTF-8 bytes")));
+    let out = bash
+        .execute(
+            json!({"command":"read line || printf EOF", "timeout_secs":3}),
+            ctx(dir.path(), 1024),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.model_view, "EOF");
+}
+
+#[tokio::test]
 async fn bash_detaches_from_the_controlling_terminal() {
     let dir = tempdir().unwrap();
     let command = "exec python3 -c 'import os; assert os.getsid(0) == os.getpid() == os.getpgrp()'";
@@ -391,6 +427,26 @@ async fn bash_accepts_bashisms_and_reports_missing_cwd_and_empty_output() {
         "Working directory does not exist: {}",
         cwd.display()
     )));
+}
+
+#[tokio::test]
+async fn bash_distinguishes_a_file_from_a_missing_working_directory() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    for cwd in [file.join("child"), file] {
+        let err = BashTool::default()
+            .execute(json!({"command":"false"}), ctx(&cwd, 1024))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains(&format!(
+                "Working directory is not a directory: {}",
+                cwd.display()
+            )),
+            "{err}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -108,9 +108,14 @@ impl Table {
         if live < LIVE && self.entries.len() < 2 * LIVE {
             return Ok(());
         }
+        let advice = if ids.is_empty() {
+            "No model commands are accessible under the current policy. Ask the operator to free a command slot."
+        } else {
+            "Poll with command_id to collect a result before launching another command."
+        };
         ids.sort_unstable();
         let mut msg = format!(
-            "Command limit reached ({live} active, {} uncollected). Poll with command_id to collect a result before launching another command.",
+            "Command limit reached ({live} active, {} uncollected). {advice}",
             self.entries.len() - live
         );
         for (running, id) in ids {
@@ -135,7 +140,7 @@ async fn command_limits_preserve_finished_results_and_only_expose_model_handles(
             Uuid::from_u128(i.into()),
             Arc::new(Command {
                 origin: match i {
-                    0 => Origin::Operator,
+                    0 | 8 => Origin::Operator,
                     2 => Origin::Indirect,
                     _ => Origin::Direct {
                         at: ion_session::Seq(i),
@@ -143,7 +148,7 @@ async fn command_limits_preserve_finished_results_and_only_expose_model_handles(
                     },
                 },
                 policy: Policy {
-                    worktree: i == 1,
+                    worktree: matches!(i, 1 | 8),
                     ..policy.clone()
                 },
                 stop: CancellationToken::new(),
@@ -165,7 +170,25 @@ async fn command_limits_preserve_finished_results_and_only_expose_model_handles(
     for cmd in table.entries.values() {
         collectors.push(cmd.task.lock().await);
     }
-    assert!(table.admit(&policy).is_err());
+    let Err(ToolError::Failed(message)) = table.admit(&policy) else {
+        panic!("unbounded active commands")
+    };
+    assert!(message.contains("Poll with command_id"));
+    let changed = Policy {
+        worktree: true,
+        ..policy.clone()
+    };
+    let Err(ToolError::Failed(message)) = table.admit(&changed) else {
+        panic!("policy change bypassed the command limit")
+    };
+    assert!(
+        message.contains("8 active") && message.contains("operator"),
+        "{message}"
+    );
+    assert!(!message.contains("command_id"));
+    for id in table.entries.keys() {
+        assert!(!message.contains(&id.to_string()));
+    }
     drop(collectors);
     assert!(table.admit(&policy).is_ok());
 }

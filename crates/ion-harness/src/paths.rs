@@ -4,6 +4,7 @@ use std::{
     sync::LazyLock,
 };
 
+use ion_agent::{ToolContext, ToolError, ToolOutput, spawn_blocking};
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
@@ -20,8 +21,38 @@ pub fn resolve_read(root: &Path, cwd: &Path, raw: &str) -> io::Result<PathBuf> {
     Ok(fallback(root, cwd, raw, &literal).unwrap_or(literal))
 }
 
+// Reserve the disclosure before paging so it cannot displace results or their cursor.
+pub(super) async fn read_tool(
+    root: &Path,
+    raw: Option<String>,
+    mut ctx: ToolContext,
+    run: impl FnOnce(PathBuf, ToolContext) -> Result<ToolOutput, ToolError> + Send + 'static,
+) -> Result<ToolOutput, ToolError> {
+    let root = root.to_owned();
+    spawn_blocking(move || {
+        let raw = raw.as_deref().unwrap_or(".");
+        let literal = resolve(&root, &ctx.cwd, raw)?;
+        let Some(path) = fallback(&root, &ctx.cwd, raw, &literal) else {
+            return run(literal, ctx);
+        };
+        let note = format!(
+            "Matched path: {}\n",
+            serde_json::json!(path.to_string_lossy())
+        );
+        ctx.byte_budget = ctx
+            .byte_budget
+            .min(crate::CAP)
+            .checked_sub(note.len())
+            .ok_or_else(|| ToolError::Failed("matched path exceeds read budget".into()))?;
+        let mut out = run(path, ctx)?;
+        out.model_view.insert_str(0, &note);
+        Ok(out)
+    })
+    .await
+}
+
 // Spelling guesses are read-only: a mutation must never select a different sibling.
-pub(super) fn fallback(root: &Path, cwd: &Path, raw: &str, literal: &Path) -> Option<PathBuf> {
+fn fallback(root: &Path, cwd: &Path, raw: &str, literal: &Path) -> Option<PathBuf> {
     let name = if raw.starts_with("file://") {
         literal.to_str()?
     } else {
