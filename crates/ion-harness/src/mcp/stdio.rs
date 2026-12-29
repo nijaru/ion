@@ -124,8 +124,8 @@ impl Stdio {
 
     async fn receive(&mut self, buf: &[u8], id: Option<u64>) -> Result<Option<Reply>, Fault> {
         let frame = decode(buf, id, true)?;
-        for pong in frame.pongs {
-            self.send(encode(&pong)?, &mut false).await?;
+        for response in frame.responses {
+            self.send(encode(&response)?, &mut false).await?;
         }
         Ok(frame.reply)
     }

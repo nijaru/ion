@@ -374,7 +374,7 @@ mod tests {
         fs::write(cwd.join("AGENTS.md"), "Keep public names").unwrap();
         fs::write(
             cwd.join("guide.md"),
-            "---\nname: verify\ndescription: Verify the workspace\n---\n",
+            "---\nname: verify\ndescription: Verify the workspace\n---\nRun checks.",
         )
         .unwrap();
         let cli = Cli::try_parse_from([

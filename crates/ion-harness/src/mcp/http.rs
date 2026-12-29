@@ -228,8 +228,8 @@ impl Http {
         secrets: &Secrets,
     ) -> Result<Option<Reply>, Fault> {
         let frame = decode(buf, Some(id), false)?;
-        for pong in frame.pongs {
-            self.notify(encode(&pong)?, secrets).await?;
+        for response in frame.responses {
+            self.notify(encode(&response)?, secrets).await?;
         }
         Ok(frame.reply)
     }

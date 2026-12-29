@@ -14,10 +14,17 @@ use rustix::{
 pub struct Process {
     child: Child,
     #[cfg(unix)]
-    group: Option<Pid>,
+    group: Option<Group>,
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
     pub stderr: Option<ChildStderr>,
+}
+
+#[cfg(unix)]
+struct Group {
+    pid: Pid,
+    // After our own successful try_wait the ID is only safe for signal-zero probes.
+    reaped: bool,
 }
 
 /// A valid leader status does not prove that descendants have stopped.
@@ -60,7 +67,7 @@ impl Process {
             stderr: child.stderr.take(),
             child,
             #[cfg(unix)]
-            group: Some(pid),
+            group: Some(Group { pid, reaped: false }),
         })
     }
 
@@ -76,7 +83,7 @@ impl Process {
     ))]
     pub fn exited(&mut self) -> io::Result<bool> {
         use rustix::process::{WaitId, WaitIdOptions as W, waitid};
-        let Some(pid) = self.group else {
+        let Some(Group { pid, reaped: false }) = self.group else {
             return Ok(true);
         };
         match waitid(WaitId::Pid(pid), W::EXITED | W::NOHANG | W::NOWAIT) {
@@ -99,13 +106,44 @@ impl Process {
         target_os = "horizon"
     ))]
     pub fn exited(&mut self) -> io::Result<bool> {
-        let status = self.child.try_wait();
-        // Without NOWAIT even observation can release the PID. Fail closed.
         #[cfg(unix)]
-        if !matches!(status, Ok(None)) {
-            self.group = None;
+        return self.try_reap();
+        #[cfg(not(unix))]
+        self.child.try_wait().map(|s| s.is_some())
+    }
+
+    #[cfg(all(
+        unix,
+        any(
+            test,
+            target_os = "openbsd",
+            target_os = "redox",
+            target_os = "cygwin",
+            target_os = "horizon"
+        )
+    ))]
+    fn try_reap(&mut self) -> io::Result<bool> {
+        let Some(group) = &mut self.group else {
+            return Ok(true);
+        };
+        if group.reaped {
+            return Ok(true);
         }
-        status.map(|s| s.is_some())
+        // A status already cached by Tokio before this probe is not our reap.
+        if self.child.id().is_none() {
+            self.group = None;
+            return Ok(true);
+        }
+        match self.child.try_wait() {
+            Ok(status) => {
+                group.reaped = status.is_some();
+                Ok(group.reaped)
+            }
+            Err(err) => {
+                self.group = None;
+                Err(err)
+            }
+        }
     }
 
     pub async fn wait_exit(&mut self) -> io::Result<()> {
@@ -128,9 +166,10 @@ impl Process {
     fn signal(&mut self, signal: Signal) -> Option<(Pid, rustix::io::Result<()>)> {
         // Cancellation and Drop need not have polled exit at all. Check again
         // here; even a successful observation can reap on hosts without NOWAIT.
-        self.group?;
         self.exited().ok()?;
-        let pid = self.group?;
+        let Some(Group { pid, reaped: false }) = self.group else {
+            return None;
+        };
         let result = kill_process_group(pid, signal);
         if result == Err(Errno::SRCH) {
             self.group = None;
@@ -146,10 +185,15 @@ impl Process {
         // Disarm synchronously before the first potentially reaping await.
         // Cancellation during wait or a later probe must never re-arm Drop.
         let signal = self.signal(Signal::KILL);
-        self.group = None;
+        let group = self.group.take();
         let status = self.child.wait().await;
-        let cleanup = match signal {
-            Some((pid, result)) if status.is_ok() => confirm(pid, result).await,
+        let cleanup = match (signal, group) {
+            (Some((pid, result)), _) if status.is_ok() => confirm(pid, result).await,
+            // The leader exited before we could signal. Still require the
+            // group to disappear, but never send a signal to a recycled ID.
+            (None, Some(Group { pid, reaped: true })) if status.is_ok() => {
+                confirm(pid, Ok(())).await
+            }
             _ => Err(Errno::CHILD),
         };
         Settlement {
@@ -264,7 +308,7 @@ mod tests {
         use rustix::process::{WaitOptions, waitpid};
         for graceful in [true, false] {
             let mut process = exiting_leader().unwrap();
-            let pid = process.group.unwrap();
+            let pid = process.group.as_ref().unwrap().pid;
             // Simulate an embedding host taking the wait behind Tokio's back.
             waitpid(Some(pid), WaitOptions::empty()).unwrap().unwrap();
             if graceful {
@@ -276,6 +320,28 @@ mod tests {
             assert!(result.cleanup.is_err());
             assert!(process.group.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn reaping_exit_probe_confirms_cleanup_without_signalling() {
+        let mut process = Process::spawn(
+            Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .process_group(0),
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !process.try_reap().unwrap() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(process.try_reap().unwrap());
+        assert!(process.signal(Signal::TERM).is_none());
+        let result = process.finish().await;
+        assert!(result.status.unwrap().success());
+        result.cleanup.unwrap();
     }
 
     #[tokio::test]

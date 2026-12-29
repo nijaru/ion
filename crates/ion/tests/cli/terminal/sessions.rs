@@ -64,6 +64,19 @@ async fn reload_does_not_widen_saved_access_and_overrides_are_temporary() {
 }
 
 #[tokio::test]
+async fn worktree_root_fallback_is_visible_before_input() {
+    let cli = Cli::new();
+    let repo = crate::worktree::repo(cli.path());
+    fs::create_dir(repo.join("untracked")).unwrap();
+    save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--cwd", "repo/untracked", "--worktree"]));
+    tty.ready().await;
+    tty.until_visible("using worktree root").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn worktree_completion_honors_git_local_excludes() {
     let cli = Cli::new();
     let repo = crate::worktree::repo(cli.path());

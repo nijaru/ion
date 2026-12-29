@@ -349,10 +349,23 @@ impl Setup {
             let harness = setup.harness(mcp.as_ref())?;
             let wt = setup.enter_worktree(&cwd)?;
             let path = wt.path().to_owned();
-            let rt = setup
+            let (rt, mut docs) = setup
                 .bind_workspace(wt.cwd().to_owned(), harness)
                 .map_err(|err| kept_worktree(err, &path))?;
-            Ok((rt, target, Some(path)))
+            if wt.cwd_fell_back() {
+                let warning = format!(
+                    "using worktree root {} for relative paths because {} is unavailable in HEAD",
+                    path.display(),
+                    cwd.display()
+                );
+                if setup.opts.inbox.is_some() {
+                    // The terminal owns stderr and shows the first workspace warning.
+                    docs.warnings.insert(0, warning);
+                } else {
+                    crate::diagnostic(format_args!("warning: {warning}"));
+                }
+            }
+            Ok(((rt, docs), target, Some(path)))
         })
         .await??;
         let session = self.open_target(rt, target, worktree).await?;

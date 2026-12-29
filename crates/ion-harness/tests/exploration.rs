@@ -854,18 +854,18 @@ fn skill_discovery_and_system_prompt_use_progressive_disclosure() {
     .unwrap();
     fs::write(
         cwd.join(".ion/skills/local/SKILL.md"),
-        "---\nname: 'a''b'\ndescription: \"Use <locally> # here\"\n---\n",
+        "---\nname: 'a''b'\ndescription: \"Use <locally> # here\"\n---\nprivate body",
     )
     .unwrap();
-    fs::write(cwd.join(".agents/skills/manual/SKILL.md"), "---\nname: manual\ndescription: hidden\ndisable-model-invocation: true # explicit only\n---\n").unwrap();
+    fs::write(cwd.join(".agents/skills/manual/SKILL.md"), "---\nname: manual\ndescription: hidden\ndisable-model-invocation: true # explicit only\n---\nprivate body").unwrap();
     fs::write(
         cwd.join(".agents/skills/target/bad/SKILL.md"),
-        "---\nname: skipped\ndescription: hidden\n---\n",
+        "---\nname: skipped\ndescription: hidden\n---\nprivate body",
     )
     .unwrap();
     fs::write(
         cwd.join("extra.md"),
-        "\u{feff}---\r\nname: extra\r\ndescription: added\r\n---\r\n",
+        "\u{feff}---\r\nname: extra\r\ndescription: added\r\n---\r\nprivate body",
     )
     .unwrap();
     #[cfg(unix)]
@@ -995,7 +995,7 @@ fn ancestor_skills_stop_at_repo_root_and_prefer_the_nearest_name() {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: {desc}\n---\n"),
+            format!("---\nname: {name}\ndescription: {desc}\n---\nRun checks."),
         )
         .unwrap();
     }
@@ -1030,7 +1030,7 @@ fn shared_skills_keep_user_priority_when_home_is_a_workspace_ancestor() {
         fs::create_dir_all(&path).unwrap();
         fs::write(
             path.join("SKILL.md"),
-            format!("---\ndescription: {desc}\n---\n"),
+            format!("---\ndescription: {desc}\n---\nRun checks."),
         )
         .unwrap();
     }

@@ -239,6 +239,10 @@ fn parse<'a>(path: &Path, src: &'a str) -> io::Result<(Skill, &'a str)> {
     if name.len() > 128 || name.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(invalid("skill name must be one word of at most 128 bytes"));
     }
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(invalid("skill body is empty"));
+    }
     Ok((
         Skill {
             path: path.to_owned(),
@@ -260,10 +264,7 @@ pub fn expand(path: &Path, name: &str, args: &str) -> io::Result<String> {
     if skill.name != name {
         return Err(invalid("skill name does not match selection"));
     }
-    let body = body.trim().replace("\r\n", "\n");
-    if body.is_empty() {
-        return Err(invalid("skill body is empty"));
-    }
+    let body = body.replace("\r\n", "\n");
     let base = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -348,10 +349,18 @@ mod tests {
         }
         let skill_a = root_a.join("real-a");
         std::fs::create_dir(&skill_a).unwrap();
-        std::fs::write(skill_a.join("SKILL.md"), "---\ndescription: from a\n---\n").unwrap();
+        std::fs::write(
+            skill_a.join("SKILL.md"),
+            "---\ndescription: from a\n---\nBody A",
+        )
+        .unwrap();
         let skill_b = root_b.join("real-b");
         std::fs::create_dir(&skill_b).unwrap();
-        std::fs::write(skill_b.join("SKILL.md"), "---\ndescription: from b\n---\n").unwrap();
+        std::fs::write(
+            skill_b.join("SKILL.md"),
+            "---\ndescription: from b\n---\nBody B",
+        )
+        .unwrap();
         let out = discover(SkillOptions {
             cwd: dir.path(),
             ion_home: None,
@@ -391,6 +400,23 @@ mod tests {
         )
         .unwrap();
         (root, file)
+    }
+
+    #[test]
+    fn empty_body_cannot_shadow_a_valid_skill() {
+        let high = tempfile::tempdir().unwrap();
+        let low = tempfile::tempdir().unwrap();
+        let (_, broken) = skill_file(high.path(), "demo", " \t\r\n");
+        let (_, valid) = skill_file(low.path(), "demo", "Use this one.");
+        let found = discover_in(high.path(), &[broken], [low.path().to_owned()]);
+        assert_eq!(found.skills.len(), 1);
+        assert_eq!(found.skills[0].path, valid);
+        assert!(
+            found
+                .warnings
+                .iter()
+                .any(|s| s.contains("skill body is empty"))
+        );
     }
 
     #[test]

@@ -127,7 +127,17 @@ async fn worktree_preserves_tracked_package_and_falls_back_for_untracked_dir() {
             request(&sock, &final_reply("done")).await;
             first
         });
-        success(cli.run(&["--worktree", "--cwd", cwd, "-p", "go"]).await);
+        let out = cli.run(&["--worktree", "--cwd", cwd, "-p", "go"]).await;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.contains("using worktree root"),
+            expected.is_empty(),
+            "{stderr}"
+        );
+        if expected.is_empty() {
+            assert!(stderr.contains("untracked"), "{stderr}");
+        }
+        success(out);
         let first = timeout(WAIT, server).await.unwrap().unwrap();
         assert_eq!(
             first.to_string().contains("package instructions"),

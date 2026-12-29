@@ -43,6 +43,19 @@ async fn search_sends_only_the_explicit_query_to_the_keyless_endpoint() {
 }
 
 #[test]
+fn search_distinguishes_service_errors_from_missing_results() {
+    let error = br#"{"success":false,"error":"Rate limited"}"#;
+    assert!(
+        matches!(results(error, 4096), Err(ToolError::Failed(msg)) if msg.contains("Rate limited"))
+    );
+    for invalid in [r#"{"success":true}"#, r#"{"success":true,"data":{}}"#] {
+        assert!(
+            matches!(results(invalid.as_bytes(), 4096), Err(ToolError::Failed(msg)) if msg.contains("Invalid Firecrawl response"))
+        );
+    }
+}
+
+#[test]
 fn search_preserves_sources_and_bounds_results() {
     let hits: Vec<_> = (0..8).map(|i| json!({"title":"Title", "url":format!("https://example.org/{i}"), "description":"snippet"})).collect();
     let bytes = json!({"success":true,"data":{"web":hits}}).to_string();
@@ -60,6 +73,10 @@ fn search_preserves_sources_and_bounds_results() {
     assert_eq!(out.model_view.matches("https://example.org/").count(), 5);
     let short = results(bytes.as_bytes(), 150).unwrap();
     assert!(short.truncated && short.model_view.len() <= 150);
+    assert_eq!(
+        WebTool::summary("web_search", &short.model_view).as_deref(),
+        Some("3 results · truncated")
+    );
     assert!(results(b"{}", 4096).is_err());
 }
 
@@ -78,6 +95,24 @@ fn search_keeps_citable_sources_ahead_of_long_excerpts() {
         out.model_view
     );
     assert!(out.model_view.contains("<https://example.org/two>"));
+    assert_eq!(
+        WebTool::summary("web_search", &out.model_view).as_deref(),
+        Some("2 results · truncated")
+    );
+}
+
+#[test]
+fn clipped_searches_disclose_truncation_even_at_small_budgets() {
+    let bytes = json!({"success":true,"data":{"web":[
+        {"url":"https://example.org/","title":"x".repeat(201)}
+    ]}})
+    .to_string();
+    for cap in [0, 20, SEARCH_HEADER.len(), 100, 4096] {
+        let out = results(bytes.as_bytes(), cap).unwrap();
+        assert!(out.truncated && out.model_view.len() <= cap);
+        let summary = WebTool::summary("web_search", &out.model_view).unwrap();
+        assert!(summary.contains("truncated"), "{cap}: {summary}");
+    }
 }
 
 #[test]

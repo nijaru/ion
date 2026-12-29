@@ -41,10 +41,23 @@ impl SqliteHistory {
         if through > rev(&tx)? {
             return Err(storage("fork cut exceeds the journal head"));
         }
-        let turn = tx.query_row(
-            "SELECT turn FROM entries WHERE seq <= ?1 AND turn IS NOT NULL ORDER BY seq DESC LIMIT 1",
-            [int(through.0)?], |r| r.get(0)
-        ).optional().map_err(sqlite)?.unwrap_or(0);
+        // Idle entries (e.g. model selection) can follow the last turn. Only
+        // its end settles it, even if the current journal head is now idle.
+        let (turn, settled) = tx
+            .query_row(
+                "SELECT turn, kind = 'turn_ended' FROM entries
+                 WHERE seq <= ?1 AND turn IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                [int(through.0)?],
+                |r| Ok((r.get(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()
+            .map_err(sqlite)?
+            .unwrap_or((0, true));
+        if !settled {
+            return Err(JournalError::InvalidTransition(format!(
+                "fork cut at {through:?} is not a settled boundary"
+            )));
+        }
         let (workspace, _) = last_binding(&tx, turn, through)?;
         Ok(ReopenIdentity {
             session,

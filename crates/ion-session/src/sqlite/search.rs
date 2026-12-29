@@ -21,7 +21,8 @@ pub struct SearchQuery<'a> {
     pub after: Seq,
     /// Inclusive revision visible to the caller.
     pub through: Seq,
-    /// Stop after the record that reaches this many encoded bytes.
+    /// Stop after the record that reaches this many encoded bytes. Even a
+    /// zero budget scans one record unless cancelled.
     pub budget: usize,
     /// Checked between records. A cancelled or budget-stopped scan resumes
     /// from `SearchPage::next` instead of being lost.
@@ -55,7 +56,7 @@ impl SqliteHistory {
         let mut rows = stmt
             .query([bound(q.after), bound(q.through)])
             .map_err(super::sqlite)?;
-        let mut remaining = q.budget;
+        let mut remaining = q.budget.max(1);
         let mut after = q.after;
         while let Some(row) = rows.next().map_err(super::sqlite)? {
             if q.cancel.load(Ordering::Relaxed) || remaining == 0 || hits.len() >= MAX_HITS {
@@ -259,6 +260,21 @@ mod tests {
                 .map(|&(seq, _)| Seq(seq))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn zero_budget_advances_one_record_at_a_time() {
+        let (_t, path) = fixture(&[(1, "other"), (2, "needle")]);
+        let h = SqliteHistory::open(&path).unwrap();
+        let cancel = AtomicBool::new(false);
+        let page = h.search(&query("needle", Seq(0), 0, &cancel)).unwrap();
+        assert_eq!(page.next, Some(Seq(1)));
+        assert!(page.hits.is_empty());
+        let tail = h
+            .search(&query("needle", page.next.unwrap(), 0, &cancel))
+            .unwrap();
+        assert_eq!(tail.hits, [Seq(2)]);
+        assert!(tail.next.is_none());
     }
 
     #[test]

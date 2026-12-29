@@ -431,7 +431,7 @@ for line in sys.stdin:
     fs::create_dir_all(&skills).unwrap();
     fs::write(
         skills.join("staged.md"),
-        "---\ndescription: Candidate\n---\n",
+        "---\ndescription: Candidate\n---\nRun checks.",
     )
     .unwrap();
     let staged = || {

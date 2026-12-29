@@ -4,6 +4,31 @@ use std::{env, fs};
 
 use super::*;
 
+#[test]
+fn unsupported_server_requests_get_errors_but_notifications_get_no_reply() {
+    let frame = decode(
+        br#"[
+        {"jsonrpc":"2.0","id":7,"method":"roots/list"},
+        {"jsonrpc":"2.0","method":"notifications/message"},
+        {"jsonrpc":"2.0","id":"ask","method":"sampling/createMessage"},
+        {"jsonrpc":"2.0","id":7,"result":{}}
+    ]"#,
+        Some(7),
+        true,
+    )
+    .unwrap();
+    assert!(matches!(frame.reply, Some(Reply::Result(_))));
+    assert_eq!(frame.responses.len(), 2);
+    for (response, id) in frame.responses.iter().zip([json!(7), json!("ask")]) {
+        assert_eq!(
+            response,
+            &json!({
+                "jsonrpc":"2.0", "id":id, "error":{"code":-32601,"message":"Method not found"}
+            })
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_rejected_initialize_surfaces_the_init_error() {
     let dir = tempfile::tempdir().unwrap();

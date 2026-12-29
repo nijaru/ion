@@ -643,6 +643,17 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
 
     let history = SqliteHistory::open(&src).unwrap();
     let cut = history.fork_cut(Seq(5)).unwrap();
+    let identity = |seq| history.fork_identity(SessionId("fork".into()), Seq(seq));
+    // The head has settled, but the prefix may end during either turn.
+    for seq in [1, 2, 4, 6, 7, 9] {
+        assert!(matches!(
+            identity(seq),
+            Err(JournalError::InvalidTransition(_))
+        ));
+    }
+    for seq in [0, 5, 10] {
+        assert_eq!(identity(seq).unwrap().cut, ReopenCut::Idle);
+    }
     let child = dir.join("worker.db");
     let fork_child = |parent, seq| {
         SqliteJournal::open_delegated_fork(

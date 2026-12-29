@@ -40,7 +40,7 @@ pub(super) enum Reply {
 #[derive(Default)]
 pub(super) struct Frame {
     pub reply: Option<Reply>,
-    pub pongs: Vec<Value>,
+    pub responses: Vec<Value>,
 }
 
 pub(super) fn decode(buf: &[u8], id: Option<u64>, strict: bool) -> Result<Frame, Fault> {
@@ -68,11 +68,12 @@ impl Frame {
             return Err(Fault::Message("invalid MCP JSON-RPC version"));
         }
         if let Some(method) = obj.get("method").and_then(Value::as_str) {
-            if method == "ping"
-                && let Some(id) = obj.get("id").filter(|id| id.is_string() || id.is_number())
-            {
-                self.pongs
-                    .push(json!({"jsonrpc":"2.0", "id":id, "result":{}}));
+            if let Some(id) = obj.get("id") {
+                self.responses.push(match method {
+                    "ping" => json!({"jsonrpc":"2.0", "id":id, "result":{}}),
+                    _ => json!({"jsonrpc":"2.0", "id":id,
+                        "error":{"code":-32601,"message":"Method not found"}}),
+                });
             }
             return Ok(());
         }

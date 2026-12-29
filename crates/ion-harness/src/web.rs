@@ -41,9 +41,11 @@ impl WebTool {
         match tool {
             "web_search" => {
                 let mut lines = view.lines();
-                if lines.next() != Some(SEARCH_HEADER) {
-                    return Some("Search complete".into());
-                }
+                let truncated = match lines.next() {
+                    Some(SEARCH_HEADER) => false,
+                    Some(TRUNCATED_HEADER) => true,
+                    _ => return Some("Search truncated".into()),
+                };
                 // Each ranked source occupies one line, even for multiline snippets.
                 let count = lines
                     .take_while(|s| {
@@ -55,9 +57,12 @@ impl WebTool {
                     1 => "1 result".to_owned(),
                     n => format!("{n} results"),
                 };
-                if view.lines().next_back().is_some_and(|s| {
-                    s.starts_with("[Results truncated:") || s == "No source fits the output budget"
-                }) {
+                if truncated
+                    || view.lines().next_back().is_some_and(|s| {
+                        s.starts_with("[Results truncated:")
+                            || s == "No source fits the output budget"
+                    })
+                {
                     note.push_str(" · truncated");
                 }
                 Some(note)
@@ -89,6 +94,7 @@ impl WebTool {
 }
 
 const SEARCH_HEADER: &str = "Firecrawl (keyless) · untrusted search results";
+const TRUNCATED_HEADER: &str = "Firecrawl · untrusted results (truncated)";
 const FETCH_OFFSET: &str = "\nUntrusted web content · offset=";
 
 fn continuation(next: usize) -> String {
@@ -200,7 +206,9 @@ fn results(bytes: &[u8], cap: usize) -> Result<ToolOutput, ToolError> {
     #[derive(Deserialize)]
     struct Reply {
         success: bool,
-        data: Data,
+        error: Option<String>,
+        #[serde(default)]
+        data: Value,
     }
     #[derive(Deserialize)]
     struct Data {
@@ -212,17 +220,31 @@ fn results(bytes: &[u8], cap: usize) -> Result<ToolOutput, ToolError> {
         title: Option<String>,
         description: Option<String>,
     }
-    let reply: Reply =
-        serde_json::from_slice(bytes).map_err(|_| failed("Invalid Firecrawl response"))?;
+    let invalid = |_| failed("Invalid Firecrawl response");
+    let reply: Reply = serde_json::from_slice(bytes).map_err(invalid)?;
     if !reply.success {
-        return Err(failed("Firecrawl search unsuccessful"));
+        let detail: String = reply
+            .error
+            .unwrap_or_default()
+            .chars()
+            .take(512)
+            .filter(|c| !c.is_control())
+            .collect();
+        return Err(if detail.trim().is_empty() {
+            failed("Firecrawl search unsuccessful")
+        } else {
+            failed(format!("Firecrawl search unsuccessful: {detail}"))
+        });
     }
+    let data: Data = serde_json::from_value(reply.data).map_err(invalid)?;
     let mut out = crate::search::Output::new(cap, Some(6), 6)?;
-    out.push(SEARCH_HEADER);
+    if !out.push(SEARCH_HEADER) {
+        return Ok(out.finish("No results"));
+    }
     // Reserve complete, citable URLs before spending any bytes on excerpts.
     let mut room = out.remaining();
     let mut sources = Vec::new();
-    for hit in reply.data.web.into_iter().take(5) {
+    for hit in data.web.into_iter().take(5) {
         if hit.url.contains(['<', '>'])
             || hit.url.contains(char::is_whitespace)
             || public_url(&hit.url).is_err()
@@ -249,15 +271,17 @@ fn results(bytes: &[u8], cap: usize) -> Result<ToolOutput, ToolError> {
     for (rank, url, title, description) in sources {
         // A snippet must not introduce a second apparent result.
         let mut excerpt = |prefix: &str, v: Option<String>, n| {
-            let text = v
-                .unwrap_or_default()
-                .chars()
+            let value = v.unwrap_or_default();
+            let mut chars = value.chars();
+            let text = chars
+                .by_ref()
                 .take(n)
                 .filter(|c| !c.is_control() || c.is_whitespace())
                 .collect::<String>()
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
+            out.clipped_row |= chars.next().is_some();
             if text.is_empty() {
                 return String::new();
             }
@@ -272,7 +296,15 @@ fn results(bytes: &[u8], cap: usize) -> Result<ToolOutput, ToolError> {
         let snippet = excerpt(" — ", description, 800);
         out.push(&format!("{rank}{title}{url}{snippet}"));
     }
-    Ok(out.finish("No results"))
+    let mut result = out.finish("No results");
+    // A footer could displace a reserved URL. Mark partial results in the
+    // header instead, so the recorded view alone also discloses omissions.
+    if result.truncated && result.model_view.starts_with(SEARCH_HEADER) {
+        result
+            .model_view
+            .replace_range(..SEARCH_HEADER.len(), TRUNCATED_HEADER);
+    }
+    Ok(result)
 }
 
 fn public_url(raw: &str) -> Result<Url, ToolError> {

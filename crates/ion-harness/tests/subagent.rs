@@ -528,7 +528,7 @@ async fn model_override_dispatches_with_child_workspace_and_parent_instructions(
         std::fs::write(dir.join("AGENTS.md"), rule).unwrap();
         std::fs::write(
             path.join("SKILL.md"),
-            format!("---\nname: {skill}\ndescription: {skill}\n---\n"),
+            format!("---\nname: {skill}\ndescription: {skill}\n---\nUse {skill}."),
         )
         .unwrap();
     }

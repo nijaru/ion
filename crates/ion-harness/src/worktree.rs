@@ -24,7 +24,7 @@ pub enum WorktreeError {
 #[derive(Debug, Clone)]
 pub struct Worktree {
     path: PathBuf,
-    cwd: PathBuf,
+    cwd: Option<PathBuf>,
     branch: String,
 }
 
@@ -65,13 +65,17 @@ impl Worktree {
             .join(prefix.trim_end_matches('\n'))
             .canonicalize()
             .ok()
-            .filter(|dir| dir.starts_with(&path) && dir.is_dir())
-            .unwrap_or_else(|| path.clone());
+            .filter(|dir| dir.starts_with(&path) && dir.is_dir());
         Ok(Self { path, cwd, branch })
     }
 
     pub fn cwd(&self) -> &Path {
-        &self.cwd
+        self.cwd.as_deref().unwrap_or(&self.path)
+    }
+
+    /// The original directory was not usable inside the new checkout.
+    pub fn cwd_fell_back(&self) -> bool {
+        self.cwd.is_none()
     }
 
     pub fn path(&self) -> &Path {
