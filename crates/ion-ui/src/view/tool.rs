@@ -821,6 +821,8 @@ pub(crate) struct OpenBatch {
     pub seq: ion_session::Seq,
     pub count: usize,
     title: String,
+    // Result items carry journal IDs, not the occurrence from ToolResult.
+    pub(super) completed: std::collections::HashMap<ion_session::ItemId, u16>,
 }
 
 impl OpenBatch {
@@ -841,7 +843,28 @@ impl OpenBatch {
             seq: item.id.seq,
             count: names.len(),
             title: batch_title(names.into_iter()),
+            completed: Default::default(),
         })
+    }
+
+    pub(super) fn index(&self, item: &Item) -> Option<u16> {
+        self.completed.get(&item.id).copied()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GroupRows {
+    pub rows: Vec<Row>,
+    // The header and optional leading blank precede the indexed rows.
+    pub(super) indices: Vec<u16>,
+}
+
+impl GroupRows {
+    pub(super) fn child(&mut self, idx: u16, rows: impl IntoIterator<Item = Row>) {
+        let start = self.rows.len();
+        self.rows.extend(rows);
+        self.indices
+            .extend(std::iter::repeat_n(idx, self.rows.len() - start));
     }
 }
 
@@ -853,8 +876,8 @@ pub(crate) fn render_group(
     artifacts: &Artifacts,
     cap: usize,
     open: Option<&OpenBatch>,
-) -> Rows {
-    let mut out = Rows::default();
+) -> GroupRows {
+    let mut out = GroupRows::default();
     if cap == 0 || items.is_empty() {
         return out;
     }
@@ -863,11 +886,10 @@ pub(crate) fn render_group(
         let room = cap - usize::from(lead);
         let mut child = group_child(&items[0], w, Detail::Single { diffs }, artifacts, room);
         child.rows.truncate(room);
-        child.starts.truncate(room);
         if lead && !child.rows.is_empty() {
-            out.push(Row::default(), 0);
+            out.rows.push(Row::default());
         }
-        out.append(child);
+        out.rows.extend(child.rows);
         return out;
     }
     // In an unfinished batch, newer successes must not push the first
@@ -903,16 +925,11 @@ pub(crate) fn render_group(
             continue;
         }
         let newest = i + 1 == items.len();
-        let mut child = group_child(
-            item,
-            w,
-            Detail::Branch {
-                last: newest && open.is_none(),
-                diffs,
-            },
-            artifacts,
-            budget,
-        );
+        let idx = open.and_then(|batch| batch.index(item));
+        let last = open.map_or(newest, |batch| {
+            idx.is_some_and(|idx| usize::from(idx) + 1 == batch.count)
+        });
+        let mut child = group_child(item, w, Detail::Branch { last, diffs }, artifacts, budget);
         // Only the newest or pinned branch may lose its detail.
         if !newest && failure != Some(i) && child.rows.len() > budget {
             if reserved {
@@ -921,16 +938,22 @@ pub(crate) fn render_group(
             break;
         }
         child.rows.truncate(budget);
-        child.starts.truncate(budget);
         room -= child.rows.len();
-        children.push(child);
+        children.push((idx, child.rows));
     }
     if lead || (lead_blank && room > 0) {
-        out.push(Row::default(), 0);
+        out.rows.push(Row::default());
     }
-    out.push(group_head(items, w, open), 0);
-    for child in children.into_iter().rev() {
-        out.append(child);
+    out.rows.push(group_head(items, w, open));
+    // Select by recency and failure priority, then display in declaration order.
+    children.reverse();
+    children.sort_by_key(|(idx, _)| *idx);
+    for (idx, rows) in children {
+        if let Some(idx) = idx {
+            out.child(idx, rows);
+        } else {
+            out.rows.extend(rows);
+        }
     }
     out
 }

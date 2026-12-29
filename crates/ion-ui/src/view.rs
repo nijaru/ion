@@ -21,7 +21,7 @@ pub use tool::ToolDisplay;
 pub(crate) use {
     live::{LiveGeometry, LiveRows, LiveWindow},
     project::{Compact, ItemGroup, has_reasoning, item_group, last_group, tool_batch},
-    tool::{Detail, render_group},
+    tool::{Detail, GroupRows, render_group},
 };
 
 use artifact::Artifacts;
@@ -256,6 +256,11 @@ impl Viewport {
         id: ItemId,
         live: &LiveRows,
     ) {
+        if let Some(batch) = &mut self.open_batch
+            && batch.seq == occ.seq
+        {
+            batch.completed.insert(id, occ.idx);
+        }
         if !self.at_hit {
             self.position.commit_tool(occ, id, live);
         }
@@ -340,6 +345,10 @@ impl Viewport {
         window: &mut LiveWindow,
     ) {
         let expanded = self.geometry.1.is_some();
+        let items = &items[..window.batch_start.unwrap_or(items.len())];
+        if floor >= items.len() && window.batch_start.is_some() {
+            return;
+        }
         if !expanded && !items[floor..].iter().rev().any(has_reasoning) {
             return;
         }
@@ -351,7 +360,7 @@ impl Viewport {
         };
         // A separator, a label and at least one row of output.
         const EVIDENCE_ROWS: usize = 3;
-        let latest = if expanded {
+        let latest = if expanded && window.batch_start.is_none() {
             // A detached preview appears below the newest prompt. Never
             // put an earlier task's result there, even while waiting for tools.
             items
@@ -495,46 +504,71 @@ impl Viewport {
         Arc::new(rows)
     }
 
-    /// A following screen may abbreviate the active batch. Scrolling and
-    /// search always use the canonical rows, never the abbreviated offsets.
-    pub(crate) fn follow_window(
+    /// Keep the mixed batch in one projection on both following surfaces.
+    /// Search and scroll still address the original journal and live sources.
+    pub(crate) fn batch_window(
         &mut self,
         items: &[Item],
         live: &LiveRows,
-        h: usize,
-        padding: usize,
+        cap: usize,
     ) -> Option<LiveWindow> {
-        if h == 0 || live.tool_height() == 0 {
+        let seq = live.continued_batch()?;
+        let start = self.open_batch.as_ref().filter(|b| b.seq == seq)?.start;
+        let results = tool_batch(items, start);
+        if start + results.len() != items.len() {
             return None;
         }
-        let continued = live.continued_batch();
-        if live.tool_height() <= h {
-            let seq = continued?;
-            let start = self.open_batch.as_ref().filter(|b| b.seq == seq)?.start;
-            let (i, row) = self.tail(items, live.len() + padding, h)?.at;
-            if i < start || (i == start && row == 0) {
-                return None;
+        let mut requests = Vec::new();
+        let mut plan = live.window(cap, |room| {
+            if self.geometry.1.is_none() {
+                let lead = ItemGroup::Tool.lead_blank(last_group(&items[..start]), false);
+                let diffs = self.tool_display.inline_diffs;
+                let detail = Detail::Branch { last: false, diffs };
+                requests.extend(
+                    results
+                        .iter()
+                        .filter_map(|item| detail.request(item))
+                        .take(32),
+                );
+                return render_group(
+                    results,
+                    self.geometry.0,
+                    lead,
+                    diffs,
+                    &self.artifacts,
+                    room,
+                    self.open_batch.as_ref(),
+                );
             }
-        }
-        Some(live.window(h, |room| {
-            let Some(batch) = self
-                .open_batch
-                .as_ref()
-                .filter(|b| Some(b.seq) == continued)
-            else {
-                return Vec::new();
-            };
-            render_group(
-                tool_batch(items, batch.start),
-                self.geometry.0,
-                false,
-                self.tool_display.inline_diffs,
-                &self.artifacts,
-                room,
-                Some(batch),
-            )
-            .rows
-        }))
+            let mut group = GroupRows::default();
+            // Reserve a title for each result before letting a long completed
+            // preview consume the space for running children's progress.
+            let count = room.min(results.len());
+            let mut extra = room.saturating_sub(count + live.output_height());
+            let mut children = Vec::new();
+            for item in results.iter().rev().take(count) {
+                let Some(idx) = self.open_batch.as_ref().and_then(|b| b.index(item)) else {
+                    continue;
+                };
+                if let Some(req) = Detail::Expanded.request(item) {
+                    requests.push(req);
+                }
+                let layout = self
+                    .single_layout(item, Detail::Expanded, false, false)
+                    .tail(item, 1 + extra);
+                let layout = Self::preview_tail(layout, 1 + extra);
+                extra -= layout.rows.len().saturating_sub(1);
+                children.push((idx, layout));
+            }
+            children.sort_by_key(|(idx, _)| *idx);
+            for (idx, layout) in children {
+                group.child(idx, layout.rows.iter().cloned());
+            }
+            group
+        });
+        plan.batch_start = Some(start);
+        plan.requests = requests;
+        Some(plan)
     }
 
     pub(crate) fn visit<const N: usize>(

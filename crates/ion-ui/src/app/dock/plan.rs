@@ -14,24 +14,33 @@ impl DockLayout {
         let h = frame.size().1;
         let mut room =
             usize::from(height).saturating_sub(frame.reflow_rows(self.live.end..h, width));
-        let output = self.preview.batch_output.unwrap_or(0);
-        let fixed = self.preview.height - output;
-        let start = self.live.start + fixed as u16;
-        for y in (self.live.start..start).rev() {
+        let output = self.preview.batch_output();
+        let fixed = self.preview.height - output.as_ref().map_or(0, Range::len);
+        let mut fit = 0;
+        for i in (0..self.preview.height).rev() {
+            if output.as_ref().is_some_and(|rows| rows.contains(&i)) {
+                continue;
+            }
+            let y = self.live.start + i as u16;
             let cost = frame.reflow_rows(y..y + 1, width);
             if cost > room {
-                return Some(usize::from(start - y - 1));
+                return Some(fit);
             }
             room -= cost;
+            fit += 1;
         }
-        self.preview.batch_output?;
+        let output = output?;
+        if room == 0 && self.live.len() > fixed {
+            return Some(fixed);
+        }
+        let start = self.live.start + output.start as u16;
         // Each tail slot needs one row even when blank. Spend only the
         // remaining reflow budget on wrapping, newest output first.
-        let slots = room.min(usize::from(self.live.end - start));
+        let slots = room.min(self.live.len() - fixed);
         self.live.start = self.live.end - (fixed + slots) as u16;
         room -= slots;
         let mut shown = 0;
-        for y in (start..start + output as u16).rev().take(slots) {
+        for y in (start..start + output.len() as u16).rev().take(slots) {
             let extra = frame.reflow_rows(y..y + 1, width) - 1;
             if extra > room {
                 break;
@@ -39,8 +48,7 @@ impl DockLayout {
             room -= extra;
             shown += 1;
         }
-        self.preview.height = fixed + shown;
-        self.preview.batch_output = Some(shown);
+        self.preview.trim_output(shown);
         None
     }
 }

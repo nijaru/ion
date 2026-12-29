@@ -16,7 +16,7 @@ impl TuiApp {
             thinking,
             expanded,
         };
-        let grouped = self.ui.tool_display.grouped && !expanded;
+        let grouped = self.ui.tool_display.grouped;
         let inline = self.inline();
         let changed =
             self.session
@@ -95,21 +95,31 @@ impl TuiApp {
             let items = self.session.transcript.items();
             let following = surface != Surface::Viewer && self.session.viewport.follow_tail();
             let live = &self.session.live_rows;
-            let padding = if following { live.follow_padding() } else { 0 };
-            if following
-                && let Some(plan) = self.session.viewport.follow_window(items, live, n, padding)
-            {
+            let viewport = &mut self.session.viewport;
+            let plan = if following {
+                viewport.batch_window(items, live, n).or_else(|| {
+                    (live.tool_height() > n).then(|| live.window(n, |_| Default::default()))
+                })
+            } else {
+                None
+            };
+            if let Some(mut plan) = plan {
+                let prefix = &items[..plan.batch_start.unwrap_or(items.len())];
+                viewport.visit(
+                    prefix,
+                    [],
+                    n - plan.height - plan.padding(n),
+                    hit,
+                    &mut paint,
+                );
+                for request in plan.requests.drain(..) {
+                    viewport.artifacts.request(request);
+                }
                 for row in live.window_rows(&plan) {
                     paint(row, false);
                 }
             } else {
-                self.session.viewport.visit(
-                    items,
-                    live.slices(),
-                    n.saturating_sub(padding),
-                    hit,
-                    paint,
-                );
+                viewport.visit(items, live.slices(), n, hit, paint);
             }
             if surface == Surface::Draft
                 && n != 0

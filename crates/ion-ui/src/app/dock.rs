@@ -182,13 +182,17 @@ impl TuiApp {
     fn project_inline(&mut self, layout: &mut DockLayout, limit: usize) {
         let end = layout.live.end;
         let cap = usize::from(end.saturating_sub(1)).min(limit);
-        let mut preview = self.inline_window(cap);
+        self.set_view_geometry();
+        let session = &mut self.session;
+        let mut preview = session
+            .viewport
+            .batch_window(session.transcript.items(), &session.live_rows, cap)
+            .unwrap_or_else(|| self.inline_window(cap));
         let padding = preview.padding(cap);
         if !self.session.recent.releasing
             && (self.session.expanded
                 || self.session.next_item < self.session.transcript.items().len())
         {
-            self.set_view_geometry();
             let session = &mut self.session;
             let floor = session
                 .publication

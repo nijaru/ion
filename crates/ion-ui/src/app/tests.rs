@@ -958,9 +958,10 @@ fn scrolled_output_tracks_its_occurrence_across_siblings_disclosure_and_commit()
     assert_eq!(anchored_row(&app), 1);
     key(&mut app, Key::Ctrl('o'));
     app.update_live(Paint::Immediate);
-    assert_eq!(anchored_row(&app), 1);
+    // Disclosure restores 'third' under the second title, then the first.
+    assert_eq!(anchored_row(&app), 6);
     live(&mut app, vec![tool(1), tool(2)]);
-    assert_eq!(anchored_row(&app), 0);
+    assert_eq!(anchored_row(&app), 2);
     live(&mut app, vec![tool(1)]);
     assert_eq!(anchored_row(&app), 2);
     app.set_mode(Mode::Viewer);

@@ -4,7 +4,7 @@ use std::{collections::VecDeque, io::Write};
 use ion_session::{Item, ItemKind};
 use ion_tui::screen::{InlineMark, PublicationUnit};
 
-use crate::view::{Compact, Detail, ItemGroup, Row, item_group, render_group, tool_batch};
+use crate::view::{Compact, Detail, GroupRows, ItemGroup, item_group, render_group, tool_batch};
 
 use super::{PublicationStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer};
 
@@ -250,18 +250,18 @@ impl TuiApp {
             && self.session.transcript.has_pending_tools()
     }
 
-    pub(super) fn open_group_rows(&self, cap: usize) -> Vec<Row> {
+    pub(super) fn open_group_rows(&self, cap: usize) -> GroupRows {
         if self.session.expanded
             || !self.ui.tool_display.grouped
             || self.session.publication.is_some()
         {
-            return Vec::new();
+            return GroupRows::default();
         }
         let batch = tool_batch(self.session.transcript.items(), self.session.next_item);
         // Layout is planned before publication. A completed batch belongs to
         // scrollback in this frame and must not also appear in the live dock.
         if batch.is_empty() || !self.pending_batch(batch) {
-            return Vec::new();
+            return GroupRows::default();
         }
         let lead = ItemGroup::Tool.lead_blank(Some(self.session.prev_visible_group), false);
         render_group(
@@ -273,7 +273,6 @@ impl TuiApp {
             cap,
             self.session.viewport.open_batch.as_ref(),
         )
-        .rows
     }
 
     fn stage_publication(&mut self, group: ItemGroup) -> bool {
@@ -371,7 +370,7 @@ mod tests {
     use ion_session::{Entry, OccurrenceId, Record, Seq, ToolStatus, TurnId, TurnOutcome, WallMs};
 
     use super::*;
-    use crate::{Action, Decoder, ToolDisplay};
+    use crate::{Action, Decoder, ToolDisplay, view::Row};
 
     fn tool(app: &mut TuiApp, turn: u64, call: u64, name: &str) {
         app.notice(Notice::Committed(Record {
@@ -455,6 +454,7 @@ mod tests {
         assert!(app.session.publication.is_none());
         assert!(
             app.open_group_rows(6)
+                .rows
                 .iter()
                 .any(|row| row.text().contains("Read"))
         );
@@ -483,7 +483,7 @@ mod tests {
             app.render(now, &mut out).unwrap();
         }
         assert_eq!(app.session.next_item, 3);
-        assert!(app.open_group_rows(6).is_empty());
+        assert!(app.open_group_rows(6).rows.is_empty());
 
         burst(&mut app, b"/settings\r");
         burst(&mut app, b"group");

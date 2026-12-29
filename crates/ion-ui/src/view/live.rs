@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use ion_session::{ActiveTool, LiveTail, OccurrenceId};
 
 use super::{
@@ -7,6 +9,7 @@ use super::{
     },
     row::{Row, Rows, Wrap},
     style::{BORDER, CODE, DIM},
+    tool::GroupRows,
 };
 
 const PREVIEW_LIMIT: usize = 8192;
@@ -222,9 +225,10 @@ pub(super) fn window<const N: usize>(
 pub(crate) struct LiveWindow {
     pub height: usize,
     group: Vec<Row>,
-    // Visible output below a completed group. Some(0) reserves space
-    // for a streaming tool that hasn't produced its first line yet.
-    pub(crate) batch_output: Option<usize>,
+    // A single streaming tool can sit between completed siblings. Even an
+    // empty range reserves space before the first output arrives.
+    output: Option<Range<usize>>,
+    pub(crate) batch_start: Option<usize>,
     pub(super) held: Vec<(std::sync::Arc<Rows>, usize)>,
     pub(crate) hold: Option<usize>,
     pub(crate) requests: Vec<super::artifact::Request>,
@@ -234,8 +238,24 @@ impl LiveWindow {
     // Reserve spare rows below the title so an inline dock anchored at the
     // bottom doesn't move the entire batch when output arrives or clears.
     pub(crate) fn padding(&self, cap: usize) -> usize {
-        self.batch_output
-            .map_or(0, |n| (OUTPUT_ROWS - n).min(cap - self.height))
+        self.output
+            .as_ref()
+            .map_or(0, |rows| (OUTPUT_ROWS - rows.len()).min(cap - self.height))
+    }
+
+    pub(crate) fn batch_output(&self) -> Option<Range<usize>> {
+        let offset = self.height - self.group.len();
+        self.output
+            .as_ref()
+            .map(|rows| offset + rows.start..offset + rows.end)
+    }
+
+    pub(crate) fn trim_output(&mut self, shown: usize) {
+        if let Some(rows) = &mut self.output {
+            self.group.drain(rows.start..rows.end - shown);
+            self.height -= rows.len() - shown;
+            rows.end = rows.start + shown;
+        }
     }
 }
 
@@ -263,8 +283,7 @@ pub(crate) struct LiveRows {
     batch: Option<(ion_session::Seq, bool)>,
     operator: bool,
     tool_rows: Vec<Row>,
-    // First optional output row, even while the tool has no output.
-    output_start: Option<usize>,
+    outputs: Vec<Range<usize>>,
     tool_sources: Vec<Option<(OccurrenceId, usize)>>,
     compact_tool: Option<Row>,
     tool_search: Vec<Row>,
@@ -358,25 +377,30 @@ impl LiveRows {
             self.batch = key;
             self.tools.clone_from(&live.active_tools);
             self.tool_rows.clear();
-            self.output_start = None;
+            self.outputs.clear();
             self.tool_sources.clear();
             self.compact_tool = None;
             self.tool_search.clear();
             const LIMIT: usize = 32;
             let n = self.tools.len();
-            if let Some((group, true)) = batch {
+            let grouped = batch.filter(|_| !expanded);
+            if let Some((group, true)) = grouped {
                 let head = super::tool::group_head(&[], w, Some(group));
                 self.tool_rows.push(head.clone());
                 self.tool_sources.push(None);
                 self.tool_search.push(head);
             }
-            for (i, tool) in self.tools.iter().take(LIMIT).enumerate() {
+            let mut tools: Vec<_> = self.tools.iter().collect();
+            if batch.is_some() {
+                tools.sort_by_key(|tool| tool.occ);
+            }
+            for (i, tool) in tools.into_iter().take(LIMIT).enumerate() {
                 // Allow the whole target preview even at four bytes per scalar.
                 let end = tool.label.floor_char_boundary(1024);
                 let suffix = if end == tool.label.len() { "" } else { "…" };
                 let text = &tool.label[..end];
                 let (name, target) = text.split_once(": ").unwrap_or((text, ""));
-                let branch = batch.map(|(group, _)| {
+                let branch = grouped.map(|(group, _)| {
                     tool.occ
                         .is_some_and(|occ| usize::from(occ.idx) + 1 == group.count)
                 });
@@ -400,10 +424,11 @@ impl LiveRows {
                 }
                 // A child's progress alternates between tools and reasoning.
                 // Keep that detail available only on explicit disclosure.
-                if n == 1 && (expanded || name != "subagent") {
-                    self.output_start = Some(self.tool_rows.len());
+                if expanded || (n == 1 && name != "subagent") {
+                    let start = self.tool_rows.len();
                     let output = tool.output.trim_end_matches('\n');
                     if output.is_empty() {
+                        self.outputs.push(start..start);
                         continue;
                     }
                     let rail = super::tool::output_rail(w, branch, false);
@@ -426,10 +451,11 @@ impl LiveRows {
                     );
                     self.tool_search.extend_from_slice(&recent.rows);
                     self.tool_rows.extend(recent.rows);
+                    self.outputs.push(start..self.tool_rows.len());
                 }
             }
             if n > LIMIT {
-                let prefix = if batch.is_some() { "└ " } else { "• " };
+                let prefix = if grouped.is_some() { "└ " } else { "• " };
                 let more = Row::plain(format!("{prefix}… +{} more", n - LIMIT), DIM).clipped(w);
                 self.tool_search.push(more.clone());
                 self.tool_rows.push(more);
@@ -688,7 +714,8 @@ impl LiveRows {
         // Committed titles share byte zero with the separator and, for
         // the first result of a batch, the group heading. Skip that chrome.
         let sub = if at == 0 {
-            usize::from(self.has_lead()) + usize::from(matches!(self.batch, Some((_, true))))
+            usize::from(self.has_lead())
+                + usize::from(!self.geometry.expanded && matches!(self.batch, Some((_, true))))
         } else {
             0
         };
@@ -738,40 +765,89 @@ impl LiveRows {
         self.batch.filter(|(_, first)| !first).map(|(seq, _)| seq)
     }
 
-    pub fn window(&self, cap: usize, completed: impl FnOnce(usize) -> Vec<Row>) -> LiveWindow {
-        // Offer the same budget to completed branches on every progress
-        // update. Only the titles compete with them, never the output tail.
-        let header = cap >= 2 && self.continued_batch().is_some();
-        let titles = self.output_start.unwrap_or(self.tool_height());
-        let room = cap.saturating_sub(titles).max(usize::from(header));
+    pub fn window(&self, cap: usize, completed: impl FnOnce(usize) -> GroupRows) -> LiveWindow {
+        // Budget titles and completed branches before optional output. Share
+        // spare rows newest-line first across the disclosed tools.
+        let continued = self.continued_batch().is_some();
+        let header = cap >= 2 && continued && !self.geometry.expanded;
+        let titles = self.tool_height() - self.output_height();
+        // On a short screen Ctrl+O must still disclose the running command.
+        let disclose =
+            self.geometry.expanded && self.tools.len() == 1 && self.tool_height() > titles;
+        let room = cap
+            .saturating_sub(titles + usize::from(disclose))
+            .max(usize::from(header));
         let group = if room == 0 {
-            Vec::new()
+            GroupRows::default()
         } else {
             completed(room)
         };
-        let height = cap.min(group.len() + self.len());
-        let batch_output = self
-            .output_start
-            .filter(|_| !group.is_empty())
-            .map(|start| {
-                let room = height.saturating_sub(group.len() + start);
-                room.min(self.tool_height() - start)
-            });
-        LiveWindow {
+        let completed = group.rows.len();
+        let height = cap.min(completed + self.len());
+        let mut plan = LiveWindow {
             height,
-            batch_output,
-            group,
             ..LiveWindow::default()
+        };
+        if height == 1
+            && let Some(label) = &self.compact_tool
+        {
+            plan.group.push(label.clone());
+            return plan;
         }
+        let mut rows = group.rows.into_iter();
+        plan.group
+            .extend(rows.by_ref().take(completed - group.indices.len()));
+        let mut done = group.indices.into_iter().zip(rows).peekable();
+        let room = cap - completed;
+        let spare = room.saturating_sub(titles);
+        for i in self.visible_tools(spare).take(room) {
+            let idx = self.tool_sources[i]
+                .filter(|_| continued)
+                .map(|(occ, _)| occ.idx);
+            while let Some((_, row)) = done.next_if(|(other, _)| idx.is_none_or(|idx| *other < idx))
+            {
+                plan.group.push(row);
+            }
+            plan.group.push(self.tool_rows[i].clone());
+            if i == 0
+                && completed != 0
+                && !self.geometry.expanded
+                && let [tail] = self.outputs.as_slice()
+            {
+                let start = plan.group.len();
+                plan.output = Some(start..start + spare.min(tail.len()));
+            }
+        }
+        plan.group.extend(done.map(|(_, row)| row));
+        plan
     }
 
-    // A following fullscreen viewport can leave spare rows below a batch.
-    // Never add placeholders to the searchable, scrollable transcript.
-    pub(crate) fn follow_padding(&self) -> usize {
-        match (self.continued_batch(), self.output_start) {
-            (Some(_), Some(start)) => OUTPUT_ROWS - (self.tool_height() - start),
-            _ => 0,
+    fn visible_tools(&self, mut spare: usize) -> impl Iterator<Item = usize> {
+        // Start with all output hidden. Reveal one more line per tool on
+        // each pass so a long first tail can't displace later progress.
+        let mut hidden = self.outputs.clone();
+        for _ in 0..OUTPUT_ROWS {
+            for rows in &mut hidden {
+                if spare > 0 && rows.start < rows.end {
+                    rows.end -= 1;
+                    spare -= 1;
+                }
+            }
         }
+        let end = self.tool_height();
+        let mut start = 0;
+        hidden
+            .into_iter()
+            .chain(std::iter::once(end..end))
+            .flat_map(move |rows| {
+                let visible = start..rows.start;
+                start = rows.end;
+                visible
+            })
+    }
+
+    pub(super) fn output_height(&self) -> usize {
+        self.outputs.iter().map(Range::len).sum()
     }
 
     pub fn tool_height(&self) -> usize {
@@ -785,30 +861,14 @@ impl LiveRows {
             .iter()
             .map(|(layout, skip)| layout.rows.len() - skip)
             .sum::<usize>();
-        let height = plan.height - held;
-        let group = &plan.group;
-        let cap = height.saturating_sub(group.len());
-        let [body @ .., tools] = self.slices();
-        let skip = self.len().saturating_sub(cap);
-        let (head, tail) = if height == 1
-            && let Some(label) = &self.compact_tool
-        {
-            (std::slice::from_ref(label), &tools[..0])
-        } else if let Some(labels) = self.output_start
-            && cap >= labels
-            && tools.len() > cap
-        {
-            (&tools[..labels], &tools[tools.len() + labels - cap..])
-        } else {
-            (&tools[..tools.len().min(cap)], &tools[..0])
-        };
+        let [body @ .., _] = self.slices();
+        let visible = plan.height - held - plan.group.len();
+        let skip = self.len() - self.tool_height() - visible;
         plan.held
             .iter()
             .flat_map(|(layout, skip)| &layout.rows[*skip..])
-            .chain(group)
             .chain(window(body, skip))
-            .chain(head)
-            .chain(tail)
+            .chain(&plan.group)
     }
 
     pub fn search_slices(&self) -> [&[Row]; 6] {

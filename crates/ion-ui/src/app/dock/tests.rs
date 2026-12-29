@@ -1648,7 +1648,7 @@ fn grouped_results_leave_room_for_the_next_tool_preview() {
             &(),
         );
     }
-    assert_eq!(app.open_group_rows(6).len(), 6);
+    assert_eq!(app.open_group_rows(6).rows.len(), 6);
     app.live(
         turn,
         Seq(9),

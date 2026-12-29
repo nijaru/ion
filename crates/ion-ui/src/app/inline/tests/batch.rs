@@ -13,6 +13,163 @@ const SIBLINGS: [&str; 4] = [
     "│ └ Grep SessionActor in crates/ion-session/src",
 ];
 
+const CHILDREN: [&str; 6] = ["Atlas", "Birch", "Coral", "Delta", "Ember", "Fjord"];
+
+fn children(app: &mut TuiApp, n: usize) {
+    let mut record = batch_record(TURN, &vec!["subagent"; n]);
+    let Entry::AssistantCommitted { facts, .. } = &mut record.entry else {
+        unreachable!()
+    };
+    *facts = CHILDREN[..n]
+        .iter()
+        .map(|name| ToolFacts::Label((*name).into()))
+        .collect();
+    app.notice(Notice::Committed(record)).unwrap();
+    app.live(
+        TURN,
+        Seq(1),
+        LiveTail {
+            active_tools: CHILDREN[..n]
+                .iter()
+                .enumerate()
+                .map(|(idx, name)| ActiveTool {
+                    occ: Some(OccurrenceId {
+                        seq: Seq(1),
+                        idx: idx as u16,
+                    }),
+                    label: format!("subagent: {name}"),
+                    output: format!("discard\n{name} one\n{name} two\n{name} latest"),
+                })
+                .collect(),
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+fn live_batch_completions_replace_the_declared_branch_in_place() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let term = Terminal(vt100::Parser::new(32, 100, 128).into());
+        let mut out = ShadowDiff::new(&term);
+        let mut app = TuiApp::new(100, 32);
+        app.set_mode(mode);
+        let mut now = Instant::now();
+        app.render(now, &mut out).unwrap();
+        children(&mut app, 6);
+        let mut top = None;
+        for idx in [1, 4, 5, 0, 3, 2] {
+            now += Duration::from_millis(100);
+            app.render(now, &mut out).unwrap();
+            let rows = term.rows();
+            let screen = rows[rows.len() - 32..]
+                .iter()
+                .map(|s| s.trim())
+                .collect::<Vec<_>>();
+            let at = screen.iter().position(|s| *s == "• 6 subagents").unwrap();
+            assert_eq!(at, *top.get_or_insert(at));
+            assert_eq!(
+                &screen[at + 1..at + 7],
+                &[
+                    "├ Subagent Atlas",
+                    "├ Subagent Birch",
+                    "├ Subagent Coral",
+                    "├ Subagent Delta",
+                    "├ Subagent Ember",
+                    "└ Subagent Fjord",
+                ],
+                "{mode:?}, before {idx}"
+            );
+            assert_eq!(screen.iter().filter(|s| s.contains("Subagent")).count(), 6);
+            tool(&mut app, 1, idx + 1, "subagent");
+        }
+    }
+}
+
+#[test]
+fn live_batch_disclosure_shows_each_running_child_tail_in_place() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let term = Terminal(vt100::Parser::new(36, 100, 128).into());
+        let mut out = ShadowDiff::new(&term);
+        let mut app = TuiApp::new(100, 36);
+        app.set_mode(mode);
+        let mut now = Instant::now();
+        app.render(now, &mut out).unwrap();
+        children(&mut app, 3);
+        for (expanded, finish) in [(false, false), (true, false), (true, true), (false, false)] {
+            if app.expanded() != expanded {
+                app.key(crate::Key::Ctrl('o'));
+            }
+            if finish {
+                tool(&mut app, 1, 2, "subagent");
+            }
+            now += Duration::from_millis(100);
+            app.render(now, &mut out).unwrap();
+            let rows = term.rows();
+            let shown = rows[rows.len() - 36..]
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| s.contains("Subagent") || s.starts_with('│'))
+                .collect::<Vec<_>>();
+            if expanded {
+                let mut expected = vec![
+                    "• Subagent Atlas",
+                    "│ Atlas one",
+                    "│ Atlas two",
+                    "│ Atlas latest",
+                ];
+                if !finish {
+                    expected.extend([
+                        "• Subagent Birch",
+                        "│ Birch one",
+                        "│ Birch two",
+                        "│ Birch latest",
+                    ]);
+                } else {
+                    expected.push("✓ Subagent Birch");
+                }
+                expected.extend([
+                    "• Subagent Coral",
+                    "│ Coral one",
+                    "│ Coral two",
+                    "│ Coral latest",
+                ]);
+                assert_eq!(shown, expected, "{mode:?}");
+            } else {
+                assert_eq!(
+                    shown,
+                    ["├ Subagent Atlas", "├ Subagent Birch", "└ Subagent Coral"]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn short_disclosure_shares_spare_rows_after_all_titles() {
+    let mut app = TuiApp::new(100, 32);
+    children(&mut app, 3);
+    tool(&mut app, 1, 2, "subagent");
+    app.key(crate::Key::Ctrl('o'));
+    app.update_live(crate::Paint::Immediate);
+    app.set_view_geometry();
+    let session = &mut app.session;
+    let live = &session.live_rows;
+    let window = session
+        .viewport
+        .batch_window(session.transcript.items(), live, 5)
+        .unwrap();
+    assert_eq!(
+        live.window_rows(&window).map(Row::text).collect::<Vec<_>>(),
+        [
+            "• Subagent Atlas",
+            "  │ Atlas latest",
+            "✓ Subagent Birch",
+            "• Subagent Coral",
+            "  │ Coral latest",
+        ]
+    );
+}
+
 fn batch(app: &mut TuiApp, last: &str) {
     let mut record = batch_record(TURN, &["read", "codemode", last]);
     let Entry::AssistantCommitted { facts, .. } = &mut record.entry else {
