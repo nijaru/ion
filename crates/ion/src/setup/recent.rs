@@ -26,6 +26,10 @@ struct Candidate {
 }
 
 impl Candidate {
+    fn unavailable(&self) -> bool {
+        !self.summary.as_ref().is_ok_and(|s| s.rev.is_ok())
+    }
+
     fn target(self) -> io::Result<SessionTarget> {
         let summary = self.summary?;
         let rev = summary.rev.map_err(|err| {
@@ -146,7 +150,7 @@ fn candidates(
     catalog.finish();
     // An unverified entry tied for newest must block automatic selection.
     rows.sort_unstable_by(|a, b| {
-        (b.modified, b.summary.is_err(), &b.path).cmp(&(a.modified, a.summary.is_err(), &a.path))
+        (b.modified, b.unavailable(), &b.path).cmp(&(a.modified, a.unavailable(), &a.path))
     });
     Ok(rows)
 }

@@ -356,8 +356,8 @@ impl Composer {
     }
 
     pub fn restore_command(&mut self, text: String) -> Result<(), String> {
-        // An empty edited history entry can still hide an unrelated draft.
-        if !self.text.is_empty() || self.browsing.is_some() {
+        // Even an empty editor can own a parked draft or an undoable deletion.
+        if self.has_draft() {
             return Err(text);
         }
         self.take();

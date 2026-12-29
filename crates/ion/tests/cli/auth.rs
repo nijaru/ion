@@ -332,7 +332,7 @@ async fn codex_native_search_refreshes_under_custody_and_publishes_only_sources(
         assert_eq!(body["model"], "gpt-6.3-astra");
         assert_eq!(
             body["commands"],
-            json!({"search_query":[{"q":"rust", "recency":7, "domains":["docs.org"]}]})
+            json!({"search_query":[{"q":"rust", "domains":["docs.org"]}]})
         );
         assert_eq!(
             body["settings"]["filters"],
@@ -347,6 +347,8 @@ async fn codex_native_search_refreshes_under_custody_and_publishes_only_sources(
             decode(&body)["input"].as_array().unwrap().last().unwrap()["output"].to_string();
         for expected in [
             "Provider: openai-codex",
+            "Requested ranking mode not supported",
+            "Applied: max_results, domains",
             "<https://docs.org/a>",
             "actual snippet",
             "2026-01-01",

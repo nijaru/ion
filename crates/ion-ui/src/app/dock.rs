@@ -383,6 +383,12 @@ impl TuiApp {
                         };
                         frame.put_str(pad + 2, y, &line, DIM);
                     }
+                } else if description.len() > 1
+                    && let Some(text) = menu.description(room)
+                {
+                    for (y, range) in description.clone().zip(flow(text, room)) {
+                        frame.put_str(pad + 2, y, &text[range], DIM);
+                    }
                 } else if detail && let Some(staged) = menu.staged() {
                     frame.put_str(
                         pad + 2,

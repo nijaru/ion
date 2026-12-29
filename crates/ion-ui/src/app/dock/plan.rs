@@ -179,6 +179,12 @@ impl Space {
             crate::display::spans(id, detail_room)
                 .take(usize::from(max))
                 .count() as u16
+        } else if matches!(menu.screen, MenuScreen::SearchProviders(_))
+            && menu.warning.is_none()
+            && !has_status
+            && let Some(text) = menu.description(detail_room)
+        {
+            flow(text, detail_room).take(usize::from(room)).count() as u16
         } else {
             1
         };

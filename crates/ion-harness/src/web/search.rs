@@ -186,7 +186,7 @@ impl Request {
         if !(1..=3).contains(&r.query.len())
             || r.query.iter().any(String::is_empty)
             || r.query.iter().collect::<HashSet<_>>().len() != r.query.len()
-            || r.query.join(" | ").chars().count() > 2000
+            || r.query.iter().map(|q| q.chars().count()).sum::<usize>() > 2000
         {
             return Err(invalid(
                 "Expected 1–3 distinct nonblank queries, at most 2,000 characters combined",
@@ -262,19 +262,18 @@ impl Search {
         let routes = settings
             .providers()
             .iter()
-            .filter_map(|route| {
+            .map(|route| {
                 if let Some(target) = models.target(route.provider()) {
-                    // An explicit entry and `native` can resolve to the same
-                    // backend. Never send the same query twice on refusal.
-                    if !selected.insert(target.provider) {
-                        return None;
+                    // Keep the identity's distinct target list, but retain both
+                    // grants: only `native` follows the executing model.
+                    if selected.insert(target.provider) {
+                        targets.push(target.identity());
                     }
-                    targets.push(target.identity());
-                    return Some(Binding {
+                    return Binding {
                         route: SearchRoute::new(target.provider),
                         follows_model: route.provider() == Provider::Native,
                         key: None,
-                    });
+                    };
                 }
                 let key = route.credential().and_then(&lookup).and_then(|key| {
                     let key = key.trim();
@@ -294,11 +293,11 @@ impl Search {
                     value.set_sensitive(true);
                     Some((name, value))
                 });
-                Some(Binding {
+                Binding {
                     route: route.clone(),
                     follows_model: false,
                     key,
-                })
+                }
             })
             .collect();
         let identity = format!(
@@ -330,13 +329,14 @@ impl Search {
         tokio::select! {biased;
             _=ctx.cancel.cancelled()=>Err(ToolError::Cancelled),
             _=tokio::time::sleep_until(deadline)=>Err(failed("Web search timed out")),
-            result=self.route(&request,ctx,start,deadline,send)=>result,
+            result=self.route(&request,ctx,ctx.active_model(),start,deadline,send)=>result,
         }
     }
-    async fn route(
+    pub(super) async fn route(
         &self,
         r: &Request,
         ctx: &ToolContext,
+        active: Option<&ion_ai::ModelRef>,
         start: Instant,
         deadline: Instant,
         mut send: impl AsyncFnMut(reqwest::Client, reqwest::Request) -> Result<Response, SendError>,
@@ -348,6 +348,11 @@ impl Search {
             let route = &binding.route;
             let p = route.provider();
             let id = p.id();
+            // Only model products share a single target. Other routes may
+            // deliberately use different accounts for the same product.
+            if p.is_model() && attempted.contains(&id) {
+                continue;
+            }
             let plan = match providers::plan(p, r) {
                 Ok(plan) => plan,
                 Err(reason) => {
@@ -374,7 +379,8 @@ impl Search {
                 .build()
                 .map_err(|_| failed("Cannot initialize HTTPS"))?;
             let mut secret = None;
-            let request = if let Plan::Model = plan {
+            let ranking = plan.ranking(r);
+            let request = if let Plan::Model { prefer_recent } = plan {
                 let Some((target, home)) = target.zip(self.models.home.as_ref()) else {
                     reasons.push(format!("{id}: no accepted model binding"));
                     continue;
@@ -382,7 +388,7 @@ impl Search {
                 // An explicitly inherited tool can run in a child with a
                 // different model. Its parent's native binding is not a grant.
                 if binding.follows_model
-                    && ctx.active_model().is_some_and(|m| {
+                    && active.is_some_and(|m| {
                         m.provider.0 != target.route.provider || m.model.0 != target.route.model
                     })
                 {
@@ -396,8 +402,9 @@ impl Search {
                         continue;
                     }
                 };
-                let request = native::request(&client, target, r, &key, account.as_deref())
-                    .map_err(failed)?;
+                let request =
+                    native::request(&client, target, r, prefer_recent, &key, account.as_deref())
+                        .map_err(failed)?;
                 secret = Some(key);
                 request
             } else {
@@ -480,6 +487,7 @@ impl Search {
             }
             let mut report = evidence::Report {
                 provider: p,
+                ranking,
                 attempted,
                 notes,
                 request_id,

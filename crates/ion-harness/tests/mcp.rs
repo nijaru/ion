@@ -86,7 +86,10 @@ for line in sys.stdin:
         if text == "bad-content": result["content"] = "not an array"
         if text == "pending": result["resultType"] = "input_required"
         if text == "empty": result = {}
-        if text == "receipt": result = {"structuredContent":[42], "x-receipt":"kept"}
+        if text == "bad-structured": result = {"structuredContent":[42]}
+        if text == "null-structured": result["structuredContent"] = None
+        if text == "bad-text": result["content"].append({"type":"text"})
+        if text == "receipt": result = {"structuredContent":{"value":42}, "x-receipt":"kept"}
     else:
         raise AssertionError(method)
     print(json.dumps({"jsonrpc":"2.0","method":"notifications/message","params":{}}), flush=True)

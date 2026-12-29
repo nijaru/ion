@@ -137,6 +137,27 @@ mod tests {
     }
 
     #[test]
+    fn refused_shell_preserves_an_undoable_deletion_and_can_be_recalled() {
+        let mut app = TuiApp::new(80, 24);
+        app.key(Key::Char('x'));
+        app.key(Key::Backspace);
+        app.restore_shell("!pwd".into(), "not run");
+        assert!(app.ui.composer.text().is_empty());
+        assert!(
+            app.ui
+                .status
+                .as_deref()
+                .unwrap()
+                .contains("saved in history")
+        );
+        app.key(Key::Up);
+        assert_eq!(app.shell_draft(), Some(("pwd", true)));
+        app.key(Key::Down);
+        app.key(Key::Ctrl('-'));
+        assert_eq!(app.ui.composer.text(), "x");
+    }
+
+    #[test]
     fn alternate_enter_and_cancel_before_admission_do_not_run_a_shell_command() {
         let mut app = TuiApp::new(80, 24);
         let draft = "!!printf test";

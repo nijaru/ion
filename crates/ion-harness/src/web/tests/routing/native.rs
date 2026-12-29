@@ -247,11 +247,14 @@ async fn gemini_and_meta_extract_only_web_sources_and_reject_domain_filters() {
                 json!({"contents":[{"role":"user","parts":[{"text":"Prefer current sources. test"}]}],"tools":[{"google_search":{}}]})
             );
             assert!(text.contains("totalTokenCount=8") && text.contains("gem-1"));
+            assert!(text.contains("Applied: max_results, mode\n"));
         } else {
             assert_eq!(req.url().as_str(), "https://api.meta.ai/v1/responses");
             assert_eq!(req.headers()["authorization"], "Bearer sk-meta-secret");
             assert_eq!(payload(req)["include"], json!(["web_search_call.results"]));
             assert!(text.contains("retrieved"));
+            assert!(text.contains("ranking mode not supported"));
+            assert!(text.contains("Applied: max_results\n"));
         }
         let (calls, out) = script(
             &s,
@@ -304,6 +307,42 @@ async fn google_redirect_probes_are_deduplicated_bounded_and_never_carry_credent
     let text = out.unwrap().model_view;
     assert_eq!(text.matches("https://docs.org/a").count(), 1);
     assert!(text.contains(other) && text.contains(untrusted) && !text.contains("localhost"));
+}
+
+#[tokio::test]
+async fn inherited_explicit_route_survives_native_model_mismatch_without_duplicate_sends() {
+    let f = Fixture::new().await;
+    let search = f.search(&route("openai"), &["native", "openai"]);
+    let input = Request::parse(json!({"query":"test"})).unwrap();
+    for provider in ["openai", "google"] {
+        let active = ion_ai::ModelRef {
+            provider: ion_ai::ProviderId(provider.into()),
+            model: ion_ai::ModelId("test-model".into()),
+        };
+        let mut calls = Vec::new();
+        let start = Instant::now();
+        let err = search
+            .route(
+                &input,
+                &ctx(50000),
+                Some(&active),
+                start,
+                start + Duration::from_secs(60),
+                async |_, req| {
+                    calls.push(req);
+                    Ok(response(401, json!({})))
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string().contains("native: unsupported active model"),
+            provider == "google",
+            "{err}"
+        );
+        assert_eq!(calls.len(), 1, "{provider}: {err}");
+        assert_eq!(calls[0].url().host_str(), Some("api.openai.com"));
+    }
 }
 
 #[tokio::test]

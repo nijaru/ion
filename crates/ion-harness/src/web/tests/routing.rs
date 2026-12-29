@@ -97,6 +97,13 @@ async fn default_is_not_keyless_and_batch_schema_depends_on_configured_availabil
             .starts_with("No results")
     );
 }
+#[test]
+fn batch_limit_counts_query_characters_not_display_separators() {
+    let query = |n| json!({"query":["猫".repeat(n), "a", "b"]});
+    assert!(Request::parse(query(1998)).is_ok());
+    assert!(Request::parse(query(1999)).is_err());
+}
+
 #[tokio::test(start_paused = true)]
 async fn parallel_is_one_request_with_exact_product_and_policy() {
     for product in ["turbo", "fast", "basic", "advanced"] {
@@ -130,7 +137,8 @@ async fn parallel_is_one_request_with_exact_product_and_policy() {
         );
         let view = out.unwrap().model_view;
         assert!(
-            view.contains("Request ID: abc")
+            view.contains("Applied: max_results, mode, domains, date_range, batch, objective")
+                && view.contains("Request ID: abc")
                 && view.contains("one two")
                 && !view.contains("mock-secret")
         );
@@ -227,6 +235,26 @@ async fn deepseek_composes_inclusive_day_operators_and_counts_unicode() {
         );
     }
 }
+#[tokio::test(start_paused = true)]
+async fn deepseek_never_claims_a_ranking_mode_even_with_a_date_filter() {
+    let s = bind(&["deepseek"], true);
+    for mode in ["auto", "fresh", "keyword"] {
+        let input = json!({"query":"rust", "mode":mode, "date_range":{"from":"2025-01-01"}});
+        let (calls, out) = script(&s, input, vec![response(200, json!({"results":[]}))]).await;
+        assert_eq!(payload(&calls[0])["query"], "rust after:2024-12-31");
+        let view = out.unwrap().model_view;
+        assert!(
+            view.contains("Applied: max_results, date_range\n"),
+            "{view}"
+        );
+        assert_eq!(
+            view.contains("ranking mode not supported"),
+            mode != "auto",
+            "{view}"
+        );
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn recent_posts_are_explicit_not_a_general_fallback() {
     let s = bind(&["firecrawl", "x"], true);
@@ -474,7 +502,7 @@ async fn brave_spaces_starts_and_honors_multiple_windows() {
     .await;
     let q = params(&calls[0]);
     assert_eq!(q["q"], "(site:a.org OR site:b.org) rust -site:c.org");
-    assert_eq!(q["freshness"], "pm");
+    assert!(!q.contains_key("freshness"));
     assert_eq!(calls[0].headers()["x-subscription-token"], "mock-secret");
     let reply = http::Response::builder()
         .header("x-ratelimit-remaining", "0, 0")
@@ -485,6 +513,12 @@ async fn brave_spaces_starts_and_honors_multiple_windows() {
         .into();
     let result = script(&s, input.clone(), vec![reply]).await.1.unwrap();
     assert!(result.model_view.contains("0/200"));
+    assert!(result.model_view.contains("ranking mode not supported"));
+    assert!(
+        result
+            .model_view
+            .contains("Applied: max_results, domains\n")
+    );
     assert_eq!(start.elapsed(), Duration::from_secs(1));
     assert_eq!(
         script(&s, json!({"query":"a"}), vec![fire()]).await.0[0]

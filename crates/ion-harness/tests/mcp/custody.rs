@@ -31,7 +31,16 @@ async fn stdio_mismatched_id_invalidates_the_connection() {
 async fn malformed_call_results_are_not_success_or_replayed() {
     let dir = tempfile::tempdir().unwrap();
     let mcp = stdio(dir.path(), &[]);
-    let calls = ["bad-flag", "bad-content", "pending", "empty", "receipt"];
+    let calls = [
+        "bad-flag",
+        "bad-content",
+        "pending",
+        "empty",
+        "bad-structured",
+        "null-structured",
+        "bad-text",
+        "receipt",
+    ];
     let attempts = calls.iter().map(|id| batch(vec![echo(id, id)])).collect();
     let (rt, _) = runtime(vec![mcp.search_tool()], attempts);
     let session = rt.open_or_create(dir.path().join("ion.db")).await.unwrap();
@@ -47,14 +56,14 @@ async fn malformed_call_results_are_not_success_or_replayed() {
         } if tool == ECHO => Some((status, model_view, artifact)),
         _ => None,
     });
-    for id in &calls[..4] {
+    for id in &calls[..calls.len() - 1] {
         let (status, view, _) = results.next().unwrap();
         assert_eq!(*status, ToolStatus::Unknown, "{id}: {view}");
         assert!(view.contains("invalid MCP tools/call result"), "{view}");
     }
     let (status, view, artifact) = results.next().unwrap();
     assert_eq!(*status, ToolStatus::Ok);
-    assert_eq!(view, "[42]");
+    assert_eq!(view, r#"{"value":42}"#);
     let raw = session
         .history()
         .unwrap()

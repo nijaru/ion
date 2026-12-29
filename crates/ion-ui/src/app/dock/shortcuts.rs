@@ -15,6 +15,7 @@ fn line_limit(kind: &MenuScreen, w: u16, h: u16) -> u16 {
             36..72 => limit.min(3),
             _ => limit.min(2),
         },
+        MenuScreen::SearchProviders(_) => limit.min(2),
         MenuScreen::Thinking if w >= 44 => limit.min(2),
         MenuScreen::Prompts if w >= 38 => 1,
         _ if w >= 44 => 1,
@@ -131,7 +132,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         Agents if choice.is_some() => &[select, &hint(Key::Right), exit],
         ControlInput => &[select, exit],
         Question(_) | Review(_) => &["↑↓ choose", select, scroll, exit],
-        SearchProviders(_) => &[select, reorder, save, exit],
+        SearchProviders(_) => &[select, save, exit, reorder],
         Settings
             if matches!(
                 choice,

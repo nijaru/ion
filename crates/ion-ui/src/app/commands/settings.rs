@@ -9,6 +9,13 @@ use crate::display::{margin, width};
 use crate::list::{SettingValue, SettingsRow, paint_settings};
 use crate::{Action, PickerRow, ToolSetting, TuiApp, TuiHost, UiPrefs};
 
+pub(super) enum SearchEdit {
+    Save,
+    Add,
+    Remove(usize),
+    Swap(usize, usize),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::app) enum Setting {
     Tool(ToolSetting),
@@ -336,8 +343,7 @@ impl TuiApp {
         self.session.actions.push_back(Action::SaveUiPrefs(prefs));
     }
 
-    pub(super) fn edit_search(&mut self, key: crate::Key) {
-        use crate::app::keys::{MOVE_DOWN, MOVE_UP, SAVE};
+    pub(super) fn edit_search(&mut self, edit: SearchEdit) {
         let Some(menu) = &mut self.session.menu else {
             return;
         };
@@ -347,35 +353,33 @@ impl TuiApp {
         let Some(saved) = &self.ui.search_settings else {
             return;
         };
-        if key == SAVE {
-            match SearchSettings::new(draft.clone()) {
-                Err(err) => menu.warning = Some(err.into()),
-                Ok(settings) => {
-                    if settings != saved.settings {
-                        self.session.actions.push_back(Action::SetSearch(settings))
+        let selected = menu.picker.selected().map(|row| row.id.clone());
+        match edit {
+            SearchEdit::Save => {
+                match SearchSettings::new(draft.clone()) {
+                    Err(err) => menu.warning = Some(err.into()),
+                    Ok(settings) => {
+                        if settings != saved.settings {
+                            self.session.actions.push_back(Action::SetSearch(settings))
+                        }
+                        self.return_menu();
                     }
-                    self.return_menu();
                 }
+                return;
             }
-            return;
-        }
-        let Some(Choice::SearchRoute(route)) = menu.available_choice().cloned() else {
-            return;
-        };
-        let MenuScreen::SearchProviders(draft) = &mut menu.screen else {
-            return;
-        };
-        match (key, draft.iter().position(|r| r == &route)) {
-            (MOVE_UP, Some(i)) if i > 0 => draft.swap(i, i - 1),
-            (MOVE_DOWN, Some(i)) if i + 1 < draft.len() => draft.swap(i, i + 1),
-            (MOVE_UP | MOVE_DOWN, _) => return,
-            (_, Some(i)) => {
+            SearchEdit::Swap(i, j) => draft.swap(i, j),
+            SearchEdit::Remove(i) => {
                 draft.remove(i);
             }
-            (_, None) => draft.push(route.clone()),
+            SearchEdit::Add => {
+                let Some(Choice::SearchRoute(route)) = &selected else {
+                    return;
+                };
+                draft.push(route.clone());
+            }
         }
         menu.all_rows = route_rows(draft, saved);
-        menu.filter(Some(Choice::SearchRoute(route)));
+        menu.filter(selected);
     }
 }
 

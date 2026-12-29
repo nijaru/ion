@@ -1,5 +1,7 @@
 use super::{
-    failed, public_url,
+    failed,
+    providers::Ranking,
+    public_url,
     search::{Mode, Request, instant},
 };
 use crate::config::SearchProvider as Provider;
@@ -56,6 +58,7 @@ impl Hit {
 }
 pub(super) struct Report {
     pub provider: Provider,
+    pub ranking: Ranking,
     pub attempted: Vec<&'static str>,
     pub notes: Vec<String>,
     pub request_id: Option<String>,
@@ -138,22 +141,13 @@ impl Report {
             self.notes
                 .push("Could not verify publication dates of undated results".into())
         }
-        if r.objective.is_some()
-            && !(p.batch() || matches!(p, Provider::ExaAuto | Provider::ExaLite))
-        {
+        if r.objective.is_some() && !self.ranking.objective {
             self.notes
                 .push("Ranking objective not supported by this provider".into())
         }
-        if matches!(
-            (p, &r.mode),
-            (Provider::Firecrawl, Mode::Keyword | Mode::Fresh)
-                | (Provider::DeepSeek, Mode::Keyword)
-                | (Provider::X, Mode::Fresh)
-        ) || (p.is_model() && r.mode != Mode::Auto)
-            || (p == Provider::DeepSeek && r.mode == Mode::Fresh && from.is_none())
-        {
+        if r.mode != Mode::Auto && !self.ranking.mode {
             self.notes
-                .push("Requested ranking mode not guaranteed".into())
+                .push("Requested ranking mode not supported by this provider".into())
         }
         if p == Provider::DeepSeek
             && [&r.date_range.from, &r.date_range.to]
@@ -243,7 +237,7 @@ impl Report {
             }
         }
         let mut applied = vec!["max_results"];
-        if self.provider != Provider::Firecrawl {
+        if self.ranking.mode {
             applied.push("mode")
         }
         if r.has_domains() {
@@ -258,10 +252,7 @@ impl Report {
         if r.query.len() > 1 {
             applied.push("batch")
         }
-        if r.objective.is_some()
-            && (self.provider.batch()
-                || matches!(self.provider, Provider::ExaAuto | Provider::ExaLite))
-        {
+        if self.ranking.objective {
             applied.push("objective")
         }
         add(format!("\nApplied: {}", applied.join(", ")));

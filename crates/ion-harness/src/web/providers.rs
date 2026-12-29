@@ -22,19 +22,38 @@ pub(super) mod native;
 mod parallel;
 mod x;
 
+pub(super) struct Ranking {
+    pub mode: bool,
+    pub objective: bool,
+}
+
 pub(super) enum Plan {
-    Model,
+    Model { prefer_recent: bool },
     Get(Url),
     Post(&'static str, Value),
 }
 impl Plan {
+    pub fn ranking(&self, r: &Request) -> Ranking {
+        // Parallel and Exa combine both hints into the outgoing objective.
+        let objective = matches!(self, Self::Post(_, body) if body.get("objective").is_some());
+        Ranking {
+            mode: matches!(
+                self,
+                Self::Model {
+                    prefer_recent: true
+                }
+            ) || (objective && r.mode != super::search::Mode::Auto),
+            objective: objective && r.objective.is_some(),
+        }
+    }
+
     pub fn request(
         self,
         client: &Client,
         key: Option<&(&'static str, HeaderValue)>,
     ) -> RequestBuilder {
         let request = match self {
-            Self::Model => unreachable!("model requests need a bound connection"),
+            Self::Model { .. } => unreachable!("model requests need a bound connection"),
             Self::Get(url) => client.get(url),
             Self::Post(url, body) => client.post(url).json(&body),
         };

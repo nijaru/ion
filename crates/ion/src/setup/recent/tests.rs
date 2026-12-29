@@ -212,6 +212,35 @@ fn continue_does_not_skip_an_incompatible_newest_root() {
 }
 
 #[test]
+fn incompatible_root_tied_for_latest_blocks_continue_in_either_filename_order() {
+    let (_temp, home) = home();
+    let dir = home.sessions();
+    let good = dir.join("middle.db");
+    named(&good, "good", home.path());
+    Connection::open(&good)
+        .unwrap()
+        .execute("UPDATE meta SET last_activity_ms=1234", [])
+        .unwrap();
+    for name in ["a.db", "z.db"] {
+        let bad = dir.join(name);
+        named(&bad, "bad", home.path());
+        Connection::open(&bad)
+            .unwrap()
+            .execute(
+                "UPDATE meta SET last_activity_ms=1234, format_version=-1",
+                [],
+            )
+            .unwrap();
+        let err = latest(&dir, home.path()).unwrap_err().to_string();
+        assert!(
+            err.contains(name) && err.contains("unsupported journal format -1"),
+            "{err}"
+        );
+        fs::remove_file(bad).unwrap();
+    }
+}
+
+#[test]
 fn uncached_discovery_failure_blocks_continue_but_not_explicit_selection() {
     let (_temp, home) = home();
     let dir = home.sessions();

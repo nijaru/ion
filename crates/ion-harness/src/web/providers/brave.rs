@@ -1,4 +1,3 @@
-use super::super::search::Mode;
 use super::{Hit, Plan, Request, quota_field, text};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
@@ -19,9 +18,6 @@ pub(super) fn plan(r: &Request) -> Result<Plan, &'static str> {
     url.query_pairs_mut()
         .append_pair("q", &terms.join(" "))
         .append_pair("count", &r.max_results.to_string());
-    if r.mode == Mode::Fresh {
-        url.query_pairs_mut().append_pair("freshness", "pm");
-    }
     Ok(Plan::Get(url))
 }
 pub(super) fn hit(row: &Value) -> Hit {

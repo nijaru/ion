@@ -818,6 +818,69 @@ fn settings_pages_use_the_new_height_before_a_resize_repaints() {
 }
 
 #[test]
+fn search_disclosure_and_shortcuts_follow_the_highlight_at_desktop_and_phone_sizes() {
+    for (w, h) in [(100, 32), (48, 20)] {
+        let mut app = TuiApp::new(w, h);
+        app.set_mode(Mode::Fullscreen);
+        app.ui.search_settings = Some(ion_harness::SearchStatus::default());
+        app.ui.composer.insert("/settings");
+        app.submit_command();
+        app.change_setting(crate::app::commands::Setting::SearchProviders, None);
+        let mut out = ShadowDiff::new(Vec::new());
+        let mut check = |app: &mut TuiApp, label: &str, exit: &str, reorder: bool| {
+            app.render(Instant::now(), &mut out).unwrap();
+            let layout = app.dock_layout();
+            let frame = out.shadow().unwrap();
+            let Body::Picker {
+                list, description, ..
+            } = layout.dock.unwrap().body
+            else {
+                panic!()
+            };
+            assert!(
+                list.clone()
+                    .map(|y| row(frame, y))
+                    .any(|s| s.contains('›') && s.contains(label)),
+                "{w} {label}: {:?}",
+                list.map(|y| row(frame, y)).collect::<Vec<_>>()
+            );
+            assert_eq!(description.len(), if w == 48 { 2 } else { 1 });
+            let notice = description
+                .map(|y| row(frame, y).trim().to_owned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(
+                notice,
+                "Each fallback may receive the query and incur charges."
+            );
+            let hints = layout.footer.map(|y| row(frame, y)).collect::<Vec<_>>();
+            assert!(
+                hints[0].contains(exit) && hints[0].contains("Ctrl+S save"),
+                "{hints:?}"
+            );
+            assert_eq!(hints.len(), if w == 48 && reorder { 2 } else { 1 });
+            assert_eq!(
+                hints.last().unwrap().contains("Alt+↑↓ reorder"),
+                reorder,
+                "{hints:?}"
+            );
+        };
+        check(&mut app, "1. Native", "Esc back", false);
+        let key = |app: &mut TuiApp, k| app.step(TermEvent::Key(k), None).unwrap();
+        for c in "firecrawl".chars() {
+            key(&mut app, Key::Char(c));
+        }
+        check(&mut app, "+ Firecrawl", "Esc clear", false);
+        key(&mut app, Key::Enter);
+        check(&mut app, "2. Firecrawl", "Esc clear", true);
+        key(&mut app, crate::app::keys::MOVE_UP);
+        check(&mut app, "1. Firecrawl", "Esc clear", true);
+        key(&mut app, Key::Escape);
+        check(&mut app, "1. Firecrawl", "Esc back", true);
+    }
+}
+
+#[test]
 fn settings_filter_by_section_without_toggling() {
     for (query, count, first) in [
         ("tools", 5, "Code Mode"),

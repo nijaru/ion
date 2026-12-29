@@ -345,14 +345,54 @@ impl Client {
 fn complete_call(val: &Value) -> bool {
     if val.get("resultType").is_some_and(|kind| kind != "complete")
         || val.get("isError").is_some_and(|flag| !flag.is_boolean())
+        || val
+            .get("structuredContent")
+            .is_some_and(|data| !data.is_object())
     {
         return false;
     }
     match val.get("content") {
-        Some(Value::Array(blocks)) => blocks.iter().all(|block| block["type"].is_string()),
+        Some(Value::Array(blocks)) => blocks.iter().all(valid_block),
         Some(_) => false,
         None => val.get("structuredContent").is_some(),
     }
+}
+
+fn valid_block(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("text") => block["text"].is_string(),
+        Some("image" | "audio") => block["data"].is_string() && block["mimeType"].is_string(),
+        Some("resource_link") => block["uri"].is_string() && block["name"].is_string(),
+        Some("resource") => {
+            let resource = &block["resource"];
+            resource["uri"].is_string()
+                && (resource["text"].is_string() || resource["blob"].is_string())
+        }
+        // Keep extension blocks in the artifact even if we cannot display them.
+        Some(kind) => !kind.trim().is_empty(),
+        None => false,
+    }
+}
+
+#[test]
+fn recognized_blocks_require_their_payload_fields() {
+    for block in [
+        json!({"type":"text","text":42}),
+        json!({"type":"image","data":"YWJj"}),
+        json!({"type":"audio","mimeType":"audio/wav"}),
+        json!({"type":"resource_link","uri":"docs://guide"}),
+        json!({"type":"resource","resource":{"text":"notes"}}),
+        json!({"type":"resource","resource":{"uri":"docs://guide","blob":false}}),
+    ] {
+        assert!(!complete_call(&json!({"content":[block]})), "{block}");
+    }
+    assert!(complete_call(&json!({"content":[
+        {"type":"resource_link","uri":"docs://guide","name":"Guide"},
+        {"type":"resource","resource":{"uri":"docs://guide","text":"notes"}},
+        {"type":"resource","resource":{"uri":"docs://guide","blob":"YWJj"}},
+        {"type":"audio","mimeType":"audio/wav","data":"YWJj"},
+        {"type":"extension"}
+    ]})));
 }
 
 fn unobserved(err: impl std::fmt::Display) -> ToolError {
