@@ -68,12 +68,17 @@ For HTML, `format: "html"` returns the cleaned region by default. Add
 before citing a page: even HTTP 200 can return a login or bot challenge.
 
 PDF and OOXML Office files (`.docx`, `.pptx`, `.xlsx`) support Markdown and
-text, not HTML. Ion extracts embedded text locally, without OCR or formula
-evaluation. Encrypted PDFs and legacy binary Office files aren't supported.
-Extraction stops at 2 MiB of text or 50 pages, slides or sheets. Workbooks
-also stop at 2,000 rows or 20,000 cells total. A warning means later content
-isn't in the snapshot. Office archives with more than 256 entries or required
-XML over 2 MiB per part or 4 MiB total are rejected.
+text, not HTML. Ion reads PDF page text, Word body text, slide text and
+spreadsheet values locally. It doesn't run OCR, read text inside PDF form
+objects or evaluate formulas. Formula cells without cached results appear
+blank. Encrypted PDFs and legacy binary Office files aren't supported.
+
+Check warnings for skipped pages or slides and missing values. Page and slide
+labels keep their original positions. Extraction stops at 2 MiB of text or 50
+pages, slides or sheets. Workbooks also stop at 2,000 rows or 20,000 cells
+total. A continuation pages through the snapshot; it can't recover content
+beyond an extraction limit. Office archives with more than 256 entries or
+required XML over 2 MiB per part or 4 MiB total are rejected.
 
 ## Code Mode
 

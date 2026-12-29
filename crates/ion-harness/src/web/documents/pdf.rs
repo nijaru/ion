@@ -28,6 +28,7 @@ pub(super) fn extract(
         lopdf::Error::InvalidPassword | lopdf::Error::Decryption(_) => failed(ENCRYPTED),
         _ => failed("Malformed PDF document or PDF stream limit exceeded"),
     })?;
+    check_cancel(cancel)?;
     if doc.was_encrypted() || doc.trailer.has(b"Encrypt") {
         return Err(failed(ENCRYPTED));
     }
@@ -42,22 +43,25 @@ pub(super) fn extract(
     for (i, id) in doc.page_iter().enumerate() {
         check_cancel(cancel)?;
         if i == MAX_PAGES {
-            out.warning = Some("PDF truncated at the 50 page limit");
+            out.stop("PDF truncated at the 50 page limit");
             break;
         }
         let start = out.text.len();
-        out.heading(&format!("Page {}", i + 1));
+        if !out.heading(&format!("Page {}", i + 1)) {
+            break;
+        }
         let body = out.text.len();
         page(&doc, id, &mut out, cancel)?;
         // Don't let generated page labels make a scanned document look readable.
         let text = sanitize(&out.text[body..]);
         if text.trim().is_empty() {
             out.text.truncate(start);
+            out.notice("Some PDF pages yielded no text and were skipped; images require OCR");
         } else {
             out.text.truncate(body);
             out.text.push_str(text.trim());
         }
-        if out.warning.is_some() {
+        if out.stopped() {
             break;
         }
     }
@@ -82,44 +86,60 @@ fn page(
     let bytes = doc
         .get_page_content_with_limit(id, MAX_STREAM)
         .map_err(invalid)?;
-    let content = Content::decode(&bytes).map_err(invalid)?;
+    check_cancel(cancel)?;
     let fonts = doc.get_page_fonts(id).map_err(invalid)?;
     let mut encodings = BTreeMap::new();
     let mut current = None;
-    for op in &content.operations {
+    let mut saved = Vec::new();
+    let mut line_break = false;
+    // Decode one operation at a time: a long vector drawing need not stay in
+    // memory, and cancellation or an output cut can stop the decoder early.
+    for op in Content::decode_iter(&bytes) {
         check_cancel(cancel)?;
-        if out.warning.is_some() {
-            break;
-        }
+        let op = op.map_err(invalid)?;
         match op.operator.as_str() {
+            // The selected font belongs to the graphics state, even across BT/ET.
+            "q" => {
+                if saved.len() == 256 {
+                    return Err(failed("PDF page exceeds the graphics state nesting limit"));
+                }
+                saved.push(current);
+            }
+            "Q" => current = saved.pop().flatten(),
             "Tf" => {
-                let name = op.operands.first().and_then(|o| o.as_name().ok());
-                current = None;
-                if let Some(name) = name
-                    && let Some(font) = fonts.get(name)
+                let font = op
+                    .operands
+                    .first()
+                    .and_then(|o| o.as_name().ok())
+                    .and_then(|name| fonts.get_key_value(name));
+                current = font.map(|(name, _)| name.as_slice());
+                if let Some((name, font)) = font
+                    && !encodings.contains_key(name.as_slice())
                 {
-                    if !encodings.contains_key(name) {
-                        if encodings.len() == 64 {
-                            return Err(failed("PDF page exceeds the font limit"));
-                        }
-                        let encoding = font
-                            .get_font_encoding_with_limit(doc, 512 << 10)
-                            .map_err(invalid)?;
-                        encodings.insert(name, encoding);
+                    if encodings.len() == 64 {
+                        return Err(failed("PDF page exceeds the font limit"));
                     }
-                    current = encodings.get(name);
+                    let encoding = font
+                        .get_font_encoding_with_limit(doc, 512 << 10)
+                        .map_err(invalid)?;
+                    encodings.insert(name.as_slice(), encoding);
                 }
             }
-            "T*" | "ET" | "Td" | "TD" | "Tm" => {
-                if !out.text.ends_with('\n') {
-                    out.push("\n");
-                }
+            "T*" | "ET" | "Tm" => line_break = true,
+            "Td" | "TD" => {
+                line_break |= op.operands.get(1).and_then(|o| o.as_float().ok()) != Some(0.0);
             }
             "Tj" | "TJ" | "'" | "\"" => {
-                let Some(encoding) = current else { continue };
-                if matches!(op.operator.as_str(), "'" | "\"") && !out.text.ends_with('\n') {
+                let Some(encoding) = current.and_then(|name| encodings.get(name)) else {
+                    out.notice("Some PDF text was skipped because its font could not be resolved");
+                    continue;
+                };
+                if (line_break || matches!(op.operator.as_str(), "'" | "\""))
+                    && !out.text.ends_with('\n')
+                {
                     out.push("\n");
                 }
+                line_break = false;
                 let Some(value) = op.operands.last() else {
                     continue;
                 };
@@ -128,11 +148,12 @@ fn page(
                     _ => std::slice::from_ref(value),
                 };
                 for item in operands {
-                    if out.warning.is_some() {
-                        break;
+                    check_cancel(cancel)?;
+                    if out.stopped() {
+                        return Ok(());
                     }
                     if let Object::String(bytes, _) = item {
-                        show(encoding, bytes, out)?;
+                        show(encoding, bytes, out, cancel)?;
                     } else if match item {
                         Object::Integer(spacing) => *spacing < -100,
                         Object::Real(spacing) => *spacing < -100.0,
@@ -144,19 +165,28 @@ fn page(
             }
             _ => {}
         }
+        if out.stopped() {
+            break;
+        }
     }
     Ok(())
 }
 
-fn show(encoding: &Encoding<'_>, bytes: &[u8], out: &mut Output) -> Result<(), ToolError> {
+fn show(
+    encoding: &Encoding<'_>,
+    bytes: &[u8],
+    out: &mut Output,
+    cancel: &CancellationToken,
+) -> Result<(), ToolError> {
     // A single code can map to hundreds of UTF-16 bytes. Bound the temporary
     // decode buffer even for a very long string in a single Tj operation.
     for chunk in bytes.chunks(4096) {
+        check_cancel(cancel)?;
         let text = encoding
             .bytes_to_string(chunk)
             .map_err(|_| failed("Unsupported PDF font encoding"))?;
         out.push(&text);
-        if out.warning.is_some() {
+        if out.stopped() {
             break;
         }
     }

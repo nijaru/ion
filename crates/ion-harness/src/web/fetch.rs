@@ -117,6 +117,8 @@ impl Fetch {
                     request,
                 )
                 .await?;
+                // A ready response can finish in the same poll as cancellation.
+                crate::file::check_cancel(&ctx.cancel)?;
                 self.store.retain(doc, ctx.session_id())?
             };
             view::render(&snapshot, &r, ctx.byte_budget.min(48_000), start)
@@ -211,4 +213,22 @@ async fn download(
         });
     }
     Err(failed("Too many redirects"))
+}
+
+#[tokio::test]
+async fn dropping_parse_signals_the_running_worker_without_cancelling_its_parent() {
+    let ctx = ToolContext::new(Default::default(), Default::default(), 1024);
+    let (started, running) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let worker = tokio::select! {
+        Ok(Ok(token)) = tokio::task::spawn_blocking(move || running.recv()) => token,
+        _ = parse(&ctx, move |cancel| {
+            let _ = started.send(cancel.clone());
+            let _ = held.recv();
+            Err(ToolError::Cancelled)
+        }) => panic!("worker must still be waiting for release"),
+    };
+    assert!(worker.is_cancelled());
+    assert!(!ctx.cancel.is_cancelled());
+    drop(release);
 }

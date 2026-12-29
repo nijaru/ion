@@ -90,12 +90,18 @@ impl Method {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Warning {
+    Notice(&'static str),
+    Truncated(&'static str),
+}
+
 pub(super) struct Extraction {
     pub method: Method,
     pub title: String,
     pub content: String,
     // Keep only the most specific warning, never page-supplied diagnostic text.
-    pub warning: Option<&'static str>,
+    pub warning: Option<Warning>,
 }
 
 impl Extraction {

@@ -3,7 +3,7 @@ use super::{
     failed,
     fetch::{Format, Request},
     invalid,
-    snapshot::Snapshot,
+    snapshot::{Snapshot, Warning},
 };
 use chrono::SecondsFormat;
 use ion_agent::{ToolError, ToolOutput};
@@ -229,7 +229,7 @@ pub(super) fn render(
         header.push_str("\nTitle: ");
         header.push_str(&extraction.title);
     }
-    if let Some(warning) = extraction.warning {
+    if let Some(Warning::Notice(warning) | Warning::Truncated(warning)) = extraction.warning {
         header.push_str("\nWarning: ");
         header.push_str(warning);
     }
@@ -301,7 +301,8 @@ pub(super) fn render(
     Ok(ToolOutput {
         model_view: header,
         evidence: ToolEvidence::summary(summary),
-        truncated: more,
+        // Only paging has a continuation. An extraction cut is permanent.
+        truncated: more || matches!(extraction.warning, Some(Warning::Truncated(_))),
         ..Default::default()
     })
 }

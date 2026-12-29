@@ -527,6 +527,26 @@ async fn textual_application_types_are_plain_extractions_not_binary_media() {
     }
 }
 
+#[tokio::test]
+async fn cancellation_during_a_ready_download_prevents_snapshot_publication() {
+    let context = ctx(1024);
+    let result = Fetch::default()
+        .run(
+            serde_json::from_value(json!({"url":URL})).unwrap(),
+            &context,
+            async |_, _| {
+                context.cancel.cancel();
+                Ok(http::Response::builder()
+                    .header("content-type", "text/plain")
+                    .body("ready")
+                    .unwrap()
+                    .into())
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(ToolError::Cancelled)));
+}
+
 #[tokio::test(start_paused = true)]
 async fn deadlines_schema_and_readability() {
     let tools = ToolCatalog::new([WebTools::default().fetch()]).unwrap();

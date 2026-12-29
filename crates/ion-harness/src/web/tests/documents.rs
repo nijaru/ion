@@ -42,6 +42,14 @@ async fn error(mime: &str, bytes: Vec<u8>) -> String {
 }
 
 fn pdf(pages: &[&str], password: Option<&str>) -> Vec<u8> {
+    let streams = pages
+        .iter()
+        .map(|text| format!("BT /F1 12 Tf 20 200 Td ({text}) Tj ET"))
+        .collect::<Vec<_>>();
+    pdf_streams(&streams, password)
+}
+
+fn pdf_streams(pages: &[String], password: Option<&str>) -> Vec<u8> {
     let mut doc = Document::with_version("1.5");
     let tree = doc.new_object_id();
     let cmap = doc.add_object(Stream::new(dictionary! {}, format!("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
@@ -52,13 +60,16 @@ fn pdf(pages: &[&str], password: Option<&str>) -> Vec<u8> {
         "Encoding" => "WinAnsiEncoding", "ToUnicode" => cmap,
     });
     let mut kids = Vec::new();
-    for text in pages {
-        let body = format!("BT /F1 12 Tf 20 200 Td ({text}) Tj ET");
-        let stream = doc.add_object(Stream::new(dictionary! {}, body.into_bytes()));
+    let plain = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    for body in pages {
+        let stream = doc.add_object(Stream::new(dictionary! {}, body.as_bytes().to_vec()));
         let page = doc.add_object(dictionary! {
             "Type" => "Page", "Parent" => tree, "Contents" => stream,
             "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
-            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font, "F2" => plain } },
         });
         kids.push(Object::Reference(page));
     }
@@ -173,6 +184,49 @@ async fn pdf_errors_do_not_publish_empty_or_encrypted_pages() {
 }
 
 #[tokio::test]
+async fn pdf_graphics_state_restores_font_and_horizontal_moves_keep_words_together() {
+    let bytes = pdf_streams(
+        &["BT /F2 12 Tf 20 200 Td (Hel) Tj 16 0 Td (lo) Tj ET \
+         q BT /F1 12 Tf (other) Tj ET Q BT (a@b) Tj ET"
+            .into()],
+        None,
+    );
+    let out = download(&Fetch::default(), json!({"url":URL}), BINARY, bytes)
+        .await
+        .unwrap();
+    assert!(
+        out.model_view.ends_with("Hello\nother\na@b"),
+        "{}",
+        out.model_view
+    );
+}
+
+#[tokio::test]
+async fn mixed_pdf_warns_on_every_view_without_renumbering_or_stopping() {
+    let tool = Fetch::default();
+    let bytes = pdf(&["First", "", "Last"], None);
+    let first = download(&tool, json!({"url":URL, "limit":2}), BINARY, bytes)
+        .await
+        .unwrap();
+    let mut next = cursor(&first);
+    next["limit"] = json!(100);
+    let rest = page(&tool, next.clone()).await.unwrap();
+    assert!(
+        rest.model_view
+            .ends_with(" Page 1\nFirst\n\n## Page 3\nLast")
+    );
+    next["find"] = json!("Last");
+    let hits = page(&tool, next).await.unwrap();
+    for view in [first, rest, hits] {
+        assert!(
+            view.model_view.contains("Warning: Some PDF pages"),
+            "{}",
+            view.model_view
+        );
+    }
+}
+
+#[tokio::test]
 async fn pdf_page_limit_warns_and_stops() {
     let mut pages = vec!["body"; 50];
     pages.push("omitted");
@@ -185,7 +239,33 @@ async fn pdf_page_limit_warns_and_stops() {
     .await
     .unwrap();
     assert!(out.model_view.contains("Warning: PDF truncated"));
+    assert!(out.truncated);
+    assert!(!out.model_view.contains("Continue with web_fetch:"));
+    assert!(!out.evidence.preview().unwrap().contains("more available"));
     assert!(out.model_view.ends_with("## Page 50\nbody"));
+}
+
+#[tokio::test]
+async fn exact_pdf_text_limit_does_not_charge_a_trailing_line_break() {
+    // The test font maps each @ to 128 x's. The final ET isn't content.
+    let size = 2 << 20;
+    let body = size - "## Page 1\n".len();
+    let text = "@".repeat(body / 128) + &"x".repeat(body % 128);
+    let tool = Fetch::default();
+    let first = download(&tool, json!({"url":URL}), BINARY, pdf(&[&text], None))
+        .await
+        .unwrap();
+    assert!(
+        first
+            .model_view
+            .contains(&format!("Total extracted bytes: {size}"))
+    );
+    assert!(!first.model_view.contains("Warning:"));
+    let mut args = cursor(&first);
+    args["offset"] = json!(size - 1);
+    let last = page(&tool, args).await.unwrap();
+    assert!(last.model_view.ends_with("\n\nx"));
+    assert!(!last.truncated);
 }
 
 #[tokio::test]
@@ -241,9 +321,56 @@ async fn check_office(mime: &str, bytes: Vec<u8>, expected: &str, needle: &str) 
 }
 
 #[tokio::test]
+async fn office_rejects_html_and_keeps_sanitized_byte_offsets_in_text_mode() {
+    let bytes = office(&[(
+        "word/document.xml",
+        "<p><pPr><pStyle val='Heading1'/></pPr><r><t>A&#x202e;🦀&#13;&#10;B</t></r></p>",
+    )]);
+    let tool = Fetch::default();
+    assert!(matches!(
+        download(
+            &tool,
+            json!({"url":URL,"format":"html","readable":false}),
+            DOCX,
+            bytes.clone()
+        )
+        .await,
+        Err(ToolError::InvalidArgs(_))
+    ));
+    let size = bytes.len();
+    let out = download(
+        &tool,
+        json!({"url":URL,"format":"text","limit":3}),
+        DOCX,
+        bytes,
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.model_view
+            .contains(&format!("Bytes read: {size} · Total extracted bytes: 8"))
+    );
+    assert!(out.model_view.ends_with("A🦀\n"));
+    let mut args = cursor(&out);
+    assert_eq!(args["offset"], 6);
+    assert!(
+        page(&tool, args.clone())
+            .await
+            .unwrap()
+            .model_view
+            .ends_with("B\n")
+    );
+    args["format"] = json!("markdown");
+    assert!(matches!(
+        page(&tool, args).await,
+        Err(ToolError::InvalidArgs(_))
+    ));
+}
+
+#[tokio::test]
 async fn word_paragraphs_headings_breaks_tabs_and_tables() {
     let doc = "<w:document xmlns:w='urn:word'><w:body>
-        <w:p><w:pPr><w:pStyle w:val='Heading2'/></w:pPr><w:r><w:t>Summary</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val='Heading2'/><w:tabs><w:tab w:val='left' w:pos='720'/></w:tabs></w:pPr><w:r><w:t>Summary</w:t></w:r></w:p>
         <w:p><w:r><w:t>A&#x2066;</w:t><w:tab/><w:t>B</w:t><w:br/><w:t>C</w:t></w:r></w:p>
         <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Alpha</w:t></w:r></w:p></w:tc>
         <w:tc><w:p><w:r><w:t>Beta</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
@@ -279,6 +406,117 @@ async fn presentations_use_numeric_slide_order_even_with_generic_mime() {
 }
 
 #[tokio::test]
+async fn presentation_uses_list_order_and_omits_unreferenced_parts() {
+    let bytes = office(&[
+        (
+            "ppt/presentation.xml",
+            "<p:presentation xmlns:p='urn:p' xmlns:r='urn:r'><p:sldIdLst><p:sldId id='257' r:id='b'/><p:sldId id='256' r:id='a'/></p:sldIdLst></p:presentation>",
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            "<Relationships><Relationship Id='a' Target='slides/slide1.xml'/><Relationship Id='b' Target='/ppt/slides/slide3.xml'/></Relationships>",
+        ),
+        ("ppt/slides/slide1.xml", "<p><t>Second</t></p>"),
+        ("ppt/slides/slide2.xml", "<p><t>Unused</t></p>"),
+        ("ppt/slides/slide3.xml", "<p><t>First</t></p>"),
+    ]);
+    let out = download(&Fetch::default(), json!({"url":URL}), BINARY, bytes)
+        .await
+        .unwrap();
+    assert!(
+        out.model_view
+            .ends_with("## Slide 1\nFirst\n\n## Slide 2\nSecond\n"),
+        "{}",
+        out.model_view
+    );
+    assert!(!out.model_view.contains("Unused"));
+}
+
+#[tokio::test]
+async fn generated_office_headings_are_not_reported_as_readable_text() {
+    for part in [
+        ("ppt/slides/slide1.xml", "<p><t>&#x202e;</t></p>"),
+        (
+            "word/document.xml",
+            "<p><pPr><pStyle val='Heading1'/></pPr><r><t> </t></r></p>",
+        ),
+    ] {
+        assert!(
+            error(BINARY, office(&[part]))
+                .await
+                .contains("No extractable text")
+        );
+    }
+    let bytes = office(&[
+        (
+            "xl/workbook.xml",
+            "<workbook><sheets><sheet name='A'/></sheets></workbook>",
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            "<worksheet><sheetData/></worksheet>",
+        ),
+    ]);
+    let out = download(&Fetch::default(), json!({"url":URL}), XLSX, bytes)
+        .await
+        .unwrap();
+    assert!(
+        out.model_view
+            .contains("Warning: Some sheets yielded no cell values")
+    );
+    assert!(!out.truncated);
+}
+
+#[tokio::test]
+async fn workbook_does_not_guess_missing_relationships() {
+    let bytes = office(&[
+        (
+            "xl/workbook.xml",
+            "<workbook xmlns:r='urn:r'><sheets><sheet name='Other' r:id='missing'/></sheets></workbook>",
+        ),
+        ("xl/_rels/workbook.xml.rels", "<Relationships/>"),
+        (
+            "xl/worksheets/sheet1.xml",
+            "<worksheet><sheetData><row><c><v>42</v></c></row></sheetData></worksheet>",
+        ),
+    ]);
+    assert!(error(XLSX, bytes).await.contains("Malformed"));
+}
+
+#[tokio::test]
+async fn workbook_warns_about_uncached_formulas_and_keeps_later_cells() {
+    let bytes = office(&[
+        (
+            "xl/workbook.xml",
+            "<workbook><sheets><sheet name='表'/></sheets></workbook>",
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            "<worksheet><sheetData><row><c><f>1+1</f><v/></c><c><f>2+2</f><v>4</v></c></row></sheetData></worksheet>",
+        ),
+    ]);
+    let tool = Fetch::default();
+    let out = download(
+        &tool,
+        json!({"url":URL,"format":"text","limit":8}),
+        XLSX,
+        bytes,
+    )
+    .await
+    .unwrap();
+    let next = cursor(&out);
+    assert_eq!(next["offset"], "Sheet: 表".len());
+    let rest = page(&tool, next).await.unwrap();
+    assert!(
+        rest.model_view
+            .contains("Format: Text · Extraction: office")
+    );
+    assert!(rest.model_view.ends_with("\n\t4\n"));
+    assert!(rest.model_view.contains("Warning:") && rest.model_view.contains("cached"));
+    assert!(!rest.truncated);
+}
+
+#[tokio::test]
 async fn workbook_relationships_shared_and_inline_strings() {
     let bytes = office(&[
         (
@@ -291,7 +529,7 @@ async fn workbook_relationships_shared_and_inline_strings() {
         ),
         (
             "xl/sharedStrings.xml",
-            "<sst><si><r><t>Tea</t></r><r><t>pot</t></r></si></sst>",
+            "<sst><si><r><t>Tea</t></r><r><t>pot</t></r><rPh sb='0' eb='3'><t>tee</t></rPh></si></sst>",
         ),
         (
             "xl/worksheets/sheet2.xml",

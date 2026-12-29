@@ -1,4 +1,4 @@
-use super::{Format, Method, Output, check_cancel, compact, failed};
+use super::{Format, Method, Output, check_cancel, compact, failed, needs_cleaning};
 use crate::web::{fetch::unsupported, snapshot::Extraction};
 use ion_agent::{CancellationToken, ToolError};
 use roxmltree::{Document, Node, ParsingOptions};
@@ -16,6 +16,7 @@ const MAX_ROWS: usize = 2_000;
 const MAX_CELLS: usize = 20_000;
 const WORD: &str = "word/document.xml";
 const BOOK: &str = "xl/workbook.xml";
+const DECK: &str = "ppt/presentation.xml";
 const SLIDE: &str = "ppt/slides/slide";
 const SHEET: &str = "xl/worksheets/sheet";
 
@@ -91,8 +92,40 @@ impl<'a> Package<'a> {
         if data.len() > limit {
             return Err(oversized());
         }
+        check_cancel(self.cancel)?;
         self.remaining -= data.len();
         String::from_utf8(data).map_err(|_| malformed())
+    }
+
+    // Resolve only local parts already present in the archive. Presentation
+    // and workbook order comes from the ID list, not the ZIP or part numbers.
+    fn relationships(
+        &mut self,
+        path: &str,
+        dir: &str,
+    ) -> Result<BTreeMap<String, String>, ToolError> {
+        let data = self.read(path)?;
+        let mut rels = BTreeMap::new();
+        for rel in xml(&data)?
+            .root_element()
+            .children()
+            .filter(|n| n.has_tag_name("Relationship"))
+        {
+            check_cancel(self.cancel)?;
+            if rel.attribute("TargetMode") == Some("External") {
+                continue;
+            }
+            let id = rel.attribute("Id").ok_or_else(malformed)?;
+            let target = rel.attribute("Target").ok_or_else(malformed)?;
+            let path = match target.strip_prefix('/') {
+                Some(absolute) => absolute.to_owned(),
+                None => format!("{dir}/{}", target.strip_prefix("./").unwrap_or(target)),
+            };
+            if self.entries.contains_key(&path) && rels.insert(id.to_owned(), path).is_some() {
+                return Err(malformed());
+            }
+        }
+        Ok(rels)
     }
 
     fn numbered(&self, prefix: &str) -> Vec<(u32, String)> {
@@ -111,6 +144,13 @@ impl<'a> Package<'a> {
         parts.sort_unstable();
         parts
     }
+}
+
+// A slide also has an unqualified numeric `id`. Only r:id names a relationship.
+fn relation<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    node.attributes()
+        .find(|a| a.name() == "id" && a.namespace().is_some())
+        .map(|a| a.value())
 }
 
 fn xml(data: &str) -> Result<Document<'_>, ToolError> {
@@ -143,27 +183,15 @@ pub(super) fn extract(
 ) -> Result<Extraction, ToolError> {
     let mut package = Package::open(bytes, declared, cancel)?;
     let mut out = Output::new(format);
-    let slides = package.numbered(SLIDE);
     if package.entries.contains_key(WORD) {
         let data = package.read(WORD)?;
-        paragraphs(xml(&data)?.root_element(), &mut out, 0)?;
-    } else if !slides.is_empty() {
-        for (i, (n, path)) in slides.into_iter().enumerate() {
-            if i == MAX_PARTS {
-                out.warning = Some("Presentation truncated at the 50 slide limit");
-                break;
-            }
-            let data = package.read(&path)?;
-            out.heading(&format!("Slide {n}"));
-            paragraphs(xml(&data)?.root_element(), &mut out, 0)?;
-            if out.warning.is_some() {
-                break;
-            }
+        if !paragraphs(xml(&data)?.root_element(), &mut out, cancel, 0)? {
+            return Err(failed("No extractable text in the Word document body"));
         }
     } else if package.entries.contains_key(BOOK) {
         workbook(&mut package, &mut out)?;
     } else {
-        return Err(unsupported("Unsupported ZIP or Office document"));
+        presentation(&mut package, &mut out)?;
     }
     let mut title = String::new();
     if package.entries.contains_key("docProps/core.xml") {
@@ -179,15 +207,94 @@ pub(super) fn extract(
     Ok(out.finish(Method::Office, &title))
 }
 
+fn presentation(package: &mut Package<'_>, out: &mut Output) -> Result<(), ToolError> {
+    let parts = package.numbered(SLIDE);
+    if parts.is_empty() {
+        return Err(unsupported("Unsupported ZIP or Office document"));
+    }
+    if package.entries.contains_key(DECK) {
+        let data = package.read(DECK)?;
+        let doc = xml(&data)?;
+        let list = doc
+            .root_element()
+            .children()
+            .find(|n| n.has_tag_name("sldIdLst"))
+            .ok_or_else(malformed)?;
+        let rels = package.relationships("ppt/_rels/presentation.xml.rels", "ppt")?;
+        let slides = list
+            .children()
+            .filter(|n| n.has_tag_name("sldId"))
+            .enumerate()
+            .map(|(i, slide)| {
+                let target = relation(slide).and_then(|id| rels.get(id))?;
+                let (_, path) = parts.iter().find(|(_, path)| path == target)?;
+                Some((i as u32 + 1, path.as_str()))
+            });
+        slides_in_order(package, out, slides)
+    } else {
+        out.notice("Missing presentation order; using slide part numbers");
+        slides_in_order(
+            package,
+            out,
+            parts.iter().map(|(n, path)| Some((*n, path.as_str()))),
+        )
+    }
+}
+
+fn slides_in_order<'a>(
+    package: &mut Package<'_>,
+    out: &mut Output,
+    slides: impl Iterator<Item = Option<(u32, &'a str)>>,
+) -> Result<(), ToolError> {
+    for (i, slide) in slides.enumerate() {
+        if i == MAX_PARTS {
+            out.stop("Presentation truncated at the 50 slide limit");
+            break;
+        }
+        let (n, path) = slide.ok_or_else(malformed)?;
+        let start = out.text.len();
+        if !out.heading(&format!("Slide {n}")) {
+            break;
+        }
+        let data = package.read(path)?;
+        if !paragraphs(xml(&data)?.root_element(), out, package.cancel, 0)? {
+            out.text.truncate(start);
+            out.notice("Some slides yielded no text and were skipped; images require OCR");
+        }
+        if out.stopped() {
+            break;
+        }
+    }
+    if out.text.is_empty() {
+        return Err(failed(
+            "No extractable text in the slides inspected (images require OCR)",
+        ));
+    }
+    Ok(())
+}
+
 // WordprocessingML and DrawingML both use paragraphs containing text runs.
-// Preserve run whitespace, but never emit indentation or field instructions.
-fn paragraphs(node: Node<'_, '_>, out: &mut Output, depth: usize) -> Result<(), ToolError> {
+// Only visible runs count as content, not generated headings or separators.
+fn paragraphs(
+    node: Node<'_, '_>,
+    out: &mut Output,
+    cancel: &CancellationToken,
+    depth: usize,
+) -> Result<bool, ToolError> {
+    check_cancel(cancel)?;
     if depth > 64 {
         return Err(malformed());
     }
     let tag = node.tag_name().name();
+    let mut visible = false;
     match tag {
-        "t" => out.push(node.text().unwrap_or_default()),
+        "t" => {
+            let start = out.text.len();
+            out.push(node.text().unwrap_or_default());
+            visible = has_text(&out.text[start..]);
+        }
+        // Tab stops in paragraph properties are not tab characters in runs.
+        "tabs" | "pPrChange" => {}
         "tab" => out.push("\t"),
         "br" | "cr" => out.push("\n"),
         "pStyle" if out.format == Format::Markdown => {
@@ -205,9 +312,9 @@ fn paragraphs(node: Node<'_, '_>, out: &mut Output, depth: usize) -> Result<(), 
         }
         _ => {
             for child in node.children().filter(Node::is_element) {
-                paragraphs(child, out, depth + 1)?;
-                if out.warning.is_some() {
-                    return Ok(());
+                visible |= paragraphs(child, out, cancel, depth + 1)?;
+                if out.stopped() {
+                    return Ok(visible);
                 }
             }
             match tag {
@@ -227,12 +334,17 @@ fn paragraphs(node: Node<'_, '_>, out: &mut Output, depth: usize) -> Result<(), 
             }
         }
     }
-    Ok(())
+    Ok(visible)
+}
+
+fn has_text(text: &str) -> bool {
+    text.contains(|c: char| !c.is_whitespace() && !needs_cleaning(c))
 }
 
 fn rich_text(node: Node<'_, '_>) -> String {
     node.descendants()
-        .filter(|n| n.has_tag_name("t"))
+        // Phonetic annotations (rPh) also contain t elements but aren't values.
+        .filter(|n| n.has_tag_name("t") && !n.parent().is_some_and(|p| p.has_tag_name("rPh")))
         .filter_map(|n| n.text())
         .collect()
 }
@@ -248,69 +360,64 @@ fn workbook(package: &mut Package<'_>, out: &mut Output) -> Result<(), ToolError
             .map(rich_text)
             .collect();
     }
-    // A sheet's display order and sheetId need not match its part number.
-    // Resolve workbook relationships only against the numbered local parts.
-    let mut rels = BTreeMap::new();
-    if package.entries.contains_key("xl/_rels/workbook.xml.rels") {
-        let data = package.read("xl/_rels/workbook.xml.rels")?;
-        for rel in xml(&data)?
-            .root_element()
-            .children()
-            .filter(|n| n.has_tag_name("Relationship"))
-        {
-            if let (Some(id), Some(target)) = (rel.attribute("Id"), rel.attribute("Target")) {
-                let target = target.strip_prefix("/xl/").unwrap_or(target);
-                let target = target.strip_prefix("./").unwrap_or(target);
-                rels.insert(id.to_owned(), format!("xl/{target}"));
-            }
-        }
-    }
+    let rels = if package.entries.contains_key("xl/_rels/workbook.xml.rels") {
+        Some(package.relationships("xl/_rels/workbook.xml.rels", "xl")?)
+    } else {
+        None
+    };
     let parts = package.numbered(SHEET);
     let book = package.read(BOOK)?;
     let book = xml(&book)?;
     let mut rows = 0;
     let mut cells = 0;
-    for (i, sheet) in book
-        .descendants()
+    let sheets = book
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("sheets"))
+        .ok_or_else(malformed)?;
+    for (i, sheet) in sheets
+        .children()
         .filter(|n| n.has_tag_name("sheet"))
         .enumerate()
     {
         if i == MAX_PARTS {
-            out.warning = Some("Workbook truncated at the 50 sheet limit");
+            out.stop("Workbook truncated at the 50 sheet limit");
             break;
         }
-        let target = sheet
-            .attributes()
-            .find(|a| a.name() == "id")
-            .and_then(|a| rels.get(a.value()));
-        let (_, path) = match target {
-            Some(target) => parts.iter().find(|(_, path)| path == target),
-            None => parts.get(i),
+        let (_, path) = match (&rels, relation(sheet)) {
+            (Some(rels), Some(id)) => {
+                let target = rels.get(id).ok_or_else(malformed)?;
+                parts.iter().find(|(_, path)| path == target)
+            }
+            (None, None) => parts.get(i),
+            _ => None,
         }
         .ok_or_else(malformed)?;
-        let data = package.read(path)?;
         let name = compact(sheet.attribute("name").unwrap_or_default(), 256);
-        out.heading(&format!("Sheet: {name}"));
+        if !out.heading(&format!("Sheet: {name}")) {
+            break;
+        }
+        let data = package.read(path)?;
+        let body = out.text.len();
         let doc = xml(&data)?;
-        let Some(table) = doc
+        let table = doc
             .root_element()
             .children()
             .find(|n| n.has_tag_name("sheetData"))
-        else {
-            continue;
-        };
+            .ok_or_else(malformed)?;
         for row in table.children().filter(|n| n.has_tag_name("row")) {
             check_cancel(package.cancel)?;
             rows += 1;
             if rows > MAX_ROWS {
-                out.warning = Some("Workbook truncated at the 2,000 row limit");
+                out.stop("Workbook truncated at the 2,000 row limit");
                 return Ok(());
             }
             let mut column = 0;
             for cell in row.children().filter(|n| n.has_tag_name("c")) {
+                check_cancel(package.cancel)?;
                 cells += 1;
                 if cells > MAX_CELLS {
-                    out.warning = Some("Workbook truncated at the 20,000 cell limit");
+                    out.stop("Workbook truncated at the 20,000 cell limit");
                     return Ok(());
                 }
                 // XLSX omits empty cells. Preserve gaps so values stay under
@@ -325,17 +432,23 @@ fn workbook(package: &mut Package<'_>, out: &mut Output) -> Result<(), ToolError
                 }
                 for _ in column.max(1)..next {
                     out.push("\t");
+                    if out.stopped() {
+                        return Ok(());
+                    }
                 }
                 column = next;
                 write_cell(cell, &strings, out)?;
-                if out.warning.is_some() {
+                if out.stopped() {
                     return Ok(());
                 }
             }
             out.push("\n");
-            if out.warning.is_some() {
+            if out.stopped() {
                 return Ok(());
             }
+        }
+        if !has_text(&out.text[body..]) {
+            out.notice("Some sheets yielded no cell values; only their names are shown");
         }
     }
     Ok(())
@@ -358,6 +471,10 @@ fn write_cell(cell: Node<'_, '_>, strings: &[String], out: &mut Output) -> Resul
         .find(|n| n.has_tag_name("v"))
         .and_then(|n| n.text())
         .unwrap_or_default();
+    if value.is_empty() && cell.children().any(|n| n.has_tag_name("f")) {
+        out.notice("Some formulas have no cached value; their cells are blank in this extraction");
+        return Ok(());
+    }
     match cell.attribute("t") {
         Some("s") => {
             let string = value

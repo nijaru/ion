@@ -8,7 +8,7 @@ use super::{
     ToolError, failed,
     fetch::{Format, MAX_BODY},
     public_url,
-    snapshot::{Extraction, Method, compact, needs_cleaning, sanitize},
+    snapshot::{Extraction, Method, Warning, compact, needs_cleaning, sanitize},
 };
 
 pub(super) fn extract(
@@ -36,7 +36,7 @@ pub(super) fn extract(
     let (root, method) = select(&dom, readable)?;
     let visible = root.formatted_text();
     let warning = if readable {
-        warning(&title, &visible, method)
+        warning(&title, &visible, method).map(Warning::Notice)
     } else {
         None
     };

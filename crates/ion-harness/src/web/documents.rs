@@ -3,7 +3,7 @@ use super::{
     failed,
     fetch::Format,
     invalid,
-    snapshot::{Extraction, Method, compact, needs_cleaning, sanitize},
+    snapshot::{Extraction, Method, Warning, compact, needs_cleaning, sanitize},
 };
 use crate::file::check_cancel;
 use ion_agent::{CancellationToken, ToolError};
@@ -42,7 +42,7 @@ const MAX_TEXT: usize = 2 << 20;
 struct Output {
     format: Format,
     text: String,
-    warning: Option<&'static str>,
+    warning: Option<Warning>,
 }
 
 impl Output {
@@ -54,20 +54,34 @@ impl Output {
         }
     }
 
+    fn notice(&mut self, message: &'static str) {
+        self.warning.get_or_insert(Warning::Notice(message));
+    }
+
+    fn stop(&mut self, message: &'static str) {
+        self.warning = Some(Warning::Truncated(message));
+    }
+
+    fn stopped(&self) -> bool {
+        matches!(self.warning, Some(Warning::Truncated(_)))
+    }
+
     fn push(&mut self, s: &str) {
-        if self.warning.is_some() {
+        if self.stopped() {
             return;
         }
         let room = MAX_TEXT - self.text.len();
         if s.len() > room {
             self.text.push_str(&s[..s.floor_char_boundary(room)]);
-            self.warning = Some("Document truncated at the 2 MiB extracted text limit");
+            self.stop("Document truncated at the 2 MiB extracted text limit");
         } else {
             self.text.push_str(s);
         }
     }
 
-    fn heading(&mut self, label: &str) {
+    // Never leave a partial generated label or decode a part that cannot fit.
+    fn heading(&mut self, label: &str) -> bool {
+        let start = self.text.len();
         if !self.text.is_empty() {
             self.push(if self.text.ends_with('\n') {
                 "\n"
@@ -80,6 +94,11 @@ impl Output {
         }
         self.push(label);
         self.push("\n");
+        if self.stopped() {
+            self.text.truncate(start);
+            return false;
+        }
+        true
     }
 
     fn finish(self, method: Method, title: &str) -> Extraction {
