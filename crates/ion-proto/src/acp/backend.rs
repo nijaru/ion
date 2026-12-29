@@ -342,6 +342,7 @@ impl AgentSession for Peer {
                 .bridge
                 .as_ref()
                 .map(|b| b.activate(events.clone(), cancel.clone()));
+            let mut tool_kinds = std::collections::HashMap::new();
             let run = self.client.prompt_async(frame, cancel.clone(), |update| {
                 if let SessionUpdate::Other { kind, raw } = &update
                     && kind == "config_option_update"
@@ -358,7 +359,7 @@ impl AgentSession for Peer {
                     guard.report(update);
                     None
                 } else {
-                    event(update)
+                    event(update, &mut tool_kinds)
                 };
                 async {
                     if let Some(event) = event
@@ -374,7 +375,10 @@ impl AgentSession for Peer {
             };
             if let Some(guard) = active {
                 let (reports, limited) = guard.unmatched();
-                for report in reports.into_iter().filter_map(event) {
+                for report in reports
+                    .into_iter()
+                    .filter_map(|u| event(u, &mut tool_kinds))
+                {
                     if events.send(report).await.is_err() {
                         break;
                     }
@@ -472,14 +476,23 @@ async fn review(rx: &mut mpsc::Receiver<PermissionRequest>, host: AgentReview) {
     std::future::pending().await
 }
 
-fn event(update: SessionUpdate) -> Option<AgentEvent> {
+fn event(
+    update: SessionUpdate,
+    kinds: &mut std::collections::HashMap<String, String>,
+) -> Option<AgentEvent> {
     match update {
         SessionUpdate::AgentMessageChunk(text) => Some(AgentEvent::Text(text)),
         SessionUpdate::AgentThoughtChunk(text) => Some(AgentEvent::Reasoning(text)),
         _ => {
             let ev = update.tool()?;
+            if let Some(kind) = ev.kind
+                && kinds.len() < 4096
+            {
+                kinds.insert(ev.id.to_owned(), kind.to_owned());
+            }
+            let effective_kind = ev.kind.or_else(|| kinds.get(ev.id).map(String::as_str));
             let input = ev.input.map(|args| args.get("arguments").unwrap_or(args));
-            let facts = match (ev.kind, input) {
+            let facts = match (effective_kind, input) {
                 (Some("execute"), Some(args)) if args["command"].is_string() => {
                     Some(ToolFacts::Command(args["command"].as_str()?.into()))
                 }

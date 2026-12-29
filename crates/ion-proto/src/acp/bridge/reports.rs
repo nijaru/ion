@@ -44,10 +44,18 @@ impl Calls {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+enum Identity<'a> {
+    #[default]
+    Unspecified,
+    Ion(&'a str),
+    Foreign,
+}
+
 #[derive(Default)]
 struct Report<'a> {
     kind: Option<&'a str>,
-    name: Option<&'a str>,
+    identity: Identity<'a>,
     input: Option<&'a Value>,
     success: Option<bool>,
 }
@@ -58,6 +66,20 @@ fn ion_name(name: &str) -> Option<&str> {
         .or_else(|| super::workspace(name).then_some(name))
 }
 
+fn title_identity(title: &str) -> Identity<'_> {
+    if let Some(name) = ion_name(title) {
+        return Identity::Ion(name);
+    }
+    if title.starts_with("mcp__")
+        || title.split_once('/').is_some_and(|(server, tool)| {
+            !server.is_empty() && !tool.is_empty() && !server.contains(char::is_whitespace)
+        })
+    {
+        return Identity::Foreign;
+    }
+    Identity::Unspecified
+}
+
 impl Report<'_> {
     fn candidates<'a>(&self, calls: &'a Calls) -> Option<(bool, bool, &'a [usize])> {
         let input = self.input?;
@@ -65,9 +87,16 @@ impl Report<'_> {
         let fields = args.as_object()?;
         // An explicit MCP name from another server rules out an Ion echo,
         // even if the ACP kind and arguments happen to agree.
+        if matches!(self.identity, Identity::Foreign) {
+            return None;
+        }
         let named = match (input.get("arguments"), input["name"].as_str()) {
             (Some(_), Some(name)) => Some(ion_name(name)?),
-            _ => self.name,
+            _ => match self.identity {
+                Identity::Ion(name) => Some(name),
+                Identity::Foreign => return None,
+                Identity::Unspecified => None,
+            },
         };
         let tool = match (named, self.kind) {
             (Some(name), _) => name,
@@ -124,8 +153,15 @@ impl Reports {
             });
             let report = &mut reports[index].1;
             report.kind = ev.kind.or(report.kind);
-            // Later progress titles often describe status instead of the tool.
-            report.name = report.name.or_else(|| ev.title.and_then(ion_name));
+            // Later progress titles often describe status instead of the tool,
+            // but an explicit foreign server name always rules out an Ion echo.
+            if let Some(title) = ev.title {
+                match (report.identity, title_identity(title)) {
+                    (_, Identity::Foreign) => report.identity = Identity::Foreign,
+                    (Identity::Unspecified, id @ Identity::Ion(_)) => report.identity = id,
+                    _ => {}
+                }
+            }
             report.input = ev.input.or(report.input);
             match ev.phase {
                 ToolPhase::Completed => report.success = Some(true),

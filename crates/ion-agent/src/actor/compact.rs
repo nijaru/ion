@@ -179,6 +179,8 @@ impl SessionActor {
                 self.cancel = None;
                 if let Some(tx) = tx {
                     reply(tx, outcome.map_err(Into::into))?;
+                } else if let Err(err) = outcome {
+                    self.publish(Notice::CompactionFailed(err.to_string()));
                 }
                 Ok(false)
             }

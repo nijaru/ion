@@ -237,6 +237,41 @@ fn transcript_preserves_missing_revision_and_clears_live_on_resume() {
 }
 
 #[test]
+fn turn_resumed_preserves_committed_agent_progress_for_interruption() {
+    let mut view = Transcript::new();
+    let rec = |seq, entry| Record {
+        seq: Seq(seq),
+        entry,
+    };
+    let turn = TurnId(1);
+    let attempt = AttemptId(1);
+    assert!(view.apply(&rec(
+        1,
+        Entry::AgentProgress {
+            turn,
+            attempt,
+            update: ion_session::AgentUpdate::Text("partial peer reply".into()),
+        },
+    )));
+    assert!(view.apply(&rec(
+        2,
+        Entry::TurnResumed {
+            turn,
+            authority: auth("model"),
+            generation: 1,
+            wall_ms: WallMs(2),
+        },
+    )));
+    assert_eq!(view.live(), &LiveTail::default());
+    assert!(view.apply(&rec(3, Entry::AgentInterrupted { turn, attempt })));
+    assert!(view.items().iter().any(|item| matches!(
+        &item.kind,
+        ion_session::ItemKind::Assistant(msg)
+            if msg.parts.iter().any(|p| matches!(p, ion_ai::ContentPart::Text(t) if t == "partial peer reply"))
+    )));
+}
+
+#[test]
 fn context_envelope_counts_against_available_bytes() {
     let cfg = projection::config(256);
     let provider = route("test");

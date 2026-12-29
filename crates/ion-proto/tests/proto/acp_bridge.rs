@@ -364,12 +364,19 @@ async fn echoes_match_one_local_call_by_tool_arguments_and_outcome() {
     let read = endpoint.call("read", json!({"path":"y"})).await;
     assert_eq!(read["result"]["isError"], false);
     update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"foreign","title":"reader","kind":"read","rawInput":{"name":"mcp__other__read","arguments":{"path":"y"}},"status":"completed"})).await;
+    update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"foreign_title","title":"mcp__other__read","kind":"read","rawInput":{"path":"y"},"status":"completed"})).await;
     update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"different","title":"peer edit","kind":"edit","rawInput":{"path":"y"},"status":"completed"})).await;
+    // Duplicate terminal update for the same toolCallId must not create a second occurrence.
+    update(&mut peer, json!({"sessionUpdate":"tool_call_update","toolCallId":"different","title":"peer edit","kind":"edit","rawInput":{"path":"y"},"status":"completed"})).await;
+    // Split kind + rawInput across updates must still produce ToolFacts::Change.
+    update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"split_edit","title":"Editing","kind":"edit"})).await;
+    update(&mut peer, json!({"sessionUpdate":"tool_call_update","toolCallId":"split_edit","rawInput":{"path":"src/lib.rs"},"status":"completed"})).await;
     answer(&mut peer, &prompt, "ok").await;
     wait(&run).await;
     let mut replay = session.replay(Seq(0)).await.unwrap();
     let mut edits = Vec::new();
     let mut reports = Vec::new();
+    let mut split_facts = None;
     while let Some(rec) = replay.next().await.unwrap() {
         if let Entry::AgentProgress {
             update:
@@ -377,6 +384,7 @@ async fn echoes_match_one_local_call_by_tool_arguments_and_outcome() {
                     id,
                     tool,
                     occ,
+                    facts,
                     status: Some(status),
                     ..
                 },
@@ -386,7 +394,12 @@ async fn echoes_match_one_local_call_by_tool_arguments_and_outcome() {
             match tool.as_str() {
                 "edit" => edits.push((occ.unwrap(), status)),
                 "read" => (),
-                _ => reports.push(id),
+                _ => {
+                    if id == "split_edit" {
+                        split_facts = facts;
+                    }
+                    reports.push(id);
+                }
             }
         }
     }
@@ -396,7 +409,22 @@ async fn echoes_match_one_local_call_by_tool_arguments_and_outcome() {
         (edits[0].1, edits[1].1),
         (ToolStatus::Ok, ToolStatus::Error)
     );
-    assert_eq!(reports, ["extra", "foreign", "different"]);
+    assert_eq!(
+        reports,
+        [
+            "extra",
+            "foreign",
+            "foreign_title",
+            "different",
+            "split_edit"
+        ]
+    );
+    assert_eq!(
+        split_facts,
+        Some(Box::new(ion_session::ToolFacts::Change(vec![
+            "src/lib.rs".into()
+        ])))
+    );
     let excerpt = session.handoff_excerpt().await.unwrap().unwrap();
     assert!(excerpt.contains("Ion tool edit (Ok)"), "{excerpt}");
     assert!(excerpt.contains("Peer reported acp:edit"), "{excerpt}");

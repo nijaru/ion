@@ -295,11 +295,96 @@ async fn observe(
     mut rx: mpsc::Receiver<AgentEvent>,
     mut workspace: Option<Workspace>,
 ) -> Result<Option<Vec<ContentPart>>, RuntimeError> {
+    type InvokeReply = tokio::sync::oneshot::Sender<Result<crate::AgentToolResult, String>>;
+    type ActiveInvoke = std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = (
+                        Workspace,
+                        InvokeReply,
+                        Result<Result<crate::AgentToolResult, String>, RuntimeError>,
+                    ),
+                > + Send,
+        >,
+    >;
+    struct PendingInvoke {
+        tool: String,
+        args: serde_json::Value,
+        cancel: crate::CancellationToken,
+        reply: InvokeReply,
+    }
     let mut tools = std::collections::BTreeMap::new();
+    let mut completed_tools = std::collections::HashSet::new();
+    let mut pending_invokes: std::collections::VecDeque<PendingInvoke> =
+        std::collections::VecDeque::new();
+    let mut active_invoke: Option<ActiveInvoke> = None;
+    let mut active_cancel: Option<crate::CancellationToken> = None;
+    let mut rx_closed = false;
     let mut next = 0u16;
     let mut parts = Vec::new();
     let mut remaining = 8 * 1024 * 1024usize;
-    while let Some(event) = rx.recv().await {
+    let drain_active = |active: Option<ActiveInvoke>, cancel: Option<crate::CancellationToken>| async move {
+        if let Some(cancel) = cancel {
+            cancel.cancel();
+        }
+        if let Some(fut) = active {
+            let (_ws, reply, res) = fut.await;
+            match res {
+                Ok(out) => {
+                    let _ = reply.send(out);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    };
+    let start_invoke =
+        |ws: Workspace, port: Port, occ: OccurrenceId, req: PendingInvoke| -> ActiveInvoke {
+            Box::pin(async move {
+                let mut ws = ws;
+                let res = ws
+                    .invoke(&port, (turn, attempt), occ, req.tool, req.args, req.cancel)
+                    .await;
+                (ws, req.reply, res)
+            })
+        };
+    loop {
+        if active_invoke.is_none()
+            && let Some(req) = pending_invokes.pop_front()
+            && let Some(ws) = workspace.take()
+        {
+            if next >= 4096 {
+                return Ok(None);
+            }
+            let occ = OccurrenceId { seq, idx: next };
+            next += 1;
+            active_cancel = Some(req.cancel.clone());
+            active_invoke = Some(start_invoke(ws, port.clone(), occ, req));
+        }
+        if rx_closed && active_invoke.is_none() {
+            break;
+        }
+        let event = tokio::select! {
+            (ws, reply, res) = async {
+                match active_invoke.as_mut() {
+                    Some(fut) => fut.await,
+                    None => std::future::pending().await,
+                }
+            }, if active_invoke.is_some() => {
+                active_invoke = None;
+                active_cancel = None;
+                workspace = Some(ws);
+                let _ = reply.send(res?);
+                continue;
+            }
+            event = rx.recv(), if !rx_closed => match event {
+                Some(event) => event,
+                None => {
+                    rx_closed = true;
+                    continue;
+                }
+            }
+        };
         let update = match event {
             AgentEvent::Text(text) => {
                 if let Some(ContentPart::Text(last)) = parts.last_mut() {
@@ -327,21 +412,22 @@ async fn observe(
                 cancel,
                 reply,
             } => {
-                let Some(workspace) = &mut workspace else {
+                if workspace.is_none() && active_invoke.is_none() {
                     let _ = reply.send(Err("Workspace tools disabled".into()));
                     continue;
-                };
-                if next >= 4096 {
-                    return Ok(None);
                 }
-                let occ = OccurrenceId { seq, idx: next };
-                next += 1;
-                // Serialize local proposals with observations. A failed commit
-                // closes the reply channel; it never releases a retry.
-                let result = workspace
-                    .invoke(&port, (turn, attempt), occ, tool, args, cancel)
-                    .await?;
-                let _ = reply.send(result);
+                if pending_invokes.len() >= 16 {
+                    let _ = reply.send(Err("Too many concurrent workspace tool calls".into()));
+                    continue;
+                }
+                // Queue for serialized execution without blocking observation
+                // draining while a tool or human approval is pending.
+                pending_invokes.push_back(PendingInvoke {
+                    tool,
+                    args,
+                    cancel,
+                    reply,
+                });
                 continue;
             }
             AgentEvent::Tool {
@@ -351,12 +437,16 @@ async fn observe(
                 output,
                 success,
             } => {
+                if completed_tools.contains(&id) {
+                    continue;
+                }
                 let (occ, mut name, mut description, mut preview) =
                     if let Some(old) = tools.remove(&id) {
                         old
                     } else {
                         let occ = OccurrenceId { seq, idx: next };
                         if next >= 4096 || tools.len() >= 256 {
+                            drain_active(active_invoke.take(), active_cancel.take()).await?;
                             return Ok(None);
                         }
                         next += 1;
@@ -383,6 +473,8 @@ async fn observe(
                         id.clone(),
                         (occ, name.clone(), description.clone(), preview.clone()),
                     );
+                } else if completed_tools.len() < 4096 {
+                    completed_tools.insert(id.clone());
                 }
                 AgentUpdate::Tool {
                     occ: Some(occ),
@@ -403,10 +495,14 @@ async fn observe(
         };
         let bytes = ion_ai::json_len(&update).unwrap_or(usize::MAX);
         let Some(room) = remaining.checked_sub(bytes) else {
+            drain_active(active_invoke.take(), active_cancel.take()).await?;
             return Ok(None);
         };
         remaining = room;
-        record(&port, turn, attempt, update).await?;
+        if let Err(err) = record(&port, turn, attempt, update).await {
+            let _ = drain_active(active_invoke.take(), active_cancel.take()).await;
+            return Err(err);
+        }
     }
     for (id, (occ, tool, facts, output)) in tools {
         record(

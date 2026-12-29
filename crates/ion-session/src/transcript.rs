@@ -254,6 +254,7 @@ pub struct Transcript {
     items: Vec<Item>,
     reply: Option<usize>,
     live: Arc<LiveTail>,
+    agent_preview: LiveTail,
     rev: Seq,
     steers: Vec<(Seq, Message)>,
     outstanding: usize,
@@ -385,18 +386,20 @@ impl Transcript {
                 None
             }
             Entry::AgentInterrupted { .. } => {
-                // Preserve the last committed preview, but never promote it to a final reply.
-                let live = std::mem::take(&mut self.live);
+                // Preserve committed AgentProgress previews even after TurnResumed
+                // clears provisional live presentation, without promoting to a final reply.
+                self.live = Arc::default();
+                let preview = std::mem::take(&mut self.agent_preview);
                 let mut parts = Vec::new();
-                if !live.reasoning.is_empty() {
+                if !preview.reasoning.is_empty() {
                     parts.push(ion_ai::ContentPart::Reasoning {
-                        text: live.reasoning.clone(),
+                        text: preview.reasoning,
                         sig: None,
                         source: None,
                     });
                 }
-                if !live.text.is_empty() {
-                    parts.push(ion_ai::ContentPart::Text(live.text.clone()));
+                if !preview.text.is_empty() {
+                    parts.push(ion_ai::ContentPart::Text(preview.text));
                 }
                 (!parts.is_empty()).then_some(ItemKind::Assistant(Message {
                     role: ion_ai::Role::Assistant,
@@ -405,6 +408,23 @@ impl Transcript {
             }
             Entry::AgentProgress { update, .. } => {
                 LiveTail::agent_update(&mut self.live, update);
+                match update {
+                    crate::AgentUpdate::Text(delta) => {
+                        append_preview(
+                            &mut self.agent_preview.text,
+                            &mut self.agent_preview.text_limited,
+                            delta,
+                        );
+                    }
+                    crate::AgentUpdate::Reasoning(delta) => {
+                        append_preview(
+                            &mut self.agent_preview.reasoning,
+                            &mut self.agent_preview.reasoning_limited,
+                            delta,
+                        );
+                    }
+                    crate::AgentUpdate::Tool { .. } => {}
+                }
                 if let crate::AgentUpdate::Tool {
                     id,
                     tool,
@@ -446,6 +466,7 @@ impl Transcript {
                 self.pending_facts.clone_from(facts);
                 self.outstanding = crate::journal::tool_calls(rec.seq, msg).count();
                 self.live = Arc::default();
+                self.agent_preview = LiveTail::default();
                 // An empty final reply supersedes the previous answer; a tool-only step does not.
                 if (self.outstanding == 0 && *stop == ion_ai::StopReason::EndTurn)
                     || msg
@@ -531,6 +552,7 @@ impl Transcript {
             Entry::TurnStopRequested { .. } => None,
             Entry::TurnEnded { outcome, .. } => {
                 self.live = Arc::default();
+                self.agent_preview = LiveTail::default();
                 // A stop or failure can settle without a reply. Show accepted input
                 // inside that turn, before its notice, in ascending ItemId order.
                 if !self.steers.is_empty() {
