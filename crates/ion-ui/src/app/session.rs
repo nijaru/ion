@@ -10,6 +10,7 @@ pub(super) struct Snapshot {
     pub name: Option<String>,
     pub refresh: bool,
     pub ephemeral: bool,
+    pub resume_disabled: Option<String>,
     pub access: Option<ion_harness::Access>,
 }
 
@@ -33,6 +34,7 @@ impl Snapshot {
             name: session.name().await?,
             refresh: true,
             ephemeral: session.history_path().is_none(),
+            resume_disabled: host.require_saved_sessions().err(),
             access: host.execution_access(),
             ..Self::default()
         };

@@ -518,24 +518,28 @@ impl TuiApp {
         let warnings = usize::from(self.session.workspace_notice.is_some())
             + usize::from(self.session.warning.is_some());
         rows.truncate(limit.saturating_sub(warnings + reserve));
-        for (text, style, keep) in [
-            (
-                self.session.workspace_notice.as_ref(),
-                WARN,
-                usize::from(self.session.warning.is_some() || self.ui.status.is_some()),
-            ),
-            (self.session.warning.as_ref(), WARN, 0),
-            (self.ui.status.as_ref(), DIM, 0),
+        for (text, style, workspace) in [
+            (self.session.workspace_notice.as_ref(), WARN, true),
+            (self.session.warning.as_ref(), WARN, false),
+            (self.ui.status.as_ref(), DIM, false),
         ] {
             if let Some(s) = text {
+                let keep = usize::from(
+                    workspace && (self.session.warning.is_some() || self.ui.status.is_some()),
+                );
                 let room = limit.saturating_sub(rows.len() + reserve);
                 let lines = room
                     .saturating_sub(keep)
                     .max(usize::from(style == WARN && room > 0));
                 for (i, r) in flow(s, w).take(lines).enumerate() {
-                    // A long workspace path often precedes the filename and error.
                     if style == WARN && i + 1 == lines && r.end < s.len() {
-                        rows.push(Row::plain(clip_middle(&s[r.start..], w), style));
+                        let rest = &s[r.start..];
+                        let warning = if workspace {
+                            clip_workspace(rest, w)
+                        } else {
+                            clip_middle(rest, w)
+                        };
+                        rows.push(Row::plain(warning, style));
                     } else {
                         rows.push(Row::plain(&s[r], style));
                     }
@@ -614,6 +618,27 @@ impl TuiApp {
         }
         rows
     }
+}
+
+// On the last available row, budget the basename and diagnostic before
+// the directory. The row can start partway through a wrapped path.
+fn clip_workspace(text: &str, w: u16) -> String {
+    let Some((path, _)) = text.rsplit_once(": ") else {
+        return clip_middle(text, w);
+    };
+    let sep = ['/', '\\'];
+    let (Some(first), Some(last)) = (path.find(sep), path.rfind(sep)) else {
+        return clip_middle(text, w);
+    };
+    let tail = &text[last..];
+    let room = usize::from(w).saturating_sub(width(tail, w) + 1);
+    let prefix = &text[..first];
+    let label = prefix.split_inclusive(": ").next().unwrap_or_default();
+    let head = [prefix, label]
+        .into_iter()
+        .find(|s| width(s, w) <= room)
+        .unwrap_or_default();
+    clip_middle(&format!("{head}…{tail}"), w)
 }
 
 fn paint_rule(frame: &mut Frame, y: u16, style: Style, row: Option<Row>) {

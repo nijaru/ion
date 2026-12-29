@@ -65,6 +65,22 @@ pub(super) async fn can_prompt(
     Ok(true)
 }
 
+pub(super) async fn prompt<T>(
+    app: &mut TuiApp,
+    tty: &mut Terminal,
+    out: &mut ShadowDiff<impl Write>,
+    signal: &mut Shutdown,
+    prompt: impl Future<Output = T>,
+) -> Result<T, TuiError> {
+    suspend(app, tty, out).await?;
+    let result = tokio::select! {
+        result = prompt => result,
+        res = signal.recv(false) => return Err(TuiError::Signal(res?)),
+    };
+    resume(app, tty, out)?;
+    Ok(result)
+}
+
 pub(super) async fn login<W: Write>(
     session: &Session,
     app: &mut TuiApp,
@@ -77,12 +93,7 @@ pub(super) async fn login<W: Write>(
     if !can_prompt(session, app, "signing in").await? {
         return Ok(());
     }
-    suspend(app, tty, out).await?;
-    let result = tokio::select! {
-        result = host.login(provider) => result,
-        res = signal.recv(false) => return Err(TuiError::Signal(res?)),
-    };
-    resume(app, tty, out)?;
+    let result = prompt(app, tty, out, signal, host.login(provider)).await?;
     app.ui.status = Some(match result {
         Ok(msg) => {
             let show_models =

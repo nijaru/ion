@@ -480,6 +480,12 @@ impl TuiHost for Host<'_> {
         self.save_preference(session, model, routes::Preference::Thinking(effort))
             .await
     }
+    fn require_saved_sessions(&self) -> std::result::Result<(), String> {
+        if self.cli.no_session {
+            return Err("/resume cannot be used with --no-session".into());
+        }
+        Ok(())
+    }
     async fn sessions(&self, cwd: Option<PathBuf>) -> std::result::Result<SessionRows, String> {
         self.session_rows(cwd).await
     }

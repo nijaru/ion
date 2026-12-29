@@ -105,24 +105,24 @@ impl TuiApp {
 }
 
 pub(super) async fn select<H: TuiHost>(
-    session: &Session,
-    host: &H,
-    waiting: bool,
-    unsent: bool,
+    view: &super::local::View<'_, H>,
+    app: &TuiApp,
     action: &Action,
 ) -> Result<Option<Task<H>>, String> {
+    let session = view.session;
+    let host = view.host;
     if matches!(action, Action::Switch(target) if target.is_current(session)) {
         return Ok(None);
     }
     // A turn record can settle before the run (including its workers)
     // joins. A yielded command can outlive both, until the result is collected.
-    if waiting {
+    if app.session.task_pending || view.waits.compact.is_some() {
         return Err("Wait for work to finish or press Esc to stop before switching".into());
     }
     if !session.commands().is_empty() {
         return Err("Collect outstanding commands in /commands before switching".into());
     }
-    if unsent
+    if (app.ui.composer.has_draft() || app.session.pending.len() != 0)
         && let Some(binding) = session.history_binding()
         && !host.lists_journal(binding).await
     {
@@ -135,7 +135,7 @@ pub(super) async fn select<H: TuiHost>(
         Action::Fork(target) => host.fork(session, target).await?,
         Action::CloneSession => host.clone_session(session).await?,
         Action::Tree(target) => host.tree(session, target).await?,
-        _ => return Ok(None),
+        _ => unreachable!("not a session switch"),
     };
     Ok(Some(next))
 }

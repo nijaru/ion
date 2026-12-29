@@ -1,5 +1,3 @@
-mod discovery;
-use super::optional;
 use std::{
     collections::VecDeque,
     io::{self, Write},
@@ -8,16 +6,16 @@ use std::{
 
 use ion_agent::{CancellationToken, Notice, RuntimeError, Session};
 
-use super::switch;
-use super::tty::{self, Shutdown, Terminal};
 use super::{
-    actions::{HostOutcome, compact_status, host_action, save_prefs},
-    artifacts, auth, editor, replay,
+    actions::{Outcome, compact_status},
+    artifacts, auth, editor, optional, replay, switch,
+    tty::{self, Shutdown, Terminal},
 };
 use crate::app::{commands::MenuScreen, session::Snapshot, skill, turns::ManualCompact};
 use crate::{Action, ShadowDiff, Task, TuiApp, TuiError, TuiHost, app::host::task::Waits};
 
 mod commands;
+mod discovery;
 mod status;
 use commands::execute;
 use ion_tui::screen::ProgramStatus;
@@ -66,50 +64,18 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
     result
 }
 
-async fn interact<W: Write, H: TuiHost>(
-    view: View<'_, H>,
+async fn attach(
     app: &mut TuiApp,
-    tty: &mut Terminal,
-    out: &mut ShadowDiff<W>,
-    signal: &mut Shutdown,
-    events: &mut VecDeque<crate::TermEvent>,
-) -> Result<Option<(Task<H>, Action)>, TuiError> {
-    // Buffered input can hand the terminal to an editor before the first
-    // render. Retire the previous attachment before processing any of it.
-    if let Some(resume) = &mut app.ui.program_resume {
-        flush_terminal(async {
-            drain(out).await?;
-            resume.set(None);
-            resume.flush(out)?;
-            drain(out).await
-        })
-        .await?;
-    }
-    let mut reporter = status::Reporter::new();
-    reporter.report(out, ProgramStatus::Idle)?;
-    let View {
-        session,
-        host,
-        waits,
-    } = view;
-    let quit = || host.on_quit(session);
-    let mut changes = host.inbox().map(ion_agent::DecisionInbox::subscribe);
+    session: &Session,
+    host: &impl TuiHost,
+) -> Result<(ion_agent::Observer, ion_agent::SessionStatus), TuiError> {
     app.refresh_decision(host.inbox());
     app.refresh_workspace_notice(host, session).await;
     app.session.history = session
         .history_binding()
         .map(crate::app::history::Reader::new);
-    let (mut observer, status) = session.observe_with_status().await?;
+    let (observer, status) = session.observe_with_status().await?;
     app.session.snapshot = Snapshot::read(session, host).await?;
-    // Verifying uniqueness may read the whole archive. Don't block input
-    // or first paint on it.
-    // This future belongs to this attachment and drops on switch or exit.
-    let mut registration = app.ui.program_resume.as_ref().and_then(|_| {
-        let cwd = app.session.snapshot.settings.as_ref()?.cwd.clone();
-        Some(Box::pin(
-            async move { host.program_resume(session, &cwd).await },
-        ))
-    });
     app.session.recall_through = Some(status.rev);
     if let Err(err) = app.sync_input_history(host).await {
         app.session.warning = Some(err.into());
@@ -148,7 +114,43 @@ async fn interact<W: Write, H: TuiHost>(
             .usage
             .set_price(s.model.clone(), app.session.snapshot.meta.pricing);
     }
+    Ok((observer, status))
+}
+
+async fn interact<W: Write, H: TuiHost>(
+    view: View<'_, H>,
+    app: &mut TuiApp,
+    tty: &mut Terminal,
+    out: &mut ShadowDiff<W>,
+    signal: &mut Shutdown,
+    events: &mut VecDeque<crate::TermEvent>,
+) -> Result<Option<(Task<H>, Action)>, TuiError> {
     use futures_util::FutureExt;
+    // Buffered input can hand the terminal to an editor before the first
+    // render. Retire the previous attachment before processing any of it.
+    if let Some(resume) = &mut app.ui.program_resume {
+        flush_terminal(async {
+            drain(out).await?;
+            resume.set(None);
+            resume.flush(out)?;
+            drain(out).await
+        })
+        .await?;
+    }
+    let mut reporter = status::Reporter::new();
+    reporter.report(out, ProgramStatus::Idle)?;
+    let session = view.session;
+    let host = view.host;
+    let mut changes = host.inbox().map(ion_agent::DecisionInbox::subscribe);
+    let (mut observer, status) = attach(app, session, host).await?;
+    // Verifying uniqueness may read the whole archive. Poll alongside input
+    // and drop the verification with this attachment on switch or exit.
+    let mut registration = app.ui.program_resume.as_ref().and_then(|_| {
+        let cwd = app.session.snapshot.settings.as_ref()?.cwd.clone();
+        Some(Box::pin(
+            async move { host.program_resume(session, &cwd).await },
+        ))
+    });
     let mut task = status
         .running_turn()
         .map(|turn| session.wait_task(turn).boxed());
@@ -216,199 +218,87 @@ async fn interact<W: Write, H: TuiHost>(
             clear_dock(app, out, false).await?;
             return Ok(None);
         }
-        if matches!(app.session.actions.front(), Some(Action::Interrupt)) {
-            session.cancel_follow_ups();
-            if let Some((cancel, _)) = &command {
-                cancel.cancel();
-            }
-        }
-        if app.session.manual_compact == ManualCompact::Cancelling
-            && let Some(job) = &waits.compact
-        {
-            job.cancel();
-        }
         if let Some(msg) = app.session.startup_notice.take() {
             app.session.warning = Some(match app.session.warning.take() {
                 Some(previous) => format!("{previous} · {msg}"),
                 None => msg,
             });
         }
-        let exiting = app.session.actions.front() == Some(&Action::Exit);
-        let save = app
-            .session
-            .actions
-            .iter()
-            .position(|a| matches!(a, Action::SaveUiPrefs(_)));
-        if let Some(i) = save
-            && let Some(Action::SaveUiPrefs(prefs)) = app.session.actions.remove(i)
-            && let Err(err) = save_prefs(session, host, app, before, prefs).await
-        {
-            let msg = format!("Could not save settings: {err}");
-            if exiting {
-                quit();
+        let pending = command.as_ref().map(|(cancel, _)| cancel);
+        let outcome = view.next(app, before, pending, picking).await;
+        let idle = matches!(outcome, Outcome::Idle);
+        match outcome {
+            Outcome::Idle | Outcome::Handled => {}
+            Outcome::Review => review_typeahead = true,
+            Outcome::Switch(next) => return Ok(Some(*next)),
+            Outcome::Quit(saved) => {
+                host.on_quit(session);
+                if saved.is_ok() {
+                    release_tail(app, tty, out).await?;
+                }
                 clear_dock(app, out, false).await?;
-                return Err(io::Error::other(msg).into());
+                saved?;
+                return Ok(None);
             }
-            app.action_failed(msg);
-        }
-        if exiting {
-            quit();
-            // Release the mutable tail before removing the composer. This is a
-            // final presentation only: don't persist a visibility change.
-            if app.inline() && app.session.next_item < app.session.transcript.items().len() {
-                app.session.recent.releasing = true;
-                app.ui.thinking = false;
-                let deadline = Instant::now() + Duration::from_millis(50);
-                while app.session.next_item < app.session.transcript.items().len()
-                    && Instant::now() < deadline
-                {
-                    let before = app.session.next_item;
-                    app.session.scheduler.immediate();
-                    app.render_with_cursor(Instant::now(), out, || tty.recover_cursor())?;
-                    if app.session.next_item == before && out.remaining_rows() != 0 {
-                        tokio::time::sleep(Duration::from_millis(2)).await;
-                    } else {
-                        tokio::task::yield_now().await;
-                    }
-                }
+            Outcome::Command(action) => {
+                app.session.scheduler.immediate();
+                let cancel = CancellationToken::new();
+                let result = if action == Action::SendImage {
+                    app.send_image(session).boxed_local()
+                } else {
+                    execute(session, host, action, cancel.clone())
+                };
+                command = Some((cancel, result));
             }
-            clear_dock(app, out, false).await?;
-            return Ok(None);
-        }
-        let mut drained = events.is_empty();
-        #[cfg(unix)]
-        {
-            drained &= !tty.input_pending();
-        }
-        // Physical settlement can precede a continuation, summary, or stop hook.
-        // Keep control and steering responsive while the actor joins the task.
-        if command.is_none()
-            && let Some(action) = app.next_action()
-        {
-            // Host actions may await while newer keystrokes accumulate.
-            drained = false;
-            match action {
-                Action::StopJob(id) => {
-                    app.ui.status = Some(
-                        if session.request_command_stop(id) {
-                            "Command stop requested · /commands to collect"
-                        } else {
-                            "Command is no longer running"
-                        }
-                        .into(),
-                    );
-                    app.session.scheduler.immediate();
-                }
-                Action::Submit { .. }
-                | Action::Interact { .. }
-                | Action::Shell(_)
-                | Action::Interrupt
-                | Action::Resume => {
-                    app.session.scheduler.immediate();
-                    let cancel = CancellationToken::new();
-                    let result = execute(session, host, action, cancel.clone());
-                    command = Some((cancel, result));
-                }
-                Action::AttachImage => app.attach_image().await,
-                Action::SendImage => {
-                    command = Some((
-                        CancellationToken::new(),
-                        app.send_image(session).boxed_local(),
-                    ));
-                    app.session.scheduler.immediate();
-                }
-                Action::Compact(instructions) => {
-                    app.session.scheduler.immediate();
-                    match session.start_compact(instructions).await {
-                        Ok(job) => {
-                            app.ui.status = None;
-                            waits.compact = Some(job);
-                        }
-                        Err(err) => {
-                            reporter.admission(Some(&err));
-                            finish_compaction(app, Err(err));
-                        }
+            Outcome::Compact(instructions) => {
+                app.session.scheduler.immediate();
+                match session.start_compact(instructions).await {
+                    Ok(job) => {
+                        app.ui.status = None;
+                        view.waits.compact = Some(job);
                     }
-                }
-                #[cfg(unix)]
-                Action::Suspend => {
-                    suspend(app, tty, out).await?;
-                    // Only stop Ion, not a parent shell sharing our process group.
-                    let stopped = signal_hook::low_level::raise(signal_hook::consts::SIGTSTP);
-                    resume(app, tty, out)?;
-                    stopped?;
-                    app.session.scheduler.immediate();
-                }
-                Action::EditDraft => match editor::edit(app, tty, out, signal).await {
-                    Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
-                    result => result?,
-                },
-                Action::Providers(preferred) => app.providers(host, preferred),
-                Action::AddProvider => {
-                    if !auth::can_prompt(session, app, "adding a provider").await? {
-                        continue;
-                    }
-                    suspend(app, tty, out).await?;
-                    let result = tokio::select! {
-                        result = host.add_provider() => result,
-                        res = signal.recv(false) => return Err(TuiError::Signal(res?)),
-                    };
-                    resume(app, tty, out)?;
-                    match result {
-                        Ok(id) => app.provider_added(host, id),
-                        Err(err) => app.session.warning = Some(err),
-                    }
-                }
-                Action::ShowLogin => auth::menu(app, host, false),
-                Action::ShowLogout => auth::menu(app, host, true),
-                Action::Login { provider, browse } => {
-                    auth::login(session, app, tty, out, host, (&provider, browse), signal).await?;
-                }
-                Action::Logout(id) => {
-                    auth::logout(session, host, app, &id).await?;
-                }
-                Action::New
-                | Action::Handoff(..)
-                | Action::Switch(_)
-                | Action::Tree(_)
-                | Action::Fork(_)
-                | Action::CloneSession => {
-                    app.session.scheduler.immediate();
-                    app.ui.status = None;
-                    match switch::select(
-                        session,
-                        host,
-                        app.session.task_pending || waits.compact.is_some(),
-                        app.ui.composer.has_draft() || app.session.pending.len() != 0,
-                        &action,
-                    )
-                    .await
-                    {
-                        Ok(Some(next)) => return Ok(Some((next, action))),
-                        Ok(None) => {}
-                        Err(mut err) => {
-                            err.push_str(app.restore_queue_suffix());
-                            app.session.warning = Some(err);
-                            review_typeahead = true;
-                        }
-                    }
-                    if picking {
-                        let warning = app.session.warning.take();
-                        app.start_sessions();
-                        if let Some(menu) = &mut app.session.menu {
-                            menu.warning = warning;
-                        }
-                    }
-                }
-                action => {
-                    if host_action(session, host, app, action).await == HostOutcome::TargetRejected
-                    {
-                        review_typeahead = true;
+                    Err(err) => {
+                        reporter.admission(Some(&err));
+                        finish_compaction(app, Err(err));
                     }
                 }
             }
+            #[cfg(unix)]
+            Outcome::Suspend => {
+                suspend(app, tty, out).await?;
+                // Only stop Ion, not a parent shell sharing our process group.
+                let stopped = signal_hook::low_level::raise(signal_hook::consts::SIGTSTP);
+                resume(app, tty, out)?;
+                stopped?;
+                app.session.scheduler.immediate();
+            }
+            Outcome::EditDraft => match editor::edit(app, tty, out, signal).await {
+                Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
+                result => result?,
+            },
+            Outcome::AddProvider => {
+                if !auth::can_prompt(session, app, "adding a provider").await? {
+                    continue;
+                }
+                match auth::prompt(app, tty, out, signal, host.add_provider()).await? {
+                    Ok(id) => app.provider_added(host, id),
+                    Err(err) => app.session.warning = Some(err),
+                }
+            }
+            Outcome::Login(provider, browse) => {
+                auth::login(session, app, tty, out, host, (&provider, browse), signal).await?;
+            }
+            Outcome::Logout(id) => {
+                auth::logout(session, host, app, &id).await?;
+            }
+        }
+        if !idle {
             app.update_complete();
         }
+        // Host actions may await while newer keystrokes accumulate.
+        let drained = idle && events.is_empty();
+        #[cfg(unix)]
+        let drained = drained && !tty.input_pending();
         if review_typeahead {
             switch::review(app, events)?;
         }
@@ -516,13 +406,13 @@ async fn interact<W: Write, H: TuiHost>(
                 }
                 if let Some(run) = commands::resolve(session, app, action, res).await? {
                     task = Some(run.wait().boxed());
-                    waits.run = Some(run);
+                    view.waits.run = Some(run);
                 }
                 app.update_complete();
             }
             end = optional(task.as_mut()), if app.session.active.is_none() && command.is_none() => {
                 task = None;
-                waits.run = None;
+                view.waits.run = None;
                 reporter.joined(end.as_ref().map(|summary| &summary.outcome));
                 let failure = end.as_ref().ok().and_then(|summary| summary.agent_error);
                 commands::joined(app, end)?;
@@ -535,8 +425,8 @@ async fn interact<W: Write, H: TuiHost>(
                     app.set_model_meta(meta);
                 }
             }
-            out = optional(waits.compact.as_ref().map(|job| job.wait())) => {
-                waits.compact = None;
+            out = optional(view.waits.compact.as_ref().map(|job| job.wait())) => {
+                view.waits.compact = None;
                 reporter.compacted(&out);
                 finish_compaction(app, out);
             }
@@ -571,6 +461,33 @@ fn finish_compaction(app: &mut TuiApp, out: Result<ion_agent::CompactOutcome, Ru
         app.ui.status = Some(status);
     }
     app.session.scheduler.immediate();
+}
+
+// Release the mutable tail before removing the composer. This is a final
+// presentation only: don't persist a visibility change.
+async fn release_tail<W: Write>(
+    app: &mut TuiApp,
+    tty: &mut Terminal,
+    out: &mut ShadowDiff<W>,
+) -> Result<(), TuiError> {
+    if !app.inline() || app.session.next_item >= app.session.transcript.items().len() {
+        return Ok(());
+    }
+    app.session.recent.releasing = true;
+    app.ui.thinking = false;
+    let deadline = Instant::now() + Duration::from_millis(50);
+    while app.session.next_item < app.session.transcript.items().len() && Instant::now() < deadline
+    {
+        let before = app.session.next_item;
+        app.session.scheduler.immediate();
+        app.render_with_cursor(Instant::now(), out, || tty.recover_cursor())?;
+        if app.session.next_item == before && out.remaining_rows() != 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        } else {
+            tokio::task::yield_now().await;
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn suspend<W: Write>(

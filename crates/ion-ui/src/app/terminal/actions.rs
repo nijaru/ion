@@ -1,8 +1,147 @@
-use ion_agent::{CompactOutcome, RuntimeError, Session, SessionClient};
+use ion_agent::{CancellationToken, CompactOutcome, RuntimeError, Session, SessionClient};
 
-use crate::{Action, TuiApp, TuiHost, UiPrefs, app::host::notice};
+use super::{auth, local::View, switch};
+use crate::{
+    Action, Task, TuiApp, TuiHost, UiPrefs,
+    app::{host::notice, turns::ManualCompact},
+};
 
-pub(super) async fn save_prefs(
+// Only terminal handoffs and receipt-bearing work need the attachment loop.
+// In particular, a warning after a successful change is not a refusal.
+pub(super) enum Outcome<H> {
+    Idle,
+    Handled,
+    Review,
+    Switch(Box<(Task<H>, Action)>),
+    Quit(std::io::Result<()>),
+    Command(Action),
+    Compact(Option<String>),
+    #[cfg(unix)]
+    Suspend,
+    EditDraft,
+    AddProvider,
+    Login(String, bool),
+    Logout(String),
+}
+
+impl<H: TuiHost> View<'_, H> {
+    // Controls and preference writes must not wait for the in-flight
+    // admission. Only dequeue ordinary work once its receipt has arrived.
+    pub(super) async fn next(
+        &self,
+        app: &mut TuiApp,
+        before: UiPrefs,
+        pending: Option<&CancellationToken>,
+        picking: bool,
+    ) -> Outcome<H> {
+        let front = app.session.actions.front();
+        let exiting = matches!(front, Some(Action::Exit));
+        if matches!(front, Some(Action::Interrupt)) {
+            self.session.cancel_follow_ups();
+            if let Some(cancel) = pending {
+                cancel.cancel();
+            }
+        }
+        if app.session.manual_compact == ManualCompact::Cancelling
+            && let Some(job) = &self.waits.compact
+        {
+            job.cancel();
+        }
+        let queue = &mut app.session.actions;
+        if let Some(i) = queue
+            .iter()
+            .position(|a| matches!(a, Action::SaveUiPrefs(_)))
+            && let Some(Action::SaveUiPrefs(prefs)) = queue.remove(i)
+            && let Err(err) = save_prefs(self.session, self.host, app, before, prefs).await
+        {
+            let msg = format!("Could not save settings: {err}");
+            if exiting {
+                return Outcome::Quit(Err(std::io::Error::other(msg)));
+            }
+            app.action_failed(msg);
+        }
+        if exiting {
+            return Outcome::Quit(Ok(()));
+        }
+        if pending.is_some() {
+            return Outcome::Idle;
+        }
+        let Some(action) = app.next_action() else {
+            return Outcome::Idle;
+        };
+        match action {
+            action if action.admits() || action == Action::Interrupt => {
+                return Outcome::Command(action);
+            }
+            Action::Compact(instructions) => return Outcome::Compact(instructions),
+            #[cfg(unix)]
+            Action::Suspend => return Outcome::Suspend,
+            Action::EditDraft => return Outcome::EditDraft,
+            Action::AddProvider => return Outcome::AddProvider,
+            Action::Login { provider, browse } => return Outcome::Login(provider, browse),
+            Action::Logout(id) => return Outcome::Logout(id),
+            Action::AttachImage => app.attach_image().await,
+            Action::Providers(preferred) => app.providers(self.host, preferred),
+            Action::ShowLogin | Action::ShowLogout => {
+                auth::menu(app, self.host, action == Action::ShowLogout)
+            }
+            Action::StopJob(id) => {
+                app.ui.status = Some(
+                    if self.session.request_command_stop(id) {
+                        "Command stop requested · /commands to collect"
+                    } else {
+                        "Command is no longer running"
+                    }
+                    .into(),
+                );
+                app.session.scheduler.immediate();
+            }
+            action => return self.change(app, action, picking).await,
+        }
+        Outcome::Handled
+    }
+
+    pub(super) async fn change(
+        &self,
+        app: &mut TuiApp,
+        action: Action,
+        picking: bool,
+    ) -> Outcome<H> {
+        app.session.scheduler.immediate();
+        app.ui.status = None;
+        let selecting = action.selects_target();
+        let result = if action.switches_session() {
+            let result = match switch::select(self, app, &action).await {
+                Ok(Some(next)) => return Outcome::Switch(Box::new((next, action))),
+                Ok(None) => Ok(()),
+                Err(mut err) => {
+                    err.push_str(app.restore_queue_suffix());
+                    Err(err)
+                }
+            };
+            // At startup there's no conversation beneath the picker.
+            if picking {
+                let warning = app.session.warning.take();
+                app.start_sessions();
+                if let Some(menu) = &mut app.session.menu {
+                    menu.warning = warning;
+                }
+            }
+            result
+        } else {
+            apply(self.session, self.host, app, action).await
+        };
+        if let Err(message) = result {
+            app.action_failed(message);
+            if selecting {
+                return Outcome::Review;
+            }
+        }
+        Outcome::Handled
+    }
+}
+
+async fn save_prefs(
     session: &SessionClient,
     host: &impl TuiHost,
     app: &mut TuiApp,
@@ -73,44 +212,21 @@ async fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<Stri
     Ok(rows[i].id.clone())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum HostOutcome {
-    Handled,
-    TargetRejected,
-}
-
-pub(super) async fn host_action(
-    session: &Session,
-    host: &impl TuiHost,
-    app: &mut TuiApp,
-    action: Action,
-) -> HostOutcome {
-    app.session.scheduler.immediate();
-    app.ui.status = None;
-    let selecting = action.selects_target();
-    if let Err(err) = change(session, host, app, action).await {
-        app.action_failed(err);
-        if selecting {
-            return HostOutcome::TargetRejected;
-        }
-    }
-    HostOutcome::Handled
-}
-
-async fn change(
+async fn apply(
     session: &Session,
     host: &impl TuiHost,
     app: &mut TuiApp,
     action: Action,
 ) -> Result<(), String> {
-    let action = match action {
+    use crate::{ModelOptions, ModelSave};
+    let remember = ModelOptions {
+        save: ModelSave::Remember,
+        ..Default::default()
+    };
+    match action {
         Action::Agent(agent) => {
             let id = host.agent_model(&agent)?;
-            let options = crate::ModelOptions {
-                save: crate::ModelSave::Remember,
-                ..Default::default()
-            };
-            return select_model(session, host, app, &id, options, Some(&agent)).await;
+            select_model(session, host, app, &id, remember, Some(&agent)).await?;
         }
         Action::FindModel(query) => {
             let catalog = app.model_routes(host.models().await?);
@@ -119,29 +235,31 @@ async fn change(
             if let [i] = found.matches.as_slice()
                 && let Some(row) = rows.nth(*i).filter(|r| r.available)
             {
-                Action::Model {
-                    id: row.id.clone(),
-                    fast: None,
+                let options = ModelOptions {
                     effort: found.effort.map(Some),
-                    save: crate::ModelSave::Remember,
-                }
+                    ..remember
+                };
+                select_model(session, host, app, &row.id, options, None).await?;
             } else {
                 app.start_models(&query);
                 if let Some(id) = app.models_request() {
                     app.model_rows(host, id, Ok(catalog), None);
                 }
-                return Ok(());
             }
         }
-        Action::CycleModel { backward } => Action::Model {
-            id: cycle(app, host, backward).await?,
-            fast: None,
-            effort: None,
-            save: crate::ModelSave::Temporary,
-        },
-        action => action,
-    };
-    match action {
+        Action::CycleModel { backward } => {
+            let id = cycle(app, host, backward).await?;
+            select_model(session, host, app, &id, ModelOptions::default(), None).await?;
+        }
+        Action::Model {
+            id,
+            effort,
+            save,
+            fast,
+        } => {
+            let options = ModelOptions { effort, save, fast };
+            select_model(session, host, app, &id, options, None).await?;
+        }
         Action::Agents => app.agents(host).await?,
         Action::ConfigureAgent(id, change) => {
             use crate::AgentChange::*;
@@ -204,22 +322,6 @@ async fn change(
             }
             app.speed_saved(fast);
             app.ui.status = Some("Default speed saved".into());
-        }
-        Action::Model {
-            id,
-            effort,
-            save,
-            fast,
-        } => {
-            select_model(
-                session,
-                host,
-                app,
-                &id,
-                crate::ModelOptions { effort, save, fast },
-                None,
-            )
-            .await?
         }
         Action::SessionInfo => session_info(session, host, app).await?,
         Action::SessionName(name) => {
@@ -289,7 +391,7 @@ async fn change(
             });
             saved?;
         }
-        _ => {}
+        _ => unreachable!("not a host change"),
     }
     Ok(())
 }

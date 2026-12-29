@@ -15,7 +15,7 @@ use ion_harness::config::Config;
 use ion_harness::routes::{UNCONFIGURED_PROVIDER, bind, unavailable_route};
 use ion_session::{Seq, SqliteHistory};
 use ion_tui::PickerRow;
-use ion_ui::{SessionRows, Task};
+use ion_ui::{SessionRows, Task, TuiHost};
 use std::{io, path::PathBuf, time::SystemTime};
 
 impl Listed {
@@ -97,13 +97,6 @@ impl Host<'_> {
         self.open_target(current, target)
             .await
             .map_err(|err| err.to_string())
-    }
-
-    fn require_saved_sessions(&self) -> std::result::Result<(), String> {
-        if self.cli.no_session {
-            return Err("/resume cannot be used with --no-session".into());
-        }
-        Ok(())
     }
 
     pub(super) async fn open_at(

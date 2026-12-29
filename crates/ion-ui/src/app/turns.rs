@@ -45,28 +45,30 @@ impl Action {
         matches!(self, Self::Interact { input: Some(line), .. } if !line.is_empty())
     }
 
-    pub(super) fn selects_target(&self) -> bool {
+    pub(super) fn switches_session(&self) -> bool {
         matches!(
             self,
-            Self::Agent(_) | Self::FindModel(_) | Self::Model { .. } | Self::CycleModel { .. }
+            Self::Handoff(..)
+                | Self::New
+                | Self::Switch(_)
+                | Self::Tree(_)
+                | Self::Fork(_)
+                | Self::CloneSession
         )
+    }
+
+    pub(super) fn selects_target(&self) -> bool {
+        self.switches_session()
+            || matches!(
+                self,
+                Self::Agent(_) | Self::FindModel(_) | Self::Model { .. } | Self::CycleModel { .. }
+            )
     }
 
     fn holds_draft(&self) -> bool {
         // Once navigation has been requested, buffered edits belong after
         // the switch, even if it must wait for an admission or interrupt.
-        self.sends_line()
-            || self.selects_target()
-            || matches!(
-                self,
-                Self::SendImage
-                    | Self::Handoff(..)
-                    | Self::New
-                    | Self::Switch(_)
-                    | Self::Tree(_)
-                    | Self::Fork(_)
-                    | Self::CloneSession
-            )
+        self.sends_line() || self.selects_target() || matches!(self, Self::SendImage)
     }
 
     pub(super) fn admits(&self) -> bool {

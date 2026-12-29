@@ -83,6 +83,49 @@ async fn a_failed_run_still_reports_its_receipt_at_shutdown() {
     );
 }
 
+async fn host_action<H: TuiHost>(
+    session: &Session,
+    host: &H,
+    app: &mut TuiApp,
+    action: Action,
+) -> Outcome<H> {
+    View {
+        session,
+        host,
+        waits: &mut Waits::default(),
+    }
+    .change(app, action, false)
+    .await
+}
+
+#[tokio::test]
+async fn pending_admission_defers_target_changes_and_both_refusals_require_review() {
+    let session = test_session().await;
+    let view = View {
+        session: &session,
+        host: &(),
+        waits: &mut Waits::default(),
+    };
+    for action in [Action::New, Action::CycleModel { backward: false }] {
+        let mut app = TuiApp::new(80, 24);
+        let before = app.ui_prefs();
+        app.session.actions.push_back(action);
+        let pending = CancellationToken::new();
+        assert!(matches!(
+            view.next(&mut app, before, Some(&pending), false).await,
+            Outcome::Idle
+        ));
+        assert!(app.holds_draft());
+        assert!(matches!(
+            view.next(&mut app, before, None, false).await,
+            Outcome::Review
+        ));
+        assert!(app.session.warning.is_some());
+        assert!(!app.holds_draft());
+    }
+    session.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
     use crate::{ModelMeta, ModelPricing};
@@ -216,10 +259,10 @@ async fn accepted_model_with_a_save_warning_is_not_a_rejected_target() {
         fast: None,
         save: crate::ModelSave::Remember,
     };
-    assert_eq!(
+    assert!(matches!(
         host_action(&session, &Host, &mut app, action).await,
-        HostOutcome::Handled
-    );
+        Outcome::Handled
+    ));
     assert_eq!(app.session.snapshot.settings.unwrap().model.model.0, "new");
     assert_eq!(
         app.session.warning.as_deref(),
@@ -355,6 +398,27 @@ async fn speed_saves_only_the_default_and_selects_only_the_live_tier() {
 }
 
 #[tokio::test]
+async fn resume_checks_host_policy_before_mounting_the_picker() {
+    struct Disabled;
+    impl TuiHost for Disabled {
+        fn require_saved_sessions(&self) -> Result<(), String> {
+            Err("/resume cannot be used with --no-session".into())
+        }
+    }
+    let session = test_session().await;
+    let mut app = TuiApp::new(48, 12);
+    app.session.snapshot = Snapshot::read(&session, &Disabled).await.unwrap();
+    app.ui.composer.insert("/resume");
+    app.step(crate::TermEvent::Key(crate::Key::Enter), None)
+        .unwrap();
+    assert_eq!(app.ui.status, Disabled.require_saved_sessions().err());
+    assert!(app.session.menu.is_none());
+    assert!(app.sessions_request().is_none());
+    assert_eq!(app.next_action(), None);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn failed_picker_jobs_keep_filter_input_but_startup_failure_exits() {
     use crate::{Key, TermEvent};
     struct Host;
@@ -482,7 +546,6 @@ async fn model_catalog_jobs_retire_stale_reads_and_refresh_after_the_cache() {
 #[tokio::test]
 async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_select() {
     use crate::PickerRow;
-    use crate::app::terminal::actions::host_action;
     use ion_ai::{ModelId, ModelRef, ProviderId};
     use ion_harness::routes::ModelRoute;
     use std::sync::Arc;

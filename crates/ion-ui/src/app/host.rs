@@ -587,6 +587,12 @@ pub trait TuiHost: Sized {
         Err("Saving model defaults is unavailable".into())
     }
 
+    /// Launch policy, independent of whether the current session has a journal.
+    /// The picker checks this up front; the host must still guard listing and opening.
+    fn require_saved_sessions(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Offload blocking I/O. The terminal polls this alongside input and drops
     /// the future when the picker closes. `None` searches all folders.
     async fn sessions(&self, _cwd: Option<PathBuf>) -> Result<SessionRows, String> {

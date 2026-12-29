@@ -1078,13 +1078,18 @@ async fn no_session_rejects_resume_and_keeps_new_in_memory() {
     .await;
     let history = SqliteHistory::open(path).unwrap();
     let before = history.reopen_state().unwrap().identity();
-    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen", "--no-session"]));
+    let mut tty = Pty::sized(&mut cli.cmd(["--fullscreen", "--no-session"]), None, 48, 24);
     tty.ready().await;
     tty.send("/resume\r").await;
-    tty.until_visible("/resume cannot be used with --no-session")
-        .await;
-    assert!(!tty.parser.screen().contents().contains("stored prompt"));
-    tty.send("\x1b[27u/new\r").await;
+    tty.until_frame("direct resume refusal", |frame| {
+        assert!(!frame.contains("Sessions ·"), "{frame}");
+        assert!(!frame.contains("stored prompt"), "{frame}");
+        frame
+            .lines()
+            .any(|line| line.trim() == "/resume cannot be used with --no-session")
+    })
+    .await;
+    tty.send("/new\r").await;
     tty.until_frame("fresh memory session", |s| {
         s.contains("ephemeral") && !s.contains("--no-session")
     })

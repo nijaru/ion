@@ -526,6 +526,33 @@ fn short_workspace_warning_keeps_the_filename_and_reason() {
 }
 
 #[test]
+fn short_workspace_warning_preserves_instruction_filename_and_os_or_utf8_error() {
+    for reason in [
+        "Permission denied (os error 13)",
+        "invalid utf-8 sequence of 1 bytes from index 0",
+    ] {
+        let mut app = TuiApp::new(80, 5);
+        app.session.workspace_notice = Some(format!(
+            "Workspace warning: instruction file /private/tmp/long-workspace-warning-{}/AGENTS.md: {reason}",
+            "a".repeat(120)
+        ));
+        for status in [None, Some("Reloaded".into())] {
+            app.ui.status = status;
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let rows: Vec<_> = (layout.status_top..5).map(|i| row(&frame, i)).collect();
+            assert!(rows[0].contains("Workspace warning:"), "{rows:?}");
+            let suffix = format!("…/AGENTS.md: {reason}");
+            assert!(
+                rows.iter().any(|r| r.trim_end().ends_with(&suffix)),
+                "{rows:?}"
+            );
+            assert!(frame.cursor().is_some());
+        }
+    }
+}
+
+#[test]
 fn one_row_handoff_counts_choices_without_selecting_the_first() {
     let mut app = TuiApp::new(80, 5);
     app.offer_handoff(

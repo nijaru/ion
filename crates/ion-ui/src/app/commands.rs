@@ -479,7 +479,11 @@ impl TuiApp {
                 return;
             }
             Kind::Resume => {
-                self.start_sessions();
+                if let Some(reason) = &self.session.snapshot.resume_disabled {
+                    self.ui.status = Some(reason.clone());
+                } else {
+                    self.start_sessions();
+                }
                 return;
             }
             Kind::Fork => {
