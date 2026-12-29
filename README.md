@@ -331,11 +331,27 @@ Ion groups variants such as `gemini-4-neon-high` under `antigravity/gemini-4-neo
 If the peer has no default for that family, choose a level explicitly with `→`
 in the picker, `/thinking high` or `--thinking high`.
 
-**Peers run their own tools with host access.** Ion requires full access for
-these routes and refuses to launch them with `--no-tools`, `--review-bash`,
-a tool allowlist or tool exclusions. `--worktree` sets the peer’s workspace.
-When the peer requests permission, press `Alt+R` to review and allow once or
-deny. Print mode never grants permission. A peer can act without asking.
+**Only configure trusted peers.** The peer process and its own tools run with
+host access, even when you restrict Ion’s tools. `--worktree` sets the peer’s
+workspace. When the peer requests permission, press `Alt+R` to review and
+allow once or deny. Print mode never grants permission. A peer can act without
+asking.
+
+By default Ion requires full access for ACP routes and refuses `--no-tools`,
+`--review-bash`, tool allowlists and exclusions. To offer Ion’s workspace tools
+to a peer that advertises HTTP MCP, set `"tool_bridge": true` on that peer:
+
+```json
+{ "id": "lab-agent", "command": ["lab-agent", "--stdio"], "tool_bridge": true }
+```
+
+Ion sends the peer a private loopback MCP server named `ion` when creating or
+loading a session. Setup fails if the peer doesn’t advertise HTTP MCP. The
+bridge offers only the active subset of `read`, `write`, `edit`, `bash`,
+`grep`, `find` and `ls`. It honors `--read-only`, `--workspace-write`,
+`--full-access`, tool selection and Bash review **for calls through Ion**.
+It doesn’t force the peer to use those tools. `/changes` distinguishes files
+Ion actually published from unverified changes reported by the peer.
 
 Ion applies model and effort changes on the same peer before the next prompt.
 Use `/agent ID` or `/agent ion` to switch owners. In a nonempty conversation,

@@ -91,6 +91,7 @@ impl Updates {
                     facts,
                     status,
                     output,
+                    execution,
                 } = progress
                 {
                     let prior = self.tools.remove(peer_id);
@@ -104,8 +105,16 @@ impl Updates {
                     if status.is_none() {
                         self.tools.insert(peer_id.clone(), occ);
                     }
-                    let body =
-                        bounded_tool_result(id, occ, *status, output, &Default::default(), &[]);
+                    let empty = ion_session::AgentExecution::default();
+                    let result = execution.as_deref().unwrap_or(&empty);
+                    let body = bounded_tool_result(
+                        id,
+                        occ,
+                        *status,
+                        output,
+                        &result.evidence,
+                        &result.images,
+                    );
                     update(tx, id, body).await?;
                 } else {
                     LiveTail::agent_update(&mut self.preview, progress);
@@ -301,7 +310,7 @@ fn call_id(occ: OccurrenceId) -> String {
     format!("{}:{}", occ.seq.0, occ.idx)
 }
 
-fn image(img: &ion_ai::ImageData) -> Value {
+pub(super) fn image(img: &ion_ai::ImageData) -> Value {
     json!({"type": "image", "mimeType": img.media_type, "data": img.data_b64})
 }
 
@@ -410,6 +419,7 @@ mod tests {
                 tool: "test".into(),
                 facts: None,
                 output: "evidence".into(),
+                execution: None,
                 status,
             };
             for (n, update) in [

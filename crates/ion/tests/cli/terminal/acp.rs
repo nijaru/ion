@@ -421,6 +421,32 @@ async fn restricted_launch_cannot_start_a_peer() {
 }
 
 #[tokio::test]
+async fn configured_bridge_uses_the_cli_workspace_selection() {
+    let peer = Peer::new();
+    IonHome::new(peer.0.home())
+        .update_config::<_, ConfigError>(|cfg| {
+            cfg.acp[0].tool_bridge = true;
+            cfg.default_tools = vec!["edit".into(), "write".into()];
+            Ok(())
+        })
+        .unwrap();
+    for (flags, expected) in [
+        (&["--read-only"][..], "find,grep,ls,read"),
+        (&["--workspace-write", "--exclude-tools", "write"], "edit"),
+        (&["--full-access", "--tools", "read,write"], "read,write"),
+        (&["--no-tools"], ""),
+    ] {
+        let out = success(
+            run(peer
+                .cmd(flags)
+                .args(["--no-session", "--model", "lab/one", "--prompt", "bridge"]))
+            .await,
+        );
+        assert!(out.contains(&format!("ion tools: {expected}\n")), "{out}");
+    }
+}
+
+#[tokio::test]
 async fn worktree_peer_runs_in_the_selected_checkout() {
     let peer = Peer::new();
     let repo = crate::worktree::repo(peer.0.path());

@@ -1,4 +1,5 @@
 mod backend;
+mod bridge;
 pub use backend::{AcpBackend, PeerOptions};
 pub mod client;
 mod factory;

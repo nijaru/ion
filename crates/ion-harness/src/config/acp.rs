@@ -16,6 +16,9 @@ pub struct AcpProvider {
     /// Without a listing command, discover the peer's model select via session/new.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models_command: Option<Vec<String>>,
+    /// Share Ion workspace tools with this trusted peer over loopback HTTP MCP.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tool_bridge: bool,
 }
 
 crate::object::deserialize_object!(Entry);
@@ -26,6 +29,8 @@ struct Entry {
     id: String,
     command: Option<Vec<String>>,
     models_command: Option<Vec<String>>,
+    #[serde(default)]
+    tool_bridge: bool,
 }
 
 impl TryFrom<Entry> for AcpProvider {
@@ -39,6 +44,7 @@ impl TryFrom<Entry> for AcpProvider {
                 .and_then(|argv| argv.first())
                 .map_or("agy", String::as_str);
             let mut preset = Self::antigravity(program);
+            preset.tool_bridge = entry.tool_bridge;
             if let Some(command) = entry.command {
                 preset.command = command;
             }
@@ -51,6 +57,7 @@ impl TryFrom<Entry> for AcpProvider {
                 id: entry.id,
                 command: entry.command.ok_or("missing ACP command")?,
                 models_command: entry.models_command,
+                tool_bridge: entry.tool_bridge,
             }
         };
         provider.validate()?;
@@ -64,6 +71,7 @@ impl AcpProvider {
             id: ANTIGRAVITY.into(),
             command: vec![program.into(), "acp".into()],
             models_command: Some(vec![program.into(), "models".into()]),
+            tool_bridge: false,
         }
     }
 
@@ -100,6 +108,27 @@ impl AcpProvider {
             }
         }
         Ok(())
+    }
+}
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn bridge_is_opt_in_for_presets_and_custom_peers() {
+    use serde_json::{from_value, json, to_value};
+    for mut entry in [
+        json!({"id":"antigravity"}),
+        json!({"id":"lab","command":["lab"]}),
+    ] {
+        let peer: AcpProvider = from_value(entry.clone()).unwrap();
+        assert!(!peer.tool_bridge);
+        assert!(to_value(peer).unwrap().get("tool_bridge").is_none());
+        entry["tool_bridge"] = json!(true);
+        let peer: AcpProvider = from_value(entry).unwrap();
+        assert!(peer.tool_bridge);
+        assert_eq!(
+            from_value::<AcpProvider>(to_value(&peer).unwrap()).unwrap(),
+            peer
+        );
     }
 }
 

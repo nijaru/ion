@@ -20,9 +20,21 @@ pub(super) fn provider(cfg: &Config, id: &str) -> Option<AcpProvider> {
 
 pub(super) fn identity(peer: &AcpProvider) -> Result<String> {
     Ok(format!(
-        "acp:{:x}",
+        "acp{}:{:x}",
+        if peer.tool_bridge { "+tools" } else { "" },
         Sha256::digest(serde_json::to_vec(&(&peer.id, &peer.command))?)
     ))
+}
+
+#[test]
+fn bridge_toggle_changes_session_identity() -> Result<()> {
+    let mut peer = AcpProvider::antigravity("agy");
+    let plain = identity(&peer)?;
+    peer.tool_bridge = true;
+    assert_ne!(plain, identity(&peer)?);
+    peer.tool_bridge = false;
+    assert_eq!(plain, identity(&peer)?);
+    Ok(())
 }
 
 /// An owner constraint is independent of an explicit model query.
@@ -120,19 +132,25 @@ pub(super) fn backend(
     peer: &AcpProvider,
     env: &ChildEnv,
 ) -> Result<ExecutionBackend> {
-    opts.check_peer()?;
+    opts.check_peer(peer)?;
     // A changed argv must never inherit another agent's private session ID.
     let identity = identity(peer)?;
     let command = peer.clone();
     let env = env.clone();
     // Recheck the shared credential exclusions on every spawn, including reconnects.
-    let backend = AcpBackend::with_connector(identity, move |cwd, policy| {
+    let backend = AcpBackend::with_connector(identity, move |cwd, policy, server| {
         let mut config = acp::client_config(&command, &env)
             .ok_or(ion_proto::ProtoError::InvalidRequest("missing ACP command"))?;
         config.cwd = Some(cwd.to_path_buf());
         config.permission_policy = policy;
+        config.mcp_servers.extend(server);
         ion_proto::acp::client::AcpClient::spawn(config)
     });
+    let backend = if peer.tool_bridge {
+        backend.with_tool_bridge()
+    } else {
+        backend
+    };
     let backend = if opts.inbox.is_some() {
         let live = opts.live.clone();
         let peer = peer.clone();

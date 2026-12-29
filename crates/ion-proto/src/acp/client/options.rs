@@ -149,7 +149,7 @@ impl AcpClient {
                 let method = "session/set_config_option";
                 let params = json!({"sessionId": session.id, "configId": id, "value": value});
                 let result = tokio::time::timeout(self.cfg.request_timeout, async {
-                    self.call(method, &params, Some((&session.id, false)))
+                    self.call(method, &params, Some((&session.id, None)))
                         .await?
                         .wait(|_| {})
                         .await

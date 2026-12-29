@@ -342,7 +342,7 @@ impl TurnMachine {
         if active.agent_prompt.is_none() {
             return Err(MachineError::StaleAttempt);
         }
-        Ok(Proposal::new(head, Vec::new()).interrupt_agent(turn, attempt, diagnostic, wall_ms))
+        Ok(Proposal::new(head, Vec::new()).interrupt_agent(active, attempt, diagnostic, wall_ms))
     }
 
     pub fn apply_pending_steering(
@@ -680,11 +680,26 @@ impl Proposal {
 
     fn interrupt_agent(
         mut self,
-        turn: TurnId,
+        active: &ActiveTurnSummary,
         attempt: AttemptId,
         diagnostic: Option<String>,
         wall_ms: WallMs,
     ) -> Step {
+        let turn = active.turn;
+        if let Some(intent) = &active.agent_tool {
+            let mut update = intent.as_ref().clone();
+            if let crate::AgentUpdate::Tool { status, output, .. } = &mut update {
+                *status = Some(crate::ToolStatus::Unknown);
+                *output =
+                    "Interrupted before a result was recorded. Inspect effects before retrying."
+                        .into();
+            }
+            self.push(Entry::AgentProgress {
+                turn,
+                attempt,
+                update,
+            });
+        }
         self.push(Entry::AgentInterrupted { turn, attempt });
         let mut message = String::from(
             "External agent interrupted; outcome unknown. Inspect effects before retrying.",

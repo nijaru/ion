@@ -164,11 +164,13 @@ impl Secrets {
         for server in servers {
             for field in ["env", "headers"] {
                 if let Some(entries) = server[field].as_array() {
-                    values.extend(
-                        entries
-                            .iter()
-                            .filter_map(|e| e["value"].as_str().map(str::to_owned)),
-                    );
+                    for value in entries.iter().filter_map(|e| e["value"].as_str()) {
+                        values.push(value.to_owned());
+                        // Some peers log the credential without its auth scheme.
+                        if let Some(token) = value.strip_prefix("Bearer ") {
+                            values.push(token.to_owned());
+                        }
+                    }
                 }
             }
         }

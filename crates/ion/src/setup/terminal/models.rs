@@ -60,8 +60,8 @@ impl Setup {
                 }
             })
             .collect();
-        let restriction = self.opts.peer_restriction();
         for provider in &cfg.acp {
+            let restriction = self.opts.peer_restriction(provider);
             let catalog = self.opts.live.catalog(&self.home, provider);
             let mut routes = catalog.iter().flat_map(|c| c.routes()).peekable();
             if routes.peek().is_none() {

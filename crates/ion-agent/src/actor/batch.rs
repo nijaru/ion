@@ -3,13 +3,13 @@ use std::sync::{Arc, Mutex};
 use super::{
     EffectTracker, Progress, SessionActor,
     drive::Work,
-    execution::{self, Call, ToolDone},
+    execution::{self, ToolDone},
     progress,
     store::Port,
 };
 use crate::{RuntimeError, RuntimeProfile, ToolContext};
 use ion_session::{
-    ActiveTool, ActiveTurnSummary, LiveTail, MachineError, PromptOrigin, ToolStatus,
+    ActiveTool, ActiveTurnSummary, LiveTail, MachineError, OccurrenceId, PromptOrigin, ToolStatus,
 };
 use tokio::{sync::watch, task::JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -114,8 +114,17 @@ impl SessionActor {
         port.live(turn, live.clone()).await?;
         let (tx, rx) = watch::channel(live);
         let mut jobs = JoinSet::new();
+        let context = self.contexts(active, cancel.clone(), budget);
         for (i, mut call) in calls.into_iter().enumerate() {
-            let mut ctx = self.tool_context(&call, active, compact, &cancel, budget);
+            let info = call.info();
+            let mut ctx = context(
+                info.occ,
+                active.tool_facts(info.occ).as_deref(),
+                cancel.child_token(),
+            );
+            if compact && info.tool == "compact" {
+                ctx.compact = Some(Arc::default());
+            }
             if call.info().tool == "codemode" {
                 ctx.scratch = Some(head.scratch.clone());
             }
@@ -138,55 +147,62 @@ impl SessionActor {
         Ok(())
     }
 
-    fn tool_context(
+    // A peer can propose several calls over the lifetime of one prompt. Freeze
+    // the same authority as a model batch, but give each call its own tracker.
+    pub(super) fn contexts(
         &self,
-        job: &Call,
         active: &ActiveTurnSummary,
-        compact: bool,
-        owner_cancel: &CancellationToken,
+        owner_cancel: CancellationToken,
         budget: usize,
-    ) -> ToolContext {
-        let call = job.info();
-        let mut ctx =
-            ToolContext::new(self.profile.cwd.clone(), owner_cancel.child_token(), budget);
-        ctx.policy = self.profile.policy.clone();
-        if compact && call.tool == "compact" {
-            ctx.compact = Some(Arc::default());
-        }
+    ) -> impl Fn(OccurrenceId, Option<&ion_session::ToolFacts>, CancellationToken) -> ToolContext + use<>
+    {
         let port = self.store.port();
-        let tracker = EffectTracker::new(port.clone(), ctx.cancel.clone());
-        ctx.scope = Some(super::Scope {
-            commands: self.commands.clone(),
-            command: active
-                .tool_facts(call.occ)
-                .and_then(|facts| match facts.as_ref() {
-                    ion_session::ToolFacts::Command(_) => facts.target(None),
-                    _ => None,
-                }),
-            port,
-            profile: self.profile.clone(),
-            catalog: self
-                .catalog
-                .scoped(self.profile.tools.clone(), tracker.clone()),
-            tracker,
-            children_dir: self.children_dir.clone(),
-            session: self.id.clone(),
-            children: self.children.clone(),
-            launches: self.delegations.tx.clone(),
-            roster: self.delegations.roster(),
-            address: self.membership.handle(&self.notices),
-            owner_cancel: owner_cancel.clone(),
-            operator: active.is_operator(),
-            session_depth: self.depth,
-            tool_depth: 0,
-            turn: active.turn,
-            generation: call.generation,
-            occ: call.occ,
-            cancel: ctx.cancel.clone(),
-            calls: Arc::default(),
-            budget: Arc::new(Mutex::new(budget)),
-            terminal: self.terminal.clone(),
-        });
-        ctx
+        let commands = self.commands.clone();
+        let profile = self.profile.clone();
+        let catalog = self.catalog.clone();
+        let children_dir = self.children_dir.clone();
+        let session = self.id.clone();
+        let children = self.children.clone();
+        let launches = self.delegations.tx.clone();
+        let roster = self.delegations.roster();
+        let address = self.membership.handle(&self.notices);
+        let terminal = self.terminal.clone();
+        let operator = active.is_operator();
+        let session_depth = self.depth;
+        let turn = active.turn;
+        let generation = active.generation;
+        move |occ, facts, cancel| {
+            let mut ctx = ToolContext::new(profile.cwd.clone(), cancel.clone(), budget);
+            ctx.policy = profile.policy.clone();
+            let tracker = EffectTracker::new(port.clone(), cancel.clone());
+            ctx.scope = Some(super::Scope {
+                commands: commands.clone(),
+                command: facts
+                    .filter(|f| matches!(f, ion_session::ToolFacts::Command(_)))
+                    .and_then(|f| f.target(None)),
+                port: port.clone(),
+                profile: profile.clone(),
+                catalog: catalog.scoped(profile.tools.clone(), tracker.clone()),
+                tracker,
+                children_dir: children_dir.clone(),
+                session: session.clone(),
+                children: children.clone(),
+                launches: launches.clone(),
+                roster: roster.clone(),
+                address: address.clone(),
+                owner_cancel: owner_cancel.clone(),
+                operator,
+                session_depth,
+                tool_depth: 0,
+                turn,
+                generation,
+                occ,
+                cancel,
+                calls: Arc::default(),
+                budget: Arc::new(Mutex::new(budget)),
+                terminal: terminal.clone(),
+            });
+            ctx
+        }
     }
 }

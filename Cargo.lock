@@ -1455,13 +1455,17 @@ name = "ion-proto"
 version = "0.0.0"
 dependencies = [
  "futures-util",
+ "getrandom 0.4.3",
+ "http",
  "ion-agent",
  "ion-ai",
+ "ion-harness",
  "ion-session",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
+ "subtle",
  "thiserror",
  "tokio",
  "tokio-util",

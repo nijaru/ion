@@ -131,6 +131,15 @@ pub struct AgentBinding {
     pub external_session_id: String,
 }
 
+/// Present only for tools executed by Ion, even if the result has no evidence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentExecution {
+    #[serde(default, skip_serializing_if = "ToolEvidence::is_empty")]
+    pub evidence: ToolEvidence,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageData>,
+}
+
 /// Observations only. These can never grant dispatch or publication authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -146,6 +155,8 @@ pub enum AgentUpdate {
         facts: Option<Box<crate::ToolFacts>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<ToolStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution: Option<Box<AgentExecution>>,
         output: String,
     },
 }
@@ -653,6 +664,8 @@ pub struct ActiveTurnSummary {
     pub(crate) model_aborted: bool,
     pub in_flight_attempt: Option<AttemptId>,
     pub agent_prompt: Option<Seq>,
+    /// The prompt worker serializes local calls. Recovery settles, never retries, this one.
+    pub(crate) agent_tool: Option<Arc<AgentUpdate>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

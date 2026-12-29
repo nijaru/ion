@@ -21,10 +21,14 @@ serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "io-std", "io-util", "signal", "process", "time", "net", "fs", "sync"] }
 tokio-util.workspace = true
+getrandom = { version = "0.4", features = ["std"] }
+http = "1"
+subtle = "2.6"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 
 [dev-dependencies]
+ion-harness.workspace = true
 rusqlite.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

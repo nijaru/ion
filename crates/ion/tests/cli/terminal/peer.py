@@ -37,17 +37,19 @@ def options():
 
 for line in sys.stdin:
     msg = json.loads(line)
-    with (home / 'wire').open('a') as log:
-        log.write(line)
+    if not msg.get('params', {}).get('mcpServers'):
+        with (home / 'wire').open('a') as log:
+            log.write(line)
     method = msg.get('method')
     params = msg.get('params', {})
     if method == 'initialize':
-        result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=not (home / 'unsupported').exists()))
+        result = dict(protocolVersion=1, agentCapabilities=dict(loadSession=not (home / 'unsupported').exists(), mcpCapabilities=dict(http=True)))
     elif method in ('session/new', 'session/load'):
         if method == 'session/load' and (home / 'load-error').exists():
             code = int((home / 'load-error').read_text())
             send(id=msg['id'], error=dict(code=code, message='fixture failure'))
             continue
+        servers = params['mcpServers']
         assert Path(params['cwd']).samefile(Path.cwd())
         assert params.get('sessionId', 'conversation') == 'conversation'
         result = dict(sessionId='conversation', configOptions=options())
@@ -60,6 +62,17 @@ for line in sys.stdin:
     elif method == 'session/prompt':
         prompt = msg['id']
         user = params['prompt'][-1]['text']
+        if user == 'bridge':
+            from http.client import HTTPConnection
+            from urllib.parse import urlsplit
+            server, = servers
+            url = urlsplit(server['url'])
+            conn = HTTPConnection(url.hostname, url.port, timeout=5)
+            headers = {h['name']: h['value'] for h in server['headers']}
+            headers['Content-Type'] = 'application/json'
+            conn.request('POST', url.path, json.dumps(dict(jsonrpc='2.0', id=1, method='tools/list')), headers)
+            tools = json.load(conn.getresponse())['result']['tools']
+            text('ion tools: ' + ','.join(t['name'] for t in tools) + '\n')
         if user == 'stall':
             text('waiting for stop')
             continue

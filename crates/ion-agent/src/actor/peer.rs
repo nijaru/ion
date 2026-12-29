@@ -16,7 +16,9 @@ use crate::{
 };
 
 mod input;
+mod tools;
 pub(super) use input::excerpt;
+use tools::Workspace;
 
 impl SessionActor {
     pub(super) async fn close_peer(&mut self) {
@@ -37,7 +39,21 @@ impl SessionActor {
         self.require_worker(turn)?;
         let token = self.token()?;
         let profile = self.profile.clone();
-        let saved = self.head().await?.agent.filter(|b| {
+        let head = self.head().await?;
+        let workspace = if backend.workspace_tools() {
+            let active = head.active.as_deref().ok_or(MachineError::NoActiveTurn)?;
+            Some(Workspace {
+                context: Box::new(self.contexts(active, token.clone(), crate::turn::VIEW_LIMIT)),
+                profile: profile.clone(),
+                session: self.id.clone(),
+                generation: active.generation,
+                cancel: token.clone(),
+                remaining: 8 * 1024 * 1024,
+            })
+        } else {
+            None
+        };
+        let saved = head.agent.filter(|b| {
             b.provider == profile.model.provider
                 && b.peer_id == backend.peer_id()
                 && b.workspace.as_deref() == profile.cwd().to_str()
@@ -48,11 +64,15 @@ impl SessionActor {
         let peer = self.peer.take();
         let cancel = token.clone();
         let owner = self.id.clone();
+        let catalog = self.catalog.clone();
         let setup = tokio::spawn(async move {
             let resume = saved.as_ref().map(|b| b.external_session_id.as_str());
             let mut peer = match peer {
                 Some(peer) => peer,
-                None => match backend.open(profile.cwd(), resume, cancel.clone()).await {
+                None => match backend
+                    .open(profile.cwd(), catalog, resume, cancel.clone())
+                    .await
+                {
                     Ok(peer) => peer,
                     Err(err) => return (None, Err(err)),
                 },
@@ -121,7 +141,7 @@ impl SessionActor {
         let mut peer = self.peer.take().ok_or(MachineError::StaleAttempt)?;
         let port = self.store.port();
         let worker = tokio::spawn(async move {
-            let out = dispatch(&mut *peer, port, turn, attempt, binding, prompt).await;
+            let out = dispatch(&mut *peer, port, turn, attempt, binding, prompt, workspace).await;
             (peer, out)
         });
         let ((peer, out), control) = self.join_owned(inbox, worker).await?;
@@ -218,6 +238,7 @@ async fn dispatch(
     attempt: AttemptId,
     binding: AgentBinding,
     prompt: AgentPrompt,
+    workspace: Option<Workspace>,
 ) -> Result<Dispatch, RuntimeError> {
     let cancel = prompt.cancel.clone();
     let revoke = cancel.clone().drop_guard();
@@ -252,7 +273,7 @@ async fn dispatch(
         return Ok(Dispatch::Rejected("Cancelled".to_owned().into()));
     };
     let observe = async {
-        let observed = observe(port, turn, attempt, seq, rx).await;
+        let observed = observe(port, turn, attempt, seq, rx, workspace).await;
         if !matches!(observed, Ok(Some(_))) {
             cancel.cancel();
         }
@@ -272,6 +293,7 @@ async fn observe(
     attempt: AttemptId,
     seq: Seq,
     mut rx: mpsc::Receiver<AgentEvent>,
+    mut workspace: Option<Workspace>,
 ) -> Result<Option<Vec<ContentPart>>, RuntimeError> {
     let mut tools = std::collections::BTreeMap::new();
     let mut next = 0u16;
@@ -299,6 +321,29 @@ async fn observe(
                 }
                 AgentUpdate::Reasoning(text)
             }
+            AgentEvent::Invoke {
+                tool,
+                args,
+                cancel,
+                reply,
+            } => {
+                let Some(workspace) = &mut workspace else {
+                    let _ = reply.send(Err("Workspace tools disabled".into()));
+                    continue;
+                };
+                if next >= 4096 {
+                    return Ok(None);
+                }
+                let occ = OccurrenceId { seq, idx: next };
+                next += 1;
+                // Serialize local proposals with observations. A failed commit
+                // closes the reply channel; it never releases a retry.
+                let result = workspace
+                    .invoke(&port, (turn, attempt), occ, tool, args, cancel)
+                    .await?;
+                let _ = reply.send(result);
+                continue;
+            }
             AgentEvent::Tool {
                 id,
                 tool,
@@ -320,7 +365,14 @@ async fn observe(
                 if let Some(tool) = tool {
                     name = tool;
                 }
-                if let Some(facts) = facts {
+                // A progress title is only a fallback, not a new path or command.
+                if let Some(facts) = facts
+                    && (!matches!(facts, ion_session::ToolFacts::Label(_))
+                        || matches!(
+                            description.as_deref(),
+                            None | Some(ion_session::ToolFacts::Label(_))
+                        ))
+                {
                     description = Some(Box::new(facts));
                 }
                 if let Some(text) = output {
@@ -338,6 +390,7 @@ async fn observe(
                     tool: name,
                     facts: description,
                     output: preview,
+                    execution: None,
                     status: success.map(|ok| {
                         if ok {
                             ToolStatus::Ok
@@ -366,6 +419,7 @@ async fn observe(
                 tool,
                 facts,
                 output,
+                execution: None,
                 status: Some(ToolStatus::Unknown),
             },
         )
@@ -382,14 +436,17 @@ async fn record(
 ) -> Result<(), RuntimeError> {
     port.commit(move |s| {
         let head = s.journal().head()?;
-        s.commit(CommitPlan::new(
+        let CommitOutcome::Applied(_) = s.commit(CommitPlan::new(
             &head,
             vec![Entry::AgentProgress {
                 turn,
                 attempt,
                 update,
             }],
-        ))?;
+        ))?
+        else {
+            return Err(MachineError::StaleAttempt.into());
+        };
         Ok(())
     })
     .await

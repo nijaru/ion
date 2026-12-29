@@ -146,6 +146,7 @@ pub(crate) fn apply_entry(
                 model_aborted: false,
                 in_flight_attempt: None,
                 agent_prompt: None,
+                agent_tool: None,
             }));
         }
         Entry::Handoff { excerpt } => {
@@ -386,10 +387,13 @@ pub(crate) fn apply_entry(
                         .cloned()
                         .map(Arc::new);
                 }
-                Entry::AgentProgress { attempt, .. } => {
+                Entry::AgentProgress {
+                    attempt, update, ..
+                } => {
                     if active.agent_prompt.is_none() || active.in_flight_attempt != Some(*attempt) {
                         return Err(transition("no matching external agent prompt"));
                     }
+                    active.agent_progress(update)?;
                 }
                 Entry::AssistantCommitted {
                     attempt,
@@ -400,6 +404,7 @@ pub(crate) fn apply_entry(
                     ..
                 } => {
                     if active.in_flight_attempt != Some(*attempt)
+                        || active.agent_tool.is_some()
                         || active.last_attempt_input_rev != *input_rev
                         || msg.role != Role::Assistant
                     {
@@ -444,6 +449,7 @@ pub(crate) fn apply_entry(
                 | Entry::AgentInterrupted { attempt, .. }
                 | Entry::ModelAborted { attempt, .. }
                     if active.in_flight_attempt == Some(*attempt)
+                        && active.agent_tool.is_none()
                         && active.agent_prompt.is_some()
                             == matches!(entry, Entry::AgentInterrupted { .. }) =>
                 {
@@ -534,6 +540,51 @@ pub(crate) fn apply_entry(
 }
 
 impl ActiveTurnSummary {
+    fn agent_progress(&mut self, update: &crate::AgentUpdate) -> Result<(), JournalError> {
+        use crate::AgentUpdate::Tool;
+        let Tool {
+            occ,
+            id,
+            tool,
+            facts,
+            status,
+            execution: Some(result),
+            output,
+        } = update
+        else {
+            return Ok(());
+        };
+        if occ.map(|o| o.seq) != self.agent_prompt || facts.is_none() || !result.evidence.valid() {
+            return Err(transition("invalid local agent tool observation"));
+        }
+        if status.is_none() {
+            if self.agent_tool.is_some()
+                || !output.is_empty()
+                || !result.evidence.is_empty()
+                || !result.images.is_empty()
+            {
+                return Err(transition("invalid local agent tool intent"));
+            }
+            self.agent_tool = Some(Arc::new(update.clone()));
+        } else {
+            let Some(Tool {
+                occ: prior,
+                id: call,
+                tool: name,
+                facts: description,
+                ..
+            }) = self.agent_tool.as_deref()
+            else {
+                return Err(transition("missing local agent tool intent"));
+            };
+            if (prior, call, name, description) != (occ, id, tool, facts) {
+                return Err(transition("local agent tool changed after dispatch"));
+            }
+            self.agent_tool = None;
+        }
+        Ok(())
+    }
+
     /// Read the same occurrence's committed description on launch and retry.
     pub fn tool_facts(
         &self,

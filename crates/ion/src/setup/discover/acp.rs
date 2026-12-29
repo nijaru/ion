@@ -294,6 +294,7 @@ mod tests {
         let home = IonHome::new(dir.path().to_owned());
         let peer = |id: &str, script: &str| AcpProvider {
             id: id.into(),
+            tool_bridge: false,
             command: vec!["unused".into()],
             models_command: Some(vec![
                 "/bin/sh".into(),

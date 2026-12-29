@@ -46,8 +46,8 @@ pub(super) fn launch(
         if mode == Mode::Terminal
             && saved.is_none()
             && model.is_none()
-            && matches!(selected.source, Source::Agent(..))
-            && let Some(reason) = opts.peer_restriction()
+            && let Source::Agent(peer) = &selected.source
+            && let Some(reason) = opts.peer_restriction(peer)
         {
             return Ok(Selection::native(
                 ModelBinding::unavailable(None),

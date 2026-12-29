@@ -6,6 +6,9 @@ use ion_agent::{
 use ion_session::{AgentUpdate, Entry, ItemKind, Seq, ToolStatus, Transcript, TurnOutcome};
 use tokio::sync::mpsc;
 
+#[path = "acp_bridge.rs"]
+mod bridge;
+
 fn route(name: &str) -> ModelRef {
     ModelRef {
         provider: ProviderId("antigravity".into()),
@@ -23,11 +26,17 @@ fn user(s: &str) -> Message {
 struct Peers(mpsc::Receiver<Client>);
 
 fn backend(id: &str) -> (ExecutionBackend, Peers) {
+    let (backend, peers) = connector(id);
+    (ExecutionBackend::Agent(Arc::new(backend)), peers)
+}
+
+fn connector(id: &str) -> (acp::AcpBackend, Peers) {
     let (tx, rx) = mpsc::channel(4);
-    let backend = acp::AcpBackend::with_connector(id, move |_, permission_policy| {
+    let backend = acp::AcpBackend::with_connector(id, move |_, permission_policy, server| {
         let (client, peer) = connect(
             TransportConfig {
                 permission_policy,
+                mcp_servers: server.into_iter().collect(),
                 request_timeout: DEADLINE,
                 ..Default::default()
             },
@@ -36,7 +45,7 @@ fn backend(id: &str) -> (ExecutionBackend, Peers) {
         tx.try_send(peer).map_err(|_| ProtoError::Backpressure)?;
         Ok(client)
     });
-    (ExecutionBackend::Agent(Arc::new(backend)), Peers(rx))
+    (backend, Peers(rx))
 }
 
 fn options(model: &str, effort: &str) -> Value {

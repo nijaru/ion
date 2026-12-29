@@ -408,6 +408,7 @@ impl Transcript {
                     facts,
                     status: Some(status),
                     output,
+                    execution,
                     ..
                 } = update
                 {
@@ -419,9 +420,16 @@ impl Transcript {
                         status: *status,
                         preview: output.clone(),
                         summarized: None,
-                        evidence: Default::default(),
+                        evidence: execution
+                            .as_ref()
+                            .map(|e| e.evidence.clone())
+                            .unwrap_or_default(),
                         artifact: None,
-                        images: vec![],
+                        images: execution
+                            .iter()
+                            .flat_map(|e| e.images.iter())
+                            .map(ImageInfo::from)
+                            .collect(),
                         children: vec![],
                     })
                 } else {

@@ -244,7 +244,7 @@ impl TuiHost for Host<'_> {
         let Some(peer) = super::peer::provider(&cfg, p) else {
             return Ok(None);
         };
-        if let Some(reason) = self.setup.opts.peer_restriction() {
+        if let Some(reason) = self.setup.opts.peer_restriction(&peer) {
             return Err(reason.into());
         }
         super::peer::identity(&peer)

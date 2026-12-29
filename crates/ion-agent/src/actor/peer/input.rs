@@ -76,10 +76,18 @@ pub(in crate::actor) fn excerpt(
                         tool,
                         status: Some(status),
                         output,
+                        execution,
                         ..
                     },
                 ..
-            } => format!("Peer reported {tool} ({status:?}): {output}"),
+            } => {
+                let source = if execution.is_some() {
+                    "Ion tool"
+                } else {
+                    "Peer reported"
+                };
+                format!("{source} {tool} ({status:?}): {output}")
+            }
             _ => continue,
         };
         let n = line.floor_char_boundary(room.min(1024));

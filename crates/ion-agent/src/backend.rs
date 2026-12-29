@@ -42,7 +42,8 @@ impl ExecutionBackend {
             Self::Model(p) => RuntimeProfile::validate_effort(p.as_ref(), model, effort),
             Self::Agent(p)
                 if p.peer_id().is_empty()
-                    || policy.permissions != crate::HostPermissions::Unsandboxed =>
+                    || (!p.workspace_tools()
+                        && policy.permissions != crate::HostPermissions::Unsandboxed) =>
             {
                 Err(RuntimeError::InvalidConfig(
                     "External agents require a peer identity and an unsandboxed workspace".into(),
@@ -79,10 +80,16 @@ pub const AGENT_DEFAULT_MODEL: &str = "default";
 pub trait AgentBackend: Send + Sync {
     /// Stable, non-secret identity of the trusted endpoint and launch policy.
     fn peer_id(&self) -> &str;
+    /// Opt in to submitting local calls under the actor's workspace policy.
+    /// This does not sandbox a trusted backend's own process.
+    fn workspace_tools(&self) -> bool {
+        false
+    }
     /// With a saved ID, load exactly that conversation or fail. Only `None` authorizes creation.
     fn open<'a>(
         &'a self,
         cwd: &'a Path,
+        catalog: crate::CatalogHandle,
         resume: Option<&'a str>,
         cancel: CancellationToken,
     ) -> AgentFuture<'a, Box<dyn AgentSession>, AgentSetupError>;
@@ -120,9 +127,26 @@ pub enum AgentStop {
     Failed(String),
 }
 
+/// A local result, released only after the actor commits its observation.
+pub struct AgentToolResult {
+    pub facts: ToolFacts,
+    pub text: String,
+    pub images: Vec<ion_ai::ImageData>,
+    pub success: bool,
+}
+
 pub enum AgentEvent {
     Text(String),
     Reasoning(String),
+    /// A local proposal, not a peer observation. The actor derives the facts,
+    /// commits intent, runs the tool and commits its evidence before replying.
+    Invoke {
+        tool: String,
+        args: serde_json::Value,
+        cancel: CancellationToken,
+        /// Returns the committed result, or a pre-dispatch refusal.
+        reply: tokio::sync::oneshot::Sender<Result<AgentToolResult, String>>,
+    },
     Tool {
         id: String,
         tool: Option<String>,

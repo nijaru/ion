@@ -8,13 +8,16 @@ use ion_agent::{
 };
 use tokio::sync::mpsc;
 
+use super::bridge::Bridge;
 use super::client::{
     AcpClient, ClientConfig, PeerSession, PermissionPolicy, PermissionRequest, PromptBlock,
     SessionUpdate, ToolPhase,
 };
 use crate::ProtoError;
+use serde_json::Value;
 
-type Connect = dyn Fn(&Path, PermissionPolicy) -> Result<AcpClient, ProtoError> + Send + Sync;
+type Connect =
+    dyn Fn(&Path, PermissionPolicy, Option<Value>) -> Result<AcpClient, ProtoError> + Send + Sync;
 
 /// Rejected and Closed are final observations. A rejected setup still has
 /// a useful snapshot even though the actor closes the connection.
@@ -33,6 +36,7 @@ type Options = Arc<dyn Fn(PeerOptions<'_>) + Send + Sync>;
 pub struct AcpBackend {
     id: String,
     connect: Box<Connect>,
+    tool_bridge: bool,
     options: Option<Options>,
 }
 
@@ -40,18 +44,20 @@ impl AcpBackend {
     /// Use a stable, unique ID per trusted launch configuration. Each connection
     /// runs in the actor's workspace and always routes permissions to Ion.
     pub fn new(id: impl Into<String>, config: ClientConfig) -> Self {
-        Self::with_connector(id, move |cwd, policy| {
+        Self::with_connector(id, move |cwd, policy, server| {
             let mut config = config.clone();
             config.cwd = Some(cwd.to_owned());
             config.permission_policy = policy;
+            config.mcp_servers.extend(server);
             AcpClient::spawn(config)
         })
     }
 
-    /// For embedded transports. The connector must install the supplied policy.
+    /// For embedded transports. Install the policy and append the optional
+    /// server to `mcp_servers` before spawning, so diagnostics know its secrets.
     pub fn with_connector(
         id: impl Into<String>,
-        connect: impl Fn(&Path, PermissionPolicy) -> Result<AcpClient, ProtoError>
+        connect: impl Fn(&Path, PermissionPolicy, Option<Value>) -> Result<AcpClient, ProtoError>
         + Send
         + Sync
         + 'static,
@@ -59,8 +65,16 @@ impl AcpBackend {
         Self {
             id: id.into(),
             connect: Box::new(connect),
+            tool_bridge: false,
             options: None,
         }
+    }
+
+    /// Share the opening actor's active workspace tools, not a second catalog
+    /// built from launch defaults. Requires an HTTP MCP capable peer.
+    pub fn with_tool_bridge(mut self) -> Self {
+        self.tool_bridge = true;
+        self
     }
 
     /// Observe this connection's confirmed choices, not a separate discovery session.
@@ -106,9 +120,14 @@ impl AgentBackend for AcpBackend {
         &self.id
     }
 
+    fn workspace_tools(&self) -> bool {
+        self.tool_bridge
+    }
+
     fn open<'a>(
         &'a self,
         cwd: &'a Path,
+        catalog: ion_agent::CatalogHandle,
         resume: Option<&'a str>,
         cancel: CancellationToken,
     ) -> AgentFuture<'a, Box<dyn AgentSession>, AgentSetupError> {
@@ -117,12 +136,29 @@ impl AgentBackend for AcpBackend {
                 return Err("Cancelled".to_owned().into());
             }
             let (tx, reviews) = mpsc::channel(16);
-            let client = (self.connect)(cwd, PermissionPolicy::Review(tx)).map_err(setup_error)?;
+            let (bridge, server) = if self.tool_bridge {
+                let (bridge, server) = Bridge::bind(catalog)
+                    .await
+                    .map_err(|e| setup_error(e.into()))?;
+                (Some(bridge), Some(server))
+            } else {
+                (None, None)
+            };
+            let client = match (self.connect)(cwd, PermissionPolicy::Review(tx), server) {
+                Ok(client) => client,
+                Err(err) => {
+                    let cleanup = close_bridge(bridge).await;
+                    return crate::with_cleanup(Err(err), cleanup).map_err(setup_error);
+                }
+            };
             let result = tokio::select! {
                 biased;
                 () = cancel.cancelled() => Err("Cancelled".to_owned().into()),
                 result = async {
                     let info = client.initialize().await.map_err(setup_error)?;
+                    if self.tool_bridge && !info.mcp_http {
+                        return Err("tool_bridge requires agentCapabilities.mcpCapabilities.http".to_owned().into());
+                    }
                     let session = match resume {
                         None => client.new_session(cwd).await.map_err(setup_error)?,
                         // Replay belongs to the peer; Ion already has its own transcript.
@@ -138,6 +174,7 @@ impl AgentBackend for AcpBackend {
             match result {
                 Ok((session, images)) => Ok(Box::new(Peer {
                     client,
+                    bridge,
                     session,
                     reviews,
                     images,
@@ -145,6 +182,10 @@ impl AgentBackend for AcpBackend {
                     options: self.options.clone(),
                 }) as Box<dyn AgentSession>),
                 Err(mut err) => {
+                    if let Err(cleanup) = close_bridge(bridge).await {
+                        err.message
+                            .push_str(&format!("; bridge cleanup: {cleanup}"));
+                    }
                     if let Err(cleanup) = client.close().await {
                         err.message.push_str(&format!("; cleanup: {cleanup}"));
                     }
@@ -155,8 +196,16 @@ impl AgentBackend for AcpBackend {
     }
 }
 
+async fn close_bridge(bridge: Option<Bridge>) -> Result<(), ProtoError> {
+    if let Some(bridge) = bridge {
+        bridge.close().await?;
+    }
+    Ok(())
+}
+
 struct Peer {
     client: AcpClient,
+    bridge: Option<Bridge>,
     session: PeerSession,
     reviews: mpsc::Receiver<PermissionRequest>,
     images: bool,
@@ -287,7 +336,12 @@ impl AgentSession for Peer {
             .prepare_prompt(self.id(), &blocks)
             .map_err(setup_error)?;
         Ok(Box::pin(async move {
+            // This future is first polled only after AgentPrompt commits.
             let cancel = prompt.cancel.child_token();
+            let mut active = self
+                .bridge
+                .as_ref()
+                .map(|b| b.activate(events.clone(), cancel.clone()));
             let run = self.client.prompt_async(frame, cancel.clone(), |update| {
                 if let SessionUpdate::Other { kind, raw } = &update
                     && kind == "config_option_update"
@@ -298,7 +352,14 @@ impl AgentSession for Peer {
                         observe(PeerOptions::Current(&self.session));
                     }
                 }
-                let event = event(update);
+                let event = if let Some(guard) = &mut active
+                    && update.tool().is_some()
+                {
+                    guard.report(update);
+                    None
+                } else {
+                    event(update)
+                };
                 async {
                     if let Some(event) = event
                         && events.send(event).await.is_err()
@@ -308,9 +369,25 @@ impl AgentSession for Peer {
                 }
             });
             let out = tokio::select! {
-                result = run => result.map_err(|e| e.to_string())?,
+                result = run => result,
                 () = review(&mut self.reviews, prompt.review) => unreachable!(),
             };
+            if let Some(guard) = active {
+                let (reports, limited) = guard.unmatched();
+                for report in reports.into_iter().filter_map(event) {
+                    if events.send(report).await.is_err() {
+                        break;
+                    }
+                }
+                // A late end_turn cannot certify a stream we stopped recording.
+                // A disconnect still has the stronger unknown-effects semantics.
+                if limited && out.is_ok() {
+                    return Ok(AgentStop::Failed(
+                        "External agent tool reports exceeded the observation limit".into(),
+                    ));
+                }
+            }
+            let out = out.map_err(|e| e.to_string())?;
             Ok(match out.stop_reason.as_str() {
                 "end_turn" => AgentStop::Completed,
                 "cancelled" => AgentStop::Cancelled,
@@ -324,7 +401,10 @@ impl AgentSession for Peer {
         if let Some(observe) = &self.options {
             observe(PeerOptions::Closed);
         }
-        Box::pin(async move { self.client.close().await.map_err(|e| e.to_string()) })
+        Box::pin(async move {
+            let bridge = close_bridge(self.bridge).await;
+            crate::with_cleanup(self.client.close().await, bridge).map_err(|e| e.to_string())
+        })
     }
 }
 
@@ -398,7 +478,8 @@ fn event(update: SessionUpdate) -> Option<AgentEvent> {
         SessionUpdate::AgentThoughtChunk(text) => Some(AgentEvent::Reasoning(text)),
         _ => {
             let ev = update.tool()?;
-            let facts = match (ev.kind, ev.input) {
+            let input = ev.input.map(|args| args.get("arguments").unwrap_or(args));
+            let facts = match (ev.kind, input) {
                 (Some("execute"), Some(args)) if args["command"].is_string() => {
                     Some(ToolFacts::Command(args["command"].as_str()?.into()))
                 }

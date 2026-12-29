@@ -23,7 +23,7 @@ impl Host<'_> {
                 .ok_or_else(|| input("Agent is no longer configured"))?,
         };
         if change != AgentChange::Disable {
-            if let Some(reason) = self.setup.opts.peer_restriction() {
+            if let Some(reason) = self.setup.opts.peer_restriction(&selected) {
                 return Err(input(reason).into());
             }
             // Discovery runs outside the config lock with the same cumulative

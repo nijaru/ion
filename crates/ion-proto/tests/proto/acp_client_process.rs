@@ -113,6 +113,40 @@ async fn spawned_peer_receives_mcp_servers_but_diagnostics_hide_values() {
 }
 
 #[tokio::test]
+async fn bridge_redacts_the_header_and_bare_credential_on_setup_failure() {
+    let cfg = shell(
+        r#"
+        IFS= read -r req || exit 90
+        printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}}'
+        IFS= read -r req || exit 91
+        token=${req#*Bearer }
+        token=${token%%\"*}
+        [ ${#token} -eq 64 ] || exit 92
+        printf 'header=Bearer %s bare=%s\n' "$token" "$token" >&2
+        exit 23
+    "#,
+    );
+    let backend = ion_agent::ExecutionBackend::Agent(Arc::new(
+        acp::AcpBackend::new("mock", cfg).with_tool_bridge(),
+    ));
+    let session = ion_agent::RuntimeBuilder::new(backend, model())
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let end = timeout(DEADLINE, session.prompt("go"))
+        .await
+        .unwrap()
+        .unwrap();
+    let ion_session::TurnOutcome::Failed(msg) = end.outcome else {
+        panic!()
+    };
+    assert!(msg.contains("header=[redacted] bare=[redacted]"), "{msg}");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn close_reaps_uncooperative_child() {
     let client = AcpClient::spawn(shell(
         r#"

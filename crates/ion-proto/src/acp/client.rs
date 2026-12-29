@@ -233,7 +233,7 @@ impl AcpClient {
         let method = "session/load";
         let params = json!({"sessionId": session_id, "cwd":wire::path(cwd)?, "mcpServers": self.cfg.mcp_servers});
         let res = timeout(self.cfg.request_timeout, async {
-            self.call(method, &params, Some((session_id, false)))
+            self.call(method, &params, Some((session_id, None)))
                 .await?
                 .wait(on_update)
                 .await
@@ -254,7 +254,7 @@ impl AcpClient {
         mut on_update: impl FnMut(SessionUpdate),
     ) -> Result<PromptOutcome, ProtoError> {
         let prompt = self.prepare_prompt(session_id, &blocks)?;
-        self.prompt_async(prompt, cancel, |update| {
+        self.prompt_async(prompt, cancel.child_token(), |update| {
             on_update(update);
             std::future::ready(())
         })
@@ -268,7 +268,11 @@ impl AcpClient {
         mut on_update: impl FnMut(SessionUpdate) -> F,
     ) -> Result<PromptOutcome, ProtoError> {
         let session_id = prompt.session_id.as_str();
-        let mut call = self.shared.register(prompt.id, Some((session_id, true)))?;
+        // Wire settlement revokes local tools and reviews immediately, even
+        // when delivery of earlier observations is still backpressured.
+        let mut call = self
+            .shared
+            .register(prompt.id, Some((session_id, Some(cancel.clone()))))?;
         tokio::select! {
             biased;
             () = cancel.cancelled() => return Ok(PromptOutcome { stop_reason: "cancelled".into() }),
@@ -345,7 +349,7 @@ impl AcpClient {
         &self,
         method: &'static str,
         params: &impl serde::Serialize,
-        session: Option<(&str, bool)>,
+        session: Option<(&str, Option<CancellationToken>)>,
     ) -> Result<Call<'_>, ProtoError> {
         let mut call = self.shared.register(self.shared.reserve_id()?, session)?;
         self.send(&Request {

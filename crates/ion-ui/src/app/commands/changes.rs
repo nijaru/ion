@@ -168,6 +168,7 @@ fn revision_follows_the_selected_publication_not_an_agent_report() {
             occ: None,
             id: "peer".into(),
             tool: "acp:edit".into(),
+            execution: None,
             facts: None,
             status: Some(ToolStatus::Ok),
             output: String::new(),

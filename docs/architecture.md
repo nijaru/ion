@@ -50,7 +50,27 @@ bounded, labeled excerpts and the current input, not a replay of prior
 requests. Model and effort changes on a live peer reuse its session. The
 actor commits `AgentPrompt` with the private session binding before dispatch.
 Ion commits `AgentProgress` before publishing text, reasoning or peer-reported
-tool outcomes. These observations cannot dispatch local tools. A settled answer uses `AssistantCommitted`.
+tool outcomes. These observations cannot dispatch local tools.
+
+An opt-in [HTTP MCP bridge](../crates/ion-proto/src/acp/bridge.rs) belongs to
+one peer connection. Discovery reads the actor’s published catalog. A prompt
+leases call admission only after `AgentPrompt` commits; cancellation, wire
+settlement or dropping the prompt revokes it. The server submits proposals to
+the actor, not to a second tool runtime. The prompt worker serializes calls,
+checks the frozen profile and hooks, commits a running `AgentProgress` before
+dispatch and commits the result before replying. The enclosing prompt is the
+recovery boundary: a local intent without a committed result settles as
+`Unknown` with its original occurrence and facts, never by replaying the call.
+Only executor evidence can establish published paths, including the published
+prefix of a failed edit. Local results retain image attachments.
+
+ACP and MCP don’t share call IDs. The adapter holds bounded peer tool reports
+until settlement. Each local result can suppress at most one compatible echo;
+matching is best-effort when a peer omits the tool name or arguments. Exceeding
+the report limit fails the prompt even if the peer later reports completion.
+A closed HTTP socket doesn’t settle a tool or release writer custody.
+
+A settled answer uses `AssistantCommitted`.
 Stop waits for the prompt reply. A disconnect or recovery with an outstanding
 intent records `AgentInterrupted` and fails the turn with unknown effects,
 even if stop was requested. No model retry policy applies.

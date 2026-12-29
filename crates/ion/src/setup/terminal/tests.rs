@@ -435,6 +435,7 @@ async fn unprobed_acp_models_neither_offer_nor_save_thinking_levels() {
     home.update_config::<_, ConfigError>(|cfg| {
         cfg.acp.push(ion_harness::config::AcpProvider {
             id: "lab".into(),
+            tool_bridge: false,
             command: vec!["unused".into()],
             models_command: None,
         });

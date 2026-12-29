@@ -14,6 +14,7 @@ pub struct AgentInfo {
     pub name: Option<String>,
     pub version: Option<String>,
     pub load_session: bool,
+    pub mcp_http: bool,
     pub prompt_image: bool,
     pub auth_methods: Vec<AuthMethod>,
 }
@@ -168,6 +169,13 @@ struct Implementation {
 struct Capabilities {
     load_session: bool,
     prompt_capabilities: PromptCapabilities,
+    mcp_capabilities: Option<McpCapabilities>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct McpCapabilities {
+    http: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -193,6 +201,10 @@ pub(super) fn agent_info(res: Value) -> Result<AgentInfo, ProtoError> {
         name,
         version,
         load_session: res.agent_capabilities.load_session,
+        mcp_http: res
+            .agent_capabilities
+            .mcp_capabilities
+            .is_some_and(|c| c.http),
         prompt_image: res.agent_capabilities.prompt_capabilities.image,
         auth_methods: res.auth_methods,
     })

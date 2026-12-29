@@ -26,10 +26,10 @@ pub use ids::{
     TurnId,
 };
 pub use journal::{
-    ActiveTurnSummary, AgentBinding, AgentErrorKind, AgentUpdate, CheckpointFiles, CommitOutcome,
-    CommitPlan, CompactRequest, Entry, ExecutionNote, Journal, JournalError, JournalHead,
-    KeyReceipt, MemJournal, OperatorCall, PendingIntent, PromptOrigin, QueuedCall, Record,
-    ReplayPolicy, Scratchpad, ToolStatus, TurnOutcome, fold_head, validate_tool_batch,
+    ActiveTurnSummary, AgentBinding, AgentErrorKind, AgentExecution, AgentUpdate, CheckpointFiles,
+    CommitOutcome, CommitPlan, CompactRequest, Entry, ExecutionNote, Journal, JournalError,
+    JournalHead, KeyReceipt, MemJournal, OperatorCall, PendingIntent, PromptOrigin, QueuedCall,
+    Record, ReplayPolicy, Scratchpad, ToolStatus, TurnOutcome, fold_head, validate_tool_batch,
 };
 pub use machine::{
     AppliedStep, Authority, Committed, DispatchedCall, Effect, Event, ExecutionId, MachineError,

@@ -103,25 +103,24 @@ impl Shared {
     pub(super) fn register(
         &self,
         id: u64,
-        session: Option<(&str, bool)>,
+        session: Option<(&str, Option<CancellationToken>)>,
     ) -> Result<Call<'_>, ProtoError> {
         let mut reg = self.available()?;
-        if let Some((id, _)) = session
-            && reg.sessions.contains_key(id)
+        if let Some((id, _)) = &session
+            && reg.sessions.contains_key(*id)
         {
             return Err(ProtoError::InvalidRequest(
                 "another load or prompt is active for this ACP session",
             ));
         }
         let (tx, reply) = oneshot::channel();
-        let review = session.and_then(|(_, prompt)| prompt.then(CancellationToken::new));
-        let (updates, rx, slot) = match session {
-            Some((session, _)) => {
+        let (updates, rx, slot, review) = match session {
+            Some((session, review)) => {
                 let (tx, rx) = mpsc::channel(QUEUE);
                 reg.sessions.insert(session.to_owned(), id);
-                (Some(tx), Some(rx), Some(session.to_owned()))
+                (Some(tx), Some(rx), Some(session.to_owned()), review)
             }
-            None => (None, None, None),
+            None => (None, None, None, None),
         };
         reg.calls.insert(
             id,
@@ -169,7 +168,11 @@ impl Shared {
         let mut reg = self.lock();
         if reg.failure.is_none() {
             reg.failure = Some(err);
-            reg.calls.clear();
+            for (_, call) in reg.calls.drain() {
+                if let Some(token) = call.review {
+                    token.cancel();
+                }
+            }
             reg.sessions.clear();
             self.done.cancel();
         }
@@ -266,6 +269,13 @@ pub(super) async fn run(
             }
         }
     };
+    // Revoke permissions and tool admission before waiting for a child to
+    // exit or draining its diagnostics. Keep the replies for the final error.
+    for call in shared.lock().calls.values_mut() {
+        if let Some(token) = call.review.take() {
+            token.cancel();
+        }
+    }
     if end.is_none() {
         let _ = timeout(peer::GRACE, writer.shutdown()).await;
     }

@@ -83,7 +83,7 @@ pub(super) fn resume(
     });
     if active.agent_prompt.is_some() {
         let attempt = active.in_flight_attempt.ok_or(MachineError::StaleAttempt)?;
-        return Ok(step.interrupt_agent(turn, attempt, None, wall_ms));
+        return Ok(step.interrupt_agent(active, attempt, None, wall_ms));
     }
     for occ in active.children.keys().rev() {
         step.push(Entry::ChildToolObserved {
