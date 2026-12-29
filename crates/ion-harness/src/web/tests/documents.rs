@@ -970,3 +970,178 @@ async fn failed_initial_view_does_not_evict_existing_snapshots() {
         resumed.model_view
     );
 }
+
+#[tokio::test]
+async fn pdf_literal_code_fence_does_not_hide_subsequent_page_headings() {
+    let bytes = pdf(
+        &[
+            "Intro with unclosed fence\n```rust\nlet x = 1;",
+            "Second page has TargetSignal here",
+        ],
+        None,
+    );
+    let tool = Fetch::default();
+    let outline = download(
+        &tool,
+        json!({"url": URL, "limit": 20}),
+        "application/pdf",
+        bytes.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        outline.model_view.contains("## Page 1") && outline.model_view.contains("## Page 2"),
+        "{}",
+        outline.model_view
+    );
+
+    let found = download(
+        &tool,
+        json!({"url": URL, "find": "TargetSignal"}),
+        "application/pdf",
+        bytes,
+    )
+    .await
+    .unwrap();
+    assert!(
+        found.model_view.contains("## Page 2]"),
+        "{}",
+        found.model_view
+    );
+}
+
+#[tokio::test]
+async fn pdf_variable_width_cmap_straddling_4k_boundary_decodes_cleanly() {
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let cmap = b"/CIDInit /ProcSet findresource begin\n\
+12 dict begin\n\
+begincmap\n\
+/CMapName /Adobe-Identity-UCS def\n\
+/CMapType 2 def\n\
+2 begincodespacerange\n\
+<00> <7F>\n\
+<8000> <8FFF>\n\
+endcodespacerange\n\
+2 beginbfchar\n\
+<41> <0041>\n\
+<8140> <005A>\n\
+endbfchar\n\
+endcmap\n\
+CMapName currentdict /CMap defineresource pop\n\
+end\n\
+end\n";
+    let to_unicode = doc.add_object(Stream::new(dictionary! {}, cmap.to_vec()));
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type0",
+        "BaseFont" => "CustomVarWidth",
+        "ToUnicode" => to_unicode,
+    });
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+    });
+    // 4,095 single-byte <41> ('A') codes followed by 2-byte <8140> ('Z')
+    // straddling the 4,096-byte boundary, then one more <41> ('A').
+    let mut hex = String::with_capacity(4095 * 2 + 6);
+    for _ in 0..4095 {
+        hex.push_str("41");
+    }
+    hex.push_str("814041");
+    let content = format!("BT /F1 12 Tf <{hex}> Tj ET");
+    let stream = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages,
+        "Resources" => resources,
+        "Contents" => stream,
+    });
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+
+    let out = download(
+        &Fetch::default(),
+        json!({"url": URL, "limit": 10000}),
+        "application/pdf",
+        bytes,
+    )
+    .await
+    .unwrap();
+    assert!(out.model_view.contains("AAZA"), "{}", out.model_view);
+    assert!(!out.model_view.contains('\u{FFFD}'), "{}", out.model_view);
+}
+
+#[tokio::test]
+async fn pdf_unmapped_three_byte_cmap_code_preserves_alignment() {
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let cmap = b"/CIDInit /ProcSet findresource begin\n\
+12 dict begin\n\
+begincmap\n\
+/CMapName /Adobe-Identity-UCS def\n\
+/CMapType 2 def\n\
+2 begincodespacerange\n\
+<00> <7F>\n\
+<800000> <8FFFFF>\n\
+endcodespacerange\n\
+1 beginbfchar\n\
+<41> <0041>\n\
+endbfchar\n\
+endcmap\n\
+CMapName currentdict /CMap defineresource pop\n\
+end\n\
+end\n";
+    let to_unicode = doc.add_object(Stream::new(dictionary! {}, cmap.to_vec()));
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type0",
+        "BaseFont" => "CustomThreeByte",
+        "ToUnicode" => to_unicode,
+    });
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+    });
+    // Unmapped 3-byte code <814041> followed by mapped 1-byte <41> ('A').
+    let stream = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 12 Tf <81404141> Tj ET".to_vec(),
+    ));
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages,
+        "Resources" => resources,
+        "Contents" => stream,
+    });
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+
+    let out = download(
+        &Fetch::default(),
+        json!({"url": URL}),
+        "application/pdf",
+        bytes,
+    )
+    .await
+    .unwrap();
+    assert!(out.model_view.ends_with("\u{FFFD}A"), "{}", out.model_view);
+}

@@ -125,8 +125,17 @@ impl Setup {
                 });
             }
         }
+        let mut agents = std::collections::BTreeSet::new();
+        let mut agent_owners = std::collections::BTreeMap::new();
+        for p in config.acp {
+            if let Ok(identity) = super::super::peer::identity(&p) {
+                agent_owners.insert(p.id.clone(), identity);
+            }
+            agents.insert(p.id);
+        }
         ion_ui::ModelCatalog {
-            agents: config.acp.into_iter().map(|p| p.id).collect(),
+            agents,
+            agent_owners,
             rows,
             offline,
             facts,

@@ -710,12 +710,21 @@ impl TuiApp {
     pub(super) fn scroll(&mut self, by: isize) {
         self.set_view_geometry();
         let h = self.history_height();
-        self.session.viewport.scroll_items(
-            self.session.transcript.items(),
-            self.session.live_rows.len(),
-            h,
-            by,
-        );
+        let items = self.session.transcript.items();
+        let live = self.session.live_rows.len();
+        let prioritized = self
+            .session
+            .viewport
+            .batch_window(items, &self.session.live_rows, h)
+            .is_some();
+        self.session.viewport.scroll_items(items, live, h, by);
+        if by > 0 && prioritized && self.session.viewport.anchor().is_none() && live > h {
+            // Only keep a pinned live-tail anchor when following mode would
+            // otherwise snap back to a prioritized concurrent-tool window.
+            self.session
+                .viewport
+                .set_anchor(Some(crate::view::Anchor::LiveTail { row: live - h }));
+        }
     }
 
     pub(super) fn history_height(&mut self) -> usize {

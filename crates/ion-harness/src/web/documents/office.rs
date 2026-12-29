@@ -283,7 +283,7 @@ fn slides_in_order<'a>(
         }
         let data = package.read(path)?;
         if !paragraphs(xml(&data)?.root_element(), out, package.cancel, 0)? {
-            out.text.truncate(start);
+            out.truncate(start);
             out.notice("Some slides yielded no text and were skipped; images require OCR");
         }
         if out.stopped() {
@@ -341,7 +341,7 @@ fn paragraphs(
                     }
                 }
                 if !visible {
-                    out.text.truncate(start);
+                    out.truncate(start);
                 }
             }
             if !visible && let Some(branch) = choice {

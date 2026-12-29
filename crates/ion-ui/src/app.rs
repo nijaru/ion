@@ -184,6 +184,12 @@ struct UiState {
     auto_compact_locked: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::app) enum ExpectedOwner {
+    Native,
+    Peer(Option<String>),
+}
+
 // Replaced as a unit on handoff. No projection, pending action or
 // confirmation from the previous session may apply to the new one.
 #[derive(Default)]
@@ -213,7 +219,7 @@ struct SessionState {
     task_pending: bool,
     operator: bool,
     settled: Option<TurnId>,
-    expected_model_owner: Option<(String, bool)>,
+    expected_model_owner: Option<(String, ExpectedOwner)>,
     pending: turns::Pending,
     stop: turns::Stop,
     compacting: bool,

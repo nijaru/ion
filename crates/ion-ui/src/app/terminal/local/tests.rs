@@ -1775,3 +1775,85 @@ fn settlement_keeps_idle_shortcuts_disabled_until_the_run_joins() {
     app.key(crate::Key::Escape);
     assert!(app.session.armed.is_some());
 }
+
+#[tokio::test]
+async fn acp_command_or_bridge_edit_on_disk_blocks_stale_model_switch() {
+    use crate::Key;
+    struct ChangingPeerHost;
+    impl crate::TuiHost for ChangingPeerHost {
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
+            let mut catalog = crate::ModelCatalog::from(vec![crate::PickerRow {
+                id: "peer/model".into(),
+                label: "peer/model".into(),
+                available: true,
+            }]);
+            catalog.agents.insert("peer".into());
+            catalog
+                .agent_owners
+                .insert("peer".into(), "owner-at-menu-open".into());
+            Ok(catalog)
+        }
+
+        fn model_owner(&self, id: &str) -> Result<Option<String>, String> {
+            assert_eq!(id, "peer/model");
+            Ok(Some("owner-after-disk-edit".into()))
+        }
+
+        async fn switch_model(
+            &self,
+            _session: &Session,
+            _id: &str,
+            _options: crate::ModelOptions,
+        ) -> Result<crate::ModelSwitch, String> {
+            panic!("switch_model must not run after ACP owner identity changed on disk");
+        }
+    }
+
+    let s = test_session().await;
+    let mut app = TuiApp::new(80, 24);
+    app.start_models("");
+    let token = app.models_request().expect("models request");
+    let initial = ChangingPeerHost.models().await.unwrap();
+    app.model_rows(&ChangingPeerHost, token, Ok(initial), None);
+    // Simulate a background refresh observing the edited identity on disk while
+    // the rows stay identical: it must not overwrite the displayed owner.
+    let mut refreshed = ChangingPeerHost.models().await.unwrap();
+    refreshed
+        .agent_owners
+        .insert("peer".into(), "owner-after-disk-edit".into());
+    app.model_rows(&ChangingPeerHost, token, Ok(refreshed), Some(Ok(())));
+    app.render(Instant::now(), &mut ShadowDiff::new(Vec::new()))
+        .unwrap();
+    app.key(Key::Enter);
+    let action = app.next_action().expect("model switch action");
+    assert!(matches!(
+        host_action(&s, &ChangingPeerHost, &mut app, action).await,
+        Outcome::Review
+    ));
+    assert_eq!(
+        app.session.warning.as_deref(),
+        Some("Model ownership changed on disk; reopen /model")
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn busy_reload_triggers_typeahead_review_barrier() {
+    let s = test_session().await;
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(1));
+    app.ui.composer.insert("/reload");
+    app.key(crate::Key::Enter);
+    let action = app.next_action().expect("reload action");
+    assert_eq!(action, Action::Reload);
+    assert!(action.selects_target());
+    assert!(matches!(
+        host_action(&s, &(), &mut app, action).await,
+        Outcome::Review
+    ));
+    assert_eq!(
+        app.session.warning.as_deref(),
+        Some("Reload when the session is idle")
+    );
+    s.close().await.unwrap();
+}

@@ -100,6 +100,10 @@ pub(super) struct Extraction {
     pub method: Method,
     pub title: String,
     pub content: String,
+    // Generated document headings (e.g. PDF pages, slides, sheets) with exact
+    // UTF-8 byte offsets so literal Markdown fences in extracted body text
+    // cannot hide document structure.
+    pub sections: Vec<(usize, String)>,
     // Keep only the most specific warning, never page-supplied diagnostic text.
     pub warning: Option<Warning>,
 }
@@ -110,6 +114,7 @@ impl Extraction {
             method,
             content,
             title: String::new(),
+            sections: Vec::new(),
             warning: None,
         }
     }
@@ -166,8 +171,20 @@ impl SnapshotStore {
             return Err(failed("Extraction exceeds 8 MiB"));
         }
         content.shrink_to_fit();
+        doc.extraction.sections.shrink_to_fit();
+        for (_, heading) in &mut doc.extraction.sections {
+            heading.shrink_to_fit();
+        }
+        let sections_bytes = doc.extraction.sections.capacity() * size_of::<(usize, String)>()
+            + doc
+                .extraction
+                .sections
+                .iter()
+                .map(|(_, heading)| heading.capacity())
+                .sum::<usize>();
         let bytes = content.capacity()
             + doc.extraction.title.capacity()
+            + sections_bytes
             + doc.content_type.capacity()
             + doc.source.as_str().len()
             + doc.url.as_str().len()

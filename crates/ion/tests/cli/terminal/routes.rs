@@ -82,7 +82,7 @@ async fn reload_applies_new_prices_only_to_subsequent_usage() {
             price(9.);
             fs::write(cli.home().join("mcp.json"), "{").unwrap();
             tty.send("/reload\r").await;
-            tty.until("mcp.json").await;
+            tty.until_visible("mcp.json").await;
         }
         tty.send("check pricing\r").await;
         let (mut conn, _) = request(&sock).await;

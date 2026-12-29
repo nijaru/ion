@@ -24,6 +24,7 @@ pub(super) fn extract(
             method: Method::Raw,
             title,
             content: source,
+            sections: Vec::new(),
             warning: None,
         });
     }
@@ -52,6 +53,7 @@ pub(super) fn extract(
         method,
         title,
         content,
+        sections: Vec::new(),
         warning,
     })
 }

@@ -42,6 +42,7 @@ const MAX_TEXT: usize = 2 << 20;
 struct Output {
     format: Format,
     text: String,
+    sections: Vec<(usize, String)>,
     warning: Option<Warning>,
 }
 
@@ -50,6 +51,7 @@ impl Output {
         Self {
             format,
             text: String::new(),
+            sections: Vec::new(),
             warning: None,
         }
     }
@@ -64,6 +66,11 @@ impl Output {
 
     fn stopped(&self) -> bool {
         matches!(self.warning, Some(Warning::Truncated(_)))
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.text.truncate(len);
+        self.sections.retain(|(at, _)| *at < len);
     }
 
     fn push(&mut self, s: &str) {
@@ -89,27 +96,53 @@ impl Output {
                 "\n\n"
             });
         }
+        let heading_at = self.text.len();
         if self.format == Format::Markdown {
             self.push("## ");
         }
         self.push(label);
+        let title_end = self.text.len();
         self.push("\n");
         if self.stopped() {
-            self.text.truncate(start);
+            self.truncate(start);
             return false;
+        }
+        if self.format == Format::Markdown {
+            let title = self.text[heading_at..title_end].trim_end();
+            let clipped = &title[..title.floor_char_boundary(title.len().min(80))];
+            self.sections.push((heading_at, clipped.to_owned()));
         }
         true
     }
 
     fn finish(self, method: Method, title: &str) -> Extraction {
+        let (content, sections) = if self.text.contains(needs_cleaning) {
+            if self.sections.is_empty() {
+                (sanitize(&self.text), Vec::new())
+            } else {
+                // Sanitize each segment between generated headings so control
+                // sequences split across runs are stripped whole while keeping
+                // section byte offsets exact.
+                let mut content = String::with_capacity(self.text.len());
+                let mut sections = Vec::with_capacity(self.sections.len());
+                let mut prev = 0;
+                for (at, heading) in self.sections {
+                    content.push_str(&sanitize(&self.text[prev..at]));
+                    let new_at = content.len();
+                    sections.push((new_at, sanitize(&heading)));
+                    prev = at;
+                }
+                content.push_str(&sanitize(&self.text[prev..]));
+                (content, sections)
+            }
+        } else {
+            (self.text, self.sections)
+        };
         Extraction {
             method,
             title: compact(title, 500),
-            content: if self.text.contains(needs_cleaning) {
-                sanitize(&self.text)
-            } else {
-                self.text
-            },
+            content,
+            sections,
             warning: self.warning,
         }
     }

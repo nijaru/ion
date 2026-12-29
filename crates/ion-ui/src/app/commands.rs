@@ -477,13 +477,7 @@ impl TuiApp {
             }
             Kind::SessionInfo => Action::SessionInfo,
             Kind::Name => Action::SessionName(args),
-            Kind::Reload => {
-                if self.busy() {
-                    self.ui.status = Some("Reload when the session is idle".into());
-                    return;
-                }
-                Action::Reload
-            }
+            Kind::Reload => Action::Reload,
             Kind::Copy => {
                 self.copy_answer();
                 return;

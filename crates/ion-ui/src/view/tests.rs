@@ -1413,3 +1413,15 @@ fn narrow_tool_rows_keep_diagnostics_and_fit() {
         );
     }
 }
+
+#[test]
+fn scrolling_down_to_bottom_of_plain_live_tail_resumes_following() {
+    let mut view = super::Viewport::default();
+    view.set_geometry(80, false, false, ToolDisplay::default());
+    // Plain streaming text taller than the viewport must resume following
+    // (anchor == None) when scrolled back to the bottom.
+    view.scroll_items(&[], 8, 4, -2);
+    assert_eq!(view.anchor(), Some(super::Anchor::LiveTail { row: 2 }));
+    view.scroll_items(&[], 8, 4, 2);
+    assert_eq!(view.anchor(), None);
+}

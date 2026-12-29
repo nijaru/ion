@@ -257,7 +257,12 @@ async fn apply(
             save,
             fast,
         } => {
-            let options = ModelOptions { effort, save, fast };
+            let options = ModelOptions {
+                effort,
+                save,
+                fast,
+                ..ModelOptions::default()
+            };
             select_model(session, host, app, &id, options, None).await?;
         }
         Action::Agents => app.agents(host).await?,
@@ -344,6 +349,9 @@ async fn apply(
             });
         }
         Action::Reload => {
+            if app.busy() {
+                return Err("Reload when the session is idle".into());
+            }
             let reload = host.reload(session).await?;
             app.attach_tools(session, host);
             let mut prefs = host.ui_prefs();
@@ -502,21 +510,28 @@ async fn select_model(
     host: &impl TuiHost,
     app: &mut TuiApp,
     id: &str,
-    options: crate::ModelOptions,
+    mut options: crate::ModelOptions,
     agent: Option<&str>,
 ) -> Result<(), String> {
-    let expected_peer = app
+    let expected_owner = app
         .session
         .expected_model_owner
         .take()
-        .and_then(|(expected_id, peer)| (expected_id == id).then_some(peer));
-    if options.save != crate::ModelSave::Temporary || expected_peer.is_some() {
+        .and_then(|(expected_id, owner)| (expected_id == id).then_some(owner));
+    if options.save != crate::ModelSave::Temporary || expected_owner.is_some() {
         let owner = host.model_owner(id)?;
-        if let Some(expected_peer) = expected_peer
-            && owner.is_some() != expected_peer
-        {
+        let mismatched = match &expected_owner {
+            Some(crate::app::ExpectedOwner::Native) => owner.is_some(),
+            Some(crate::app::ExpectedOwner::Peer(None)) => owner.is_none(),
+            Some(crate::app::ExpectedOwner::Peer(Some(expected))) => {
+                owner.as_deref() != Some(expected.as_str())
+            }
+            None => false,
+        };
+        if mismatched {
             return Err("Model ownership changed on disk; reopen /model".into());
         }
+        options.expected_owner = Some(owner.clone());
         if options.save != crate::ModelSave::Temporary {
             let active = app
                 .session

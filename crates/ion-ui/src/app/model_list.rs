@@ -13,6 +13,7 @@ pub(super) type Facts = BTreeMap<String, crate::ModelFacts>;
 pub(super) struct Models {
     pub facts: Facts,
     pub agents: std::collections::BTreeSet<String>,
+    pub agent_owners: BTreeMap<String, String>,
     name: u16,
     provider: u16,
     context: u16,
@@ -38,6 +39,11 @@ impl Models {
         id.split_once('/')
             .map(|(p, _)| p)
             .filter(|p| self.agents.contains(*p))
+    }
+
+    pub fn peer_owner(&self, id: &str) -> Option<&str> {
+        self.peer(id)
+            .and_then(|p| self.agent_owners.get(p).map(String::as_str))
     }
 
     // Preserve favorites and break search ties in the active owner's favor.

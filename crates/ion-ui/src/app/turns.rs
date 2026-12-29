@@ -61,7 +61,11 @@ impl Action {
         self.switches_session()
             || matches!(
                 self,
-                Self::Agent(_) | Self::FindModel(_) | Self::Model { .. } | Self::CycleModel { .. }
+                Self::Agent(_)
+                    | Self::FindModel(_)
+                    | Self::Model { .. }
+                    | Self::CycleModel { .. }
+                    | Self::Reload
             )
     }
 

@@ -46,9 +46,9 @@ fn headings(text: &str) -> impl Iterator<Item = (usize, &str)> {
         Some((at, &title[..title.floor_char_boundary(title.len().min(80))]))
     })
 }
-fn outline(text: &str) -> String {
+fn outline(text: &str, sections: &[(usize, String)]) -> String {
     let mut out = String::new();
-    for (i, (offset, title)) in headings(text).take(13).enumerate() {
+    let mut push = |i: usize, offset: usize, title: &str| {
         if i == 0 {
             out.push_str("\nSections (use offset):")
         }
@@ -56,6 +56,15 @@ fn outline(text: &str) -> String {
             out.push_str("\n…")
         } else {
             out.push_str(&format!("\n@{offset} {title}"))
+        }
+    };
+    if sections.is_empty() {
+        for (i, (offset, title)) in headings(text).take(13).enumerate() {
+            push(i, offset, title);
+        }
+    } else {
+        for (i, (offset, title)) in sections.iter().take(13).enumerate() {
+            push(i, *offset, title);
         }
     }
     out
@@ -73,6 +82,7 @@ struct Passage {
 }
 fn passages(
     text: &str,
+    sections: &[(usize, String)],
     r: &Request,
     needle: &str,
     markdown: bool,
@@ -134,7 +144,8 @@ fn passages(
             })
         }
     }
-    let mut index = headings(text).peekable();
+    let mut index = sections.is_empty().then(|| headings(text).peekable());
+    let mut structured = (!sections.is_empty()).then(|| sections.iter().peekable());
     let mut section = String::new();
     let mut out = String::new();
     let mut ranges = ranges.into_iter().peekable();
@@ -146,8 +157,14 @@ fn passages(
     }) = ranges.next()
     {
         if markdown {
-            while let Some((_, heading)) = index.next_if(|(at, _)| *at <= hit) {
-                section = format!(" {heading}")
+            if let Some(iter) = structured.as_mut() {
+                while let Some((_, heading)) = iter.next_if(|(at, _)| *at <= hit) {
+                    section = format!(" {heading}")
+                }
+            } else if let Some(iter) = index.as_mut() {
+                while let Some((_, heading)) = iter.next_if(|(at, _)| *at <= hit) {
+                    section = format!(" {heading}")
+                }
             }
         }
         let separator = if out.is_empty() { "" } else { "\n\n" };
@@ -249,7 +266,15 @@ pub(super) fn render(
     let more = if let Some(find) = &r.find {
         let title = "\nMatching passages (@start offsets):\n";
         let budget = cap.saturating_sub(header.len() + title.len());
-        let (body, next) = passages(text, r, find, markdown, budget, continuation)?;
+        let (body, next) = passages(
+            text,
+            &extraction.sections,
+            r,
+            find,
+            markdown,
+            budget,
+            continuation,
+        )?;
         if let Some(offset) = next {
             header.push_str(&continuation(offset))
         }
@@ -266,7 +291,7 @@ pub(super) fn render(
         if more {
             let metadata = header.len() + continuation(r.offset + bytes).len() + 2;
             let index = if r.offset == 0 && markdown {
-                outline(text)
+                outline(text, &extraction.sections)
             } else {
                 String::new()
             };

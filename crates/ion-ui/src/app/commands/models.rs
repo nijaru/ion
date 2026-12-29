@@ -572,6 +572,11 @@ impl TuiApp {
         let browse_len = scoped.len() + snapshot.rows.len();
         let default = snapshot.default_model.take().map(Choice::Model);
         browser.models.agents = std::mem::take(&mut snapshot.agents);
+        // Keep the initial owner identity snapshot for already-displayed ACP
+        // providers so a background refresh cannot silently bless a disk edit.
+        for (provider, owner) in std::mem::take(&mut snapshot.agent_owners) {
+            browser.models.agent_owners.entry(provider).or_insert(owner);
+        }
         let (rest, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
         let mut rows = Choice::rows(scoped, Choice::Model);
         rows.extend(rest);
@@ -619,6 +624,17 @@ impl Menu {
     pub(in crate::app) fn selected_peer(&self) -> bool {
         matches!((&self.screen, self.picker.selected().map(|r| &r.id)),
             (MenuScreen::Models(browser), Some(Choice::Model(id))) if browser.models.peer(id).is_some())
+    }
+
+    pub(in crate::app) fn selected_owner(&self) -> crate::app::ExpectedOwner {
+        match (&self.screen, self.picker.selected().map(|r| &r.id)) {
+            (MenuScreen::Models(browser), Some(Choice::Model(id)))
+                if browser.models.peer(id).is_some() =>
+            {
+                crate::app::ExpectedOwner::Peer(browser.models.peer_owner(id).map(str::to_owned))
+            }
+            _ => crate::app::ExpectedOwner::Native,
+        }
     }
 }
 

@@ -55,10 +55,11 @@ pub(super) fn extract(
         // Don't let generated page labels make a scanned document look readable.
         let text = sanitize(&out.text[body..]);
         if text.trim().is_empty() {
-            out.text.truncate(start);
+            out.truncate(start);
             out.notice("Some PDF pages yielded no text and were skipped; images require OCR");
         } else {
-            out.text.truncate(body);
+            out.truncate(body);
+            // Replace the already-bounded page body in place even if out.stopped().
             out.text.push_str(text.trim());
         }
         if out.stopped() {
@@ -411,35 +412,31 @@ fn show(
     out: &mut Output,
     cancel: &CancellationToken,
 ) -> Result<(), ToolError> {
-    // A single code can map to hundreds of UTF-16 bytes. Bound the temporary
-    // decode buffer even for a very long string in a single Tj operation,
-    // without splitting multi-byte CMap source codes across chunk boundaries.
+    if matches!(encoding, Encoding::UnicodeMapEncoding(_)) {
+        return show_cmap(encoding, bytes, out, cancel);
+    }
+    // Bound the temporary decode buffer for very long Tj strings. For UTF-16BE
+    // predefined CMaps, keep 2-byte alignment and avoid splitting surrogate pairs.
     let mut pos = 0;
     while pos < bytes.len() {
         check_cancel(cancel)?;
         let mut end = (pos + 4096).min(bytes.len());
-        let mut text = match encoding.bytes_to_string(&bytes[pos..end]) {
+        if end + 2 <= bytes.len()
+            && matches!(encoding, Encoding::SimpleEncoding(_))
+            && (end - pos).is_multiple_of(2)
+        {
+            let unit = u16::from_be_bytes([bytes[end - 2], bytes[end - 1]]);
+            if (0xD800..=0xDBFF).contains(&unit) {
+                end += 2;
+            }
+        }
+        let text = match encoding.bytes_to_string(&bytes[pos..end]) {
             Ok(text) => text,
             Err(_) => {
                 out.notice("Some PDF text used an unsupported font encoding and was skipped");
                 return Ok(());
             }
         };
-        if end < bytes.len() && text.ends_with('\u{FFFD}') {
-            // Try extending by 1..=3 bytes to complete a split variable-width code.
-            for extra in 1..=3 {
-                if end + extra > bytes.len() {
-                    break;
-                }
-                if let Ok(wider) = encoding.bytes_to_string(&bytes[pos..end + extra])
-                    && !wider.ends_with('\u{FFFD}')
-                {
-                    text = wider;
-                    end += extra;
-                    break;
-                }
-            }
-        }
         out.push(&text);
         pos = end;
         if out.stopped() {
@@ -447,4 +444,70 @@ fn show(
         }
     }
     Ok(())
+}
+
+// Decode ToUnicode CMaps code-by-code so variable-width (1..=4 byte) source
+// codes are never split across fixed chunk boundaries and memory stays O(1).
+fn show_cmap(
+    encoding: &Encoding<'_>,
+    bytes: &[u8],
+    out: &mut Output,
+    cancel: &CancellationToken,
+) -> Result<(), ToolError> {
+    let Encoding::UnicodeMapEncoding(cmap) = encoding else {
+        return Ok(());
+    };
+    let mut pos = 0;
+    let mut buf = String::new();
+    let mut next_cancel = 4096;
+    while pos < bytes.len() {
+        if pos >= next_cancel {
+            check_cancel(cancel)?;
+            next_cancel = pos + 4096;
+        }
+        let mut code = 0u32;
+        let mut matched = None;
+        let max_len = (bytes.len() - pos).min(4);
+        for len in 1..=max_len {
+            code = (code << 8) | u32::from(bytes[pos + len - 1]);
+            if let Some(units) = cmap.get(code, len as u8) {
+                matched = Some((len, units));
+                break;
+            }
+        }
+        if let Some((len, units)) = matched {
+            buf.clear();
+            for ch in char::decode_utf16(units) {
+                buf.push(ch.unwrap_or('\u{FFFD}'));
+            }
+            out.push(&buf);
+            pos += len;
+        } else {
+            // Unmapped sequence: probe lopdf's codespace width so we advance by
+            // the exact codespace length (1..=4) without desyncing subsequent codes.
+            let step = unmapped_code_len(encoding, &bytes[pos..pos + max_len]);
+            out.push("\u{FFFD}");
+            pos += step;
+        }
+        if out.stopped() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn unmapped_code_len(encoding: &Encoding<'_>, slice: &[u8]) -> usize {
+    // All prefixes 1..=slice.len() already missed cmap.get(). If slice[..len]
+    // is a complete codespace entry, appending slice[len] starts a second code
+    // so lopdf decodes at least 2 chars; otherwise slice[..len + 1] stays a
+    // single unmapped code and decodes to 1 replacement char.
+    for len in 1..slice.len() {
+        if encoding
+            .bytes_to_string(&slice[..=len])
+            .is_ok_and(|s| s.chars().count() >= 2)
+        {
+            return len;
+        }
+    }
+    slice.len()
 }

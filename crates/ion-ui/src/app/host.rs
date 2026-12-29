@@ -42,6 +42,8 @@ pub struct ModelFacts {
 pub struct ModelCatalog {
     /// Each agent provider owns its own model cycle. Other routes share Ion's.
     pub agents: std::collections::BTreeSet<String>,
+    /// Snapshot of each ACP provider's launch/bridge identity at catalog load.
+    pub agent_owners: std::collections::BTreeMap<String, String>,
     /// Selection and default from the same configuration snapshot as the rows.
     pub saved: Vec<String>,
     pub default_model: Option<String>,
@@ -97,13 +99,16 @@ pub enum ModelSave {
     Remember,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelOptions {
     /// None inherits the saved preference; Some(None) selects provider default.
     pub effort: Option<Option<Effort>>,
     pub save: ModelSave,
     /// None uses the model's saved speed.
     pub fast: Option<bool>,
+    /// Optional execution owner (`None` for native, `Some(peer_id)` for ACP)
+    /// already validated by the UI so the host rejects a disk change before switch.
+    pub expected_owner: Option<Option<String>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
