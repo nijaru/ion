@@ -219,6 +219,10 @@ impl ModelMeta {
         self.default_effort.is_some() && self.effective_default() == level
     }
 
+    pub(super) fn configurable_thinking(self) -> bool {
+        self.levels().any(|level| level != Some(Effort::Off))
+    }
+
     pub(super) fn thinking_choices(self) -> impl Iterator<Item = Option<Effort>> + Clone {
         std::iter::once(None).chain(self.levels())
     }

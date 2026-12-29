@@ -604,7 +604,7 @@ impl TuiApp {
             .settings
             .as_ref()
             .and_then(|s| s.effort);
-        if self.session.snapshot.meta.levels().next().is_none() {
+        if !self.session.snapshot.meta.configurable_thinking() {
             let message = if self.session.snapshot.peer().is_some() {
                 "No confirmed thinking levels for this ACP model"
             } else {

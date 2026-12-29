@@ -627,14 +627,19 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
 
 #[test]
 fn no_thinking_levels_gives_feedback_without_a_cycle_picker() {
-    let mut app = TuiApp::new(52, 20);
-    app.session.snapshot.meta.efforts = Some(std::iter::empty().collect());
-    app.key(Key::ShiftTab);
-    assert!(app.session.menu.is_none());
-    assert_eq!(
-        app.ui.status.as_deref(),
-        Some("This model has no configurable thinking levels")
-    );
+    for efforts in [
+        std::iter::empty().collect(),
+        [ion_ai::Effort::Off].into_iter().collect(),
+    ] {
+        let mut app = TuiApp::new(52, 20);
+        app.session.snapshot.meta.efforts = Some(efforts);
+        app.key(Key::ShiftTab);
+        assert!(app.session.menu.is_none());
+        assert_eq!(
+            app.ui.status.as_deref(),
+            Some("This model has no configurable thinking levels")
+        );
+    }
 }
 
 #[test]

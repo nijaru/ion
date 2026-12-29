@@ -33,7 +33,7 @@ impl ModelBrowser {
             return false;
         };
         // An obsolete saved level can't supply a default for this route.
-        (meta.levels().next().is_some() || meta.default_fast.is_some())
+        (meta.configurable_thinking() || meta.default_fast.is_some())
             && (explicit || (!facts.quick_select && meta.effective_default().is_none()))
     }
 
