@@ -29,10 +29,12 @@ impl ModelBrowser {
         let Some(facts) = self.models.facts.get(id) else {
             return false;
         };
+        let Some(meta) = facts.controls else {
+            return false;
+        };
         // An obsolete saved level can't supply a default for this route.
-        let thinking = facts.controls.filter(|m| m.levels().next().is_some());
-        (thinking.is_some() || facts.priority)
-            && (explicit || thinking.and_then(|m| m.effective_default()).is_none())
+        (meta.levels().next().is_some() || meta.default_fast.is_some())
+            && (explicit || (!facts.quick_select && meta.effective_default().is_none()))
     }
 
     pub(super) fn loading(&self) -> bool {
@@ -116,52 +118,40 @@ impl MenuScreen {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::app) struct Pick {
-    id: String,
+    pub(super) id: String,
     effort: Option<ion_ai::Effort>,
-    default_effort: Option<ion_ai::Effort>,
-    pub(in crate::app) save: bool,
-    pinned: bool,
     saved_fast: bool,
     fast: Option<bool>,
 }
 
-pub(super) fn model_save(save: bool, pinned: bool) -> crate::ModelSave {
-    match (save, pinned) {
-        (false, _) => crate::ModelSave::Remember,
-        (true, true) => crate::ModelSave::Unpin,
-        (true, false) => crate::ModelSave::Pin,
-    }
+fn speed_rows(default: bool, choice: impl Fn(bool) -> Choice) -> Vec<PickerRow<Choice>> {
+    [
+        (false, "standard", "normal usage"),
+        (true, "fast", "increased usage"),
+    ]
+    .into_iter()
+    .map(|(fast, name, usage)| {
+        let mark = if fast == default { "  default" } else { "" };
+        PickerRow {
+            id: choice(fast),
+            label: format!("{name:<8}  {usage}{mark}"),
+            available: true,
+        }
+    })
+    .collect()
 }
 
 impl Pick {
     pub(in crate::app) fn enter_label(&self) -> &'static str {
         if self.fast.is_none() {
             "next"
-        } else if self.save {
-            if self.pinned { "unpin" } else { "pin" }
         } else {
             "select"
         }
     }
 
-    pub(in crate::app) fn save_label(&self) -> &'static str {
-        if self.pinned {
-            "unpin default"
-        } else {
-            "pin default"
-        }
-    }
-
-    pub(in crate::app) fn lines(
-        &self,
-        screen: &MenuScreen,
-        room: u16,
-        max_lines: usize,
-    ) -> Vec<String> {
+    pub(in crate::app) fn detail(&self, screen: &MenuScreen, room: u16) -> String {
         use crate::display::{clip, width};
-        if max_lines == 0 || room == 0 {
-            return Vec::new();
-        }
         let short_id = self
             .id
             .split_once('/')
@@ -186,37 +176,20 @@ impl Pick {
                 clip(suffix.trim_start_matches(" · "), room)
             }
         };
-        let identity = if matches!(screen, MenuScreen::Thinking) {
+        if matches!(screen, MenuScreen::Thinking) {
             fit_with_suffix("")
         } else {
-            let effort = match (self.effort, self.default_effort) {
-                (None, Some(level)) => format!("default ({})", super::effort(Some(level))),
-                _ => super::effort(self.effort).to_owned(),
-            };
+            let effort = self
+                .effort
+                .map_or("provider default", ion_ai::Effort::label);
             fit_with_suffix(&format!(" · {effort}"))
-        };
-        if !self.save {
-            return vec![identity];
         }
-        let policy = self.save_label();
-        let combined = format!("{identity} · {policy}");
-        if width(&combined, room) <= usize::from(room) {
-            return vec![combined];
-        }
-        if max_lines > 1 {
-            return vec![identity, clip(policy, room)];
-        }
-        vec![fit_with_suffix(&format!(" · {policy}"))]
     }
 
-    pub(super) fn thinking_rows(&mut self, meta: crate::ModelMeta) -> Vec<PickerRow<Choice>> {
-        self.default_effort = meta.effective_default();
+    pub(super) fn thinking_rows(&self, meta: crate::ModelMeta) -> Vec<PickerRow<Choice>> {
         meta.thinking_choices()
             .map(|effort| {
-                let label = match (effort, self.default_effort) {
-                    (None, Some(level)) => format!("default ({})", level.label()),
-                    _ => super::effort(effort).into(),
-                };
+                let label = super::effort_label(effort, meta);
                 Pick {
                     effort,
                     ..self.clone()
@@ -239,6 +212,17 @@ impl Menu {
     pub(in crate::app) fn staged(&self) -> Option<&Pick> {
         match &self.picker.selected()?.id {
             Choice::Pick(pick) => Some(pick),
+            _ => None,
+        }
+    }
+
+    pub(super) fn model_default(&self) -> Option<&str> {
+        let mut menu = self;
+        while menu.staged().is_some() {
+            menu = menu.parent.as_deref()?;
+        }
+        match menu.screen.default_model()? {
+            Choice::Model(id) => Some(id),
             _ => None,
         }
     }
@@ -318,12 +302,7 @@ impl TuiApp {
         );
     }
 
-    pub(super) fn model_options(
-        &mut self,
-        id: String,
-        effort: Option<ion_ai::Effort>,
-        pinned: bool,
-    ) {
+    pub(super) fn model_options(&mut self, id: String, effort: Option<ion_ai::Effort>) {
         let Some(menu) = self.session.menu.as_ref() else {
             return;
         };
@@ -333,16 +312,14 @@ impl TuiApp {
         let Some(facts) = browser.models.facts.get(&id) else {
             return;
         };
-        let mut pick = Pick {
+        let Some(meta) = facts.controls else { return };
+        let pick = Pick {
             id: id.clone(),
             effort,
-            default_effort: None,
-            pinned,
-            saved_fast: facts.controls.is_some_and(|m| m.fast),
-            save: false,
-            fast: (!facts.priority).then_some(false),
+            saved_fast: meta.default_fast.unwrap_or(false),
+            fast: meta.default_fast.is_none().then_some(false),
         };
-        if let Some(meta) = facts.controls.filter(|m| m.levels().next().is_some()) {
+        if meta.levels().next().is_some() {
             let rows = pick.thinking_rows(meta);
             // Default is the initial cursor for a new route, not an active setting.
             let active = (menu.active.as_ref() == Some(&Choice::Model(id))).then(|| {
@@ -356,13 +333,21 @@ impl TuiApp {
                     ..pick.clone()
                 })
             });
+            let preferred = if active.is_none() {
+                effort.or(meta.effective_default())
+            } else {
+                effort
+            };
             self.push_menu(MenuScreen::Thinking, rows, active);
-            if effort.is_some()
+            if preferred.is_some()
                 && let Some(menu) = &mut self.session.menu
             {
-                menu.filter(Some(Choice::Pick(pick)));
+                menu.filter(Some(Choice::Pick(Pick {
+                    effort: preferred,
+                    ..pick
+                })));
             }
-        } else if facts.priority {
+        } else if meta.default_fast.is_some() {
             self.finish_pick(pick);
         }
     }
@@ -372,37 +357,51 @@ impl TuiApp {
             self.session.menu = None;
             self.session.actions.push_back(super::Action::Model {
                 id: pick.id,
-                effort: pick.effort,
-                save: model_save(pick.save, pick.pinned),
+                effort: Some(pick.effort),
+                save: crate::ModelSave::Remember,
                 fast: Some(fast),
             });
             return;
         }
         let current = self.current_model() == Some(Choice::Model(pick.id.clone()));
-        let active = (current || pick.saved_fast).then(|| {
+        let choice = |fast| {
             Choice::Pick(Pick {
-                fast: Some(if current {
-                    self.session.snapshot.meta.fast
-                } else {
-                    pick.saved_fast
-                }),
-                ..pick.clone()
-            })
-        });
-        let rows = [
-            (false, "standard", "normal usage"),
-            (true, "fast", "increased usage"),
-        ]
-        .into_iter()
-        .map(|(fast, name, usage)| {
-            Pick {
                 fast: Some(fast),
                 ..pick.clone()
-            }
-            .row(format!("{name:<8}  {usage}"))
-        })
-        .collect();
+            })
+        };
+        let active = current.then(|| choice(self.session.snapshot.meta.fast));
+        let rows = speed_rows(pick.saved_fast, choice);
         self.push_menu(MenuScreen::Speed, rows, active);
+        if !current
+            && pick.saved_fast
+            && let Some(menu) = &mut self.session.menu
+        {
+            menu.filter(Some(choice(true)));
+        }
+    }
+
+    pub(super) fn speed_menu(&mut self) {
+        let meta = self.session.snapshot.meta;
+        let Some(default) = meta.default_fast else {
+            self.ui.status = Some("This model does not support speed tiers".into());
+            return;
+        };
+        self.open_menu(
+            MenuScreen::Speed,
+            speed_rows(default, Choice::Speed),
+            Some(Choice::Speed(meta.fast)),
+        );
+    }
+
+    pub(in crate::app) fn speed_saved(&mut self, fast: bool) {
+        self.session.snapshot.meta.default_fast = Some(fast);
+        if let Some(menu) = &mut self.session.menu
+            && matches!(menu.screen, MenuScreen::Speed)
+        {
+            menu.all_rows = speed_rows(fast, Choice::Speed);
+            menu.picker.replace(menu.all_rows.clone());
+        }
     }
 
     pub(in crate::app) fn browse_provider(&mut self, provider: String) {

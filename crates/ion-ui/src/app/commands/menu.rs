@@ -27,6 +27,23 @@ impl TuiApp {
         self.push_menu(screen, rows, active);
     }
 
+    pub(in crate::app) fn model_pin_saved(&mut self, id: &str, pin: bool) {
+        while self
+            .session
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.staged().is_some())
+        {
+            self.return_menu();
+        }
+        if let Some(menu) = &mut self.session.menu
+            && let Models(browser) = &mut menu.screen
+        {
+            browser.default_model = pin.then(|| Choice::Model(id.into()));
+            menu.picker.invalidate_paint();
+        }
+    }
+
     pub(super) fn return_menu(&mut self) -> Option<&mut Menu> {
         self.session.menu = self.session.menu.take()?.parent.map(|parent| *parent);
         let menu = self.session.menu.as_mut()?;

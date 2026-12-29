@@ -31,7 +31,8 @@ pub struct ModelFacts {
     /// Discovery found the ID but cannot determine which connection to use.
     pub connection_conflict: bool,
     pub controls: Option<ModelMeta>,
-    pub priority: bool,
+    /// Enter selects directly when controls are inferred rather than advertised.
+    pub quick_select: bool,
     pub context: Option<u64>,
     pub released: Option<String>,
 }
@@ -94,13 +95,12 @@ pub enum ModelSave {
     #[default]
     Temporary,
     Remember,
-    Pin,
-    Unpin,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModelOptions {
-    pub effort: Option<Effort>,
+    /// None inherits the saved preference; Some(None) selects provider default.
+    pub effort: Option<Option<Effort>>,
     pub save: ModelSave,
     /// None uses the model's saved speed.
     pub fast: Option<bool>,
@@ -183,6 +183,8 @@ pub struct ModelMeta {
     /// Saved preference, including values no longer offered by this model.
     pub default_effort: Option<Effort>,
     pub efforts: Option<ion_ai::EffortSet>,
+    /// None if this model has no speed tiers.
+    pub default_fast: Option<bool>,
     pub fast: bool,
 }
 
@@ -544,23 +546,32 @@ pub trait TuiHost: Sized {
         id: &str,
         options: ModelOptions,
     ) -> Result<ModelSwitch, String> {
-        let ModelOptions { effort, save, fast } = options;
+        let ModelOptions { effort, fast, .. } = options;
         if fast == Some(true) {
             return Err("Fast mode is unavailable".into());
         }
-        if matches!(save, ModelSave::Pin | ModelSave::Unpin) {
-            return Err("Saving model defaults is unavailable".into());
-        }
         let route = self.model(id).await?;
         let meta = self.model_meta(&route.1);
-        ModelSwitch::apply(
-            session,
-            (ion_agent::ExecutionBackend::Model(route.0), route.1),
-            meta,
-            effort,
-            None,
-        )
-        .await
+        let backend = ion_agent::ExecutionBackend::Model(route.0);
+        if effort == Some(None) {
+            ModelSwitch::apply_resolved(session, (backend, route.1), meta, None, None).await
+        } else {
+            ModelSwitch::apply(session, (backend, route.1), meta, effort.flatten(), None).await
+        }
+    }
+
+    /// Toggle the startup pin against the displayed config, without switching sessions.
+    fn save_default_model(&self, _id: &str, _before: Option<&str>) -> Result<(), String> {
+        Err("Saving model defaults is unavailable".into())
+    }
+
+    async fn save_model_speed(
+        &self,
+        _session: &Session,
+        _model: &ModelRef,
+        _fast: bool,
+    ) -> Result<(), String> {
+        Err("Saving speed defaults is unavailable".into())
     }
 
     async fn save_model_effort(

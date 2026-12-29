@@ -88,10 +88,15 @@ pub enum Action {
         models: Vec<String>,
     },
     FindModel(String),
+    SaveDefaultModel {
+        id: String,
+        before: Option<String>,
+    },
+    SaveSpeed(bool),
     Model {
         fast: Option<bool>,
         id: String,
-        effort: Option<Effort>,
+        effort: Option<Option<Effort>>,
         save: ModelSave,
     },
     Agents,

@@ -189,10 +189,10 @@ fn case_distinct_routes_can_be_selected_by_their_full_id() {
 
 #[test]
 fn selection_and_pinning_use_route_defaults_without_staging_options() {
-    for (key, pinned, save) in [
-        (Key::Enter, false, crate::ModelSave::Remember),
-        (Key::Ctrl('s'), false, crate::ModelSave::Pin),
-        (Key::Ctrl('s'), true, crate::ModelSave::Unpin),
+    for (key, pinned) in [
+        (Key::Enter, false),
+        (Key::Ctrl('s'), false),
+        (Key::Ctrl('s'), true),
     ] {
         let mut app = TuiApp::new(80, 24);
         app.ui.composer.insert("draft");
@@ -205,9 +205,9 @@ fn selection_and_pinning_use_route_defaults_without_staging_options() {
                 controls: Some(crate::ModelMeta {
                     default_effort: Some(ion_ai::Effort::High),
                     fast: true,
+                    default_fast: Some(true),
                     ..Default::default()
                 }),
-                priority: true,
                 ..Default::default()
             },
         );
@@ -227,16 +227,31 @@ fn selection_and_pinning_use_route_defaults_without_staging_options() {
         )
         .unwrap();
         app.key(key);
-        assert!(app.session.menu.is_none());
-        assert_eq!(
-            app.next_action(),
-            Some(crate::Action::Model {
-                id: id.into(),
-                effort: None,
-                fast: None,
-                save,
-            })
-        );
+        if key == Key::Enter {
+            assert!(app.session.menu.is_none());
+            assert_eq!(
+                app.next_action(),
+                Some(crate::Action::Model {
+                    id: id.into(),
+                    effort: None,
+                    fast: None,
+                    save: crate::ModelSave::Remember,
+                })
+            );
+        } else {
+            assert_eq!(
+                app.next_action(),
+                Some(crate::Action::SaveDefaultModel {
+                    id: id.into(),
+                    before: pinned.then(|| id.into()),
+                })
+            );
+            app.model_pin_saved(id, !pinned);
+            let menu = app.session.menu.as_ref().unwrap();
+            assert_eq!(menu.model_default(), (!pinned).then_some(id));
+            assert_eq!(menu.active, None);
+            assert_eq!(app.next_action(), None);
+        }
         assert_eq!(app.ui.composer.text(), "draft");
     }
 }
@@ -271,7 +286,7 @@ fn right_offers_the_only_explicit_level_of_a_variant_family() {
     assert!(matches!(
         app.next_action(),
         Some(crate::Action::Model {
-            effort: Some(ion_ai::Effort::High),
+            effort: Some(Some(ion_ai::Effort::High)),
             ..
         })
     ));
@@ -296,7 +311,7 @@ fn enter_offers_unsaved_options_but_right_always_allows_overrides() {
             efforts: Some([High].into_iter().collect()),
             ..Default::default()
         });
-        facts.priority = true;
+        facts.controls.as_mut().unwrap().default_fast = Some(false);
         app.model_rows(
             &(),
             app.models_request().unwrap(),
@@ -347,7 +362,11 @@ fn enter_stages_speed_alone_when_no_thinking_levels_are_available() {
     let mut app = TuiApp::new(80, 24);
     app.start_models("");
     let mut catalog = crate::ModelCatalog::from(vec![row("lab/fast")]);
-    catalog.facts.entry("lab/fast".into()).or_default().priority = true;
+    catalog.facts.entry("lab/fast".into()).or_default().controls = Some(crate::ModelMeta {
+        efforts: Some(std::iter::empty().collect()),
+        default_fast: Some(false),
+        ..Default::default()
+    });
     app.model_rows(
         &(),
         app.models_request().unwrap(),
@@ -383,9 +402,9 @@ fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
                         .into_iter()
                         .collect(),
                 ),
+                default_fast: Some(false),
                 ..Default::default()
             }),
-            priority: true,
             ..Default::default()
         },
     );
@@ -408,13 +427,13 @@ fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
         assert_eq!(app.next_action(), None, "{key:?}");
     }
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    app.key(Key::Ctrl('s'));
+    app.key(Key::Enter);
     assert_eq!(
         app.next_action(),
         Some(crate::Action::Model {
             id: "b/model".into(),
-            effort: Some(ion_ai::Effort::High),
-            save: crate::ModelSave::Pin,
+            effort: Some(Some(ion_ai::Effort::High)),
+            save: crate::ModelSave::Remember,
             fast: Some(true)
         })
     );
@@ -449,7 +468,7 @@ fn confirmation_preserves_effort_but_refresh_can_reveal_a_literal_id() {
                 }
                 .into(),
                 fast: None,
-                effort: (!literal).then_some(ion_ai::Effort::Low),
+                effort: (!literal).then_some(Some(ion_ai::Effort::Low)),
                 save: crate::ModelSave::Remember,
             })
         );
@@ -502,6 +521,57 @@ impl crate::TuiHost for ScopedHost {
             .to_vec(),
         ))
     }
+}
+
+#[tokio::test]
+async fn narrow_scoped_rows_mark_unavailable_models_before_the_name() {
+    let mut app = TuiApp::new(48, 20);
+    app.scoped_models(&ScopedHost).await.unwrap();
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    let unavailable = out
+        .shadow()
+        .unwrap()
+        .cells()
+        .chunks(48)
+        .map(|cells| cells.iter().map(|c| c.ch).collect::<String>())
+        .find(|line| line.contains("off") && line.contains("local"))
+        .unwrap();
+    assert!(
+        unavailable.split_once("off").unwrap().0.contains('!'),
+        "{unavailable}"
+    );
+}
+
+#[tokio::test]
+async fn filtered_scope_reorders_only_visible_enabled_neighbors() {
+    struct Host;
+    impl crate::TuiHost for Host {
+        async fn models(&self) -> Result<crate::ModelCatalog, String> {
+            let ids = ["p/one", "hidden/two", "p/three"];
+            Ok(crate::ModelCatalog {
+                rows: ids.map(row).to_vec(),
+                saved: ids.map(String::from).to_vec(),
+                ..Default::default()
+            })
+        }
+    }
+    let mut app = TuiApp::new(48, 20);
+    app.scoped_models(&Host).await.unwrap();
+    app.session.menu.as_mut().unwrap().paste("p/");
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.step(crate::TermEvent::Key(Key::AltDown), None).unwrap();
+    assert_eq!(
+        app.session.model_scope.as_deref().unwrap(),
+        ["p/three", "hidden/two", "p/one"]
+    );
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(Key::AltUp);
+    assert_eq!(
+        app.session.model_scope.as_deref().unwrap(),
+        ["p/one", "hidden/two", "p/three"]
+    );
 }
 
 #[tokio::test]
@@ -897,6 +967,17 @@ async fn browsing_agent_models_preserves_management_and_opens_providers_on_ctrl_
     }
     let mut app = TuiApp::new(80, 24);
     let mut out = crate::ShadowDiff::new(Vec::new());
+    app.providers(&Host, None);
+    app.session.menu.as_mut().unwrap().paste("external");
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(Key::Enter);
+    assert_eq!(app.next_action(), Some(crate::Action::Agents));
+    app.agents(&Host).await.unwrap();
+    app.key(Key::Escape);
+    let providers = app.session.menu.as_ref().unwrap();
+    assert_eq!(providers.query, "external");
+    assert_eq!(providers.available_choice(), Some(&Choice::Agents));
+    app.key(Key::Ctrl('c'));
     app.agents(&Host).await.unwrap();
     app.key(Key::Down);
     app.render(std::time::Instant::now(), &mut out).unwrap();
@@ -1096,6 +1177,11 @@ fn failed_refresh_revokes_painted_models_until_retry() {
     assert!(app.next_action().is_none());
     assert!(app.models_request().is_none());
     app.key(Key::Ctrl('l'));
+    assert!(matches!(
+        app.next_action(),
+        Some(crate::Action::Providers(_))
+    ));
+    app.key(Key::Ctrl('r'));
     assert!(app.models_request().is_some());
     let menu = app.session.menu.as_ref().unwrap();
     assert_eq!(menu.query, "one");
@@ -1184,9 +1270,9 @@ fn returning_from_staged_picker_requires_repaint_before_confirming() {
                         .into_iter()
                         .collect(),
                 ),
+                default_fast: Some(false),
                 ..Default::default()
             }),
-            priority: true,
             ..Default::default()
         },
     );
@@ -1322,7 +1408,7 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
             provider: ion_ai::ProviderId("openai-codex".into()),
             model: ion_ai::ModelId("gpt-6.3-astra".into()),
         },
-        effort: Some(ion_ai::Effort::High),
+        effort: None,
         cwd: "/project".into(),
         context_window: None,
         context_tokens: None,
@@ -1351,9 +1437,9 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
                     .into_iter()
                     .collect(),
                 ),
+                default_fast: Some(false),
                 ..Default::default()
             }),
-            priority: true,
             ..Default::default()
         },
     );
@@ -1365,16 +1451,13 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     app.step(crate::TermEvent::Key(Key::Right), None).unwrap();
     let thinking = app.session.menu.as_ref().unwrap();
     assert!(matches!(thinking.screen, MenuScreen::Thinking));
-    assert_eq!(thinking.picker.rows()[0].label, "default (high)");
+    assert_eq!(thinking.picker.rows()[3].label, "high  default");
     let selected = thinking.picker.selected().unwrap();
-    assert_eq!(selected.label, "high");
+    assert_eq!(selected.label, "provider default");
     assert_eq!(thinking.active.as_ref(), Some(&selected.id));
 
-    // Ctrl+S on Default stages the pin until speed is confirmed.
-    app.step(crate::TermEvent::Key(Key::Home), None).unwrap();
     app.render(std::time::Instant::now(), &mut out).unwrap();
-    app.step(crate::TermEvent::Key(Key::Ctrl('s')), None)
-        .unwrap();
+    app.key(Key::Enter);
     let speed = app.session.menu.as_ref().unwrap();
     assert!(matches!(speed.screen, MenuScreen::Speed));
     let selected = speed.picker.selected().unwrap();
@@ -1382,16 +1465,17 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
     assert!(selected.label.starts_with("fast "));
     assert_eq!(speed.picker.rows()[0].label.find("normal usage"), Some(10));
     assert_eq!(selected.label.find("increased usage"), Some(10));
-    let detail = speed
-        .staged()
-        .unwrap()
-        .lines(&speed.screen, 36, 2)
-        .join(" | ");
-    assert!(detail.contains("default (high)"), "{detail}");
-    assert!(detail.contains("pin default"), "{detail}");
+    let detail = speed.staged().unwrap().detail(&speed.screen, 36);
+    assert!(detail.contains("provider default"), "{detail}");
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.key(Key::Ctrl('s'));
+    assert!(matches!(
+        app.next_action(),
+        Some(crate::Action::SaveDefaultModel { .. })
+    ));
     assert!(!detail.contains("effort"), "{detail}");
 
-    // Back cancels the pending pin along with the speed choice.
+    // Back restores the staged thinking choice.
     app.step(crate::TermEvent::Key(Key::Escape), None).unwrap();
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.step(crate::TermEvent::Key(Key::Down), None).unwrap();
@@ -1405,8 +1489,7 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         .unwrap()
         .staged()
         .unwrap()
-        .lines(&MenuScreen::Speed, 36, 2)
-        .join(" | ");
+        .detail(&MenuScreen::Speed, 36);
     assert!(detail.contains("low"), "{detail}");
     assert!(!detail.contains("pin default"), "{detail}");
 }

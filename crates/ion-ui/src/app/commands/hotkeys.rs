@@ -60,7 +60,7 @@ pub(super) fn rows() -> Vec<PickerRow<Choice>> {
         help(THINKING, "Show or hide thinking"),
         help(
             EFFORT,
-            "Choose thinking effort; press again to cycle and close",
+            "Thinking: press again to cycle, or confirm after moving",
         ),
         format!(
             "{} · Choose a model; {} again for providers",

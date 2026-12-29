@@ -253,8 +253,8 @@ pub(super) fn render_into(
             text
         };
         for raw in text.split_inclusive('\n') {
-            // History anchors use original byte positions, including CRLFs and
-            // hidden diff metadata. Strip terminators only for presentation.
+            // History anchors use original byte positions, including CRLFs.
+            // Strip terminators only for presentation.
             let start = at;
             at += raw.len();
             let line = raw
@@ -264,10 +264,7 @@ pub(super) fn render_into(
             let style = if error {
                 ERR
             } else if diff {
-                match parser.parse(line) {
-                    diff::Line::NoNewline => continue,
-                    kind => kind.style(),
-                }
+                parser.parse(line).style()
             } else {
                 Style::default()
             };
@@ -785,6 +782,10 @@ fn summarize_diff<'a>(
     preview: bool,
 ) -> (Vec<(&'a str, diff::Line)>, usize) {
     let mut rows = Vec::new();
+    // The tool heading identifies a single target. Multiple files need their
+    // own headers; use hunk counts to exclude header-shaped removals.
+    let multi = preview && diff::multiple_files(text);
+    let limit = if multi { 12 } else { 8 };
     let mut parser = diff::Parser::default();
     let (mut n, mut add, mut del) = (0, 0, 0);
     for line in text.lines() {
@@ -792,10 +793,11 @@ fn summarize_diff<'a>(
         match kind {
             diff::Line::Addition => add += 1,
             diff::Line::Removal => del += 1,
-            diff::Line::Hunk => {}
+            diff::Line::FileHeader if multi => {}
+            diff::Line::Hunk | diff::Line::NoNewline => {}
             _ => continue,
         }
-        if preview && n < 8 {
+        if preview && n < limit {
             rows.push((line, kind));
         }
         n += 1;

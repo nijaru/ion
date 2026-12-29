@@ -55,8 +55,7 @@ Recall 22×18 cursor=Some((1, 11))
 │ Ctrl+R older
 │ Enter recall
 │ Esc close
-Model picker 22×18 cursor=Some((1, 10))
-│ • 3 calls
+Model picker 22×18 cursor=Some((1, 9))
 │ ├ Read cart.py
 │ ├ Edit cart.py
 │ └ Bash python -m un…
@@ -71,7 +70,8 @@ Model picker 22×18 cursor=Some((1, 10))
 │ › ✓★ qwe…3b lo…l
 │    ! off…ne re…e
 │      lon…xt peer ACP
-│   262k context · De…
+│   local/qwen4-35b-a3
+│   b
 │──────────────────────
 │ Enter select    Esc
 Settings 22×18 cursor=Some((1, 1))

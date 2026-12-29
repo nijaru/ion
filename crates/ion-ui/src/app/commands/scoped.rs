@@ -205,7 +205,9 @@ impl Draft {
                     n += 1;
                     format!("✓ {n}.")
                 } else if enabled {
-                    "✓".into()
+                    "✓ !".into()
+                } else if !row.available {
+                    "  !".into()
                 } else {
                     String::new()
                 };
@@ -240,15 +242,6 @@ impl Draft {
         }
     }
 
-    pub(super) fn reorder(&self, id: &str, up: bool) -> Option<ListEdit> {
-        let i = self.enabled.iter().position(|r| r.id == id)?;
-        let j = if up { i.checked_sub(1)? } else { i + 1 };
-        if j >= self.enabled.len() {
-            return None;
-        }
-        Some(ListEdit::Swap(i, j))
-    }
-
     fn toggle(&mut self, ids: &HashSet<&str>, enable: Option<bool>) {
         let selected: HashSet<_> = self.enabled.iter().map(|r| r.id.as_str()).collect();
         if enable.unwrap_or_else(|| !ids.is_subset(&selected)) {
@@ -281,17 +274,15 @@ impl Menu {
     }
 
     // Swap visible neighbors without displacing hidden or offline IDs.
-    pub(super) fn reorder_favorite(&self, list: &[String], id: &str, up: bool) -> Option<ListEdit> {
-        if list.len() < 2 {
-            return None;
-        }
-        let from = list.iter().position(|m| m == id)?;
+    pub(super) fn reorder_visible(&self, id: &str, up: bool) -> Option<ListEdit> {
+        let position_of = |id: &str| match &self.screen {
+            MenuScreen::Scoped(browser) => browser.draft.enabled.iter().position(|r| r.id == id),
+            _ => self.favorite_list(id)?.iter().position(|m| m == id),
+        };
+        let from = position_of(id)?;
         let (position, _) = self.picker.position()?;
         let rows = self.picker.rows();
-        let index = |row: &PickerRow<Choice>| {
-            let id = model(&row.id)?;
-            list.iter().position(|m| m == id)
-        };
+        let index = |row: &PickerRow<Choice>| position_of(model(&row.id)?);
         let to = if up {
             rows[..position - 1].iter().rev().find_map(index)
         } else {

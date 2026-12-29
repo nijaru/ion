@@ -244,6 +244,117 @@ async fn test_session() -> Session {
 }
 
 #[tokio::test]
+async fn thinking_save_retry_replaces_the_failure_with_the_saved_default() {
+    use crate::Key;
+    struct Host(std::cell::Cell<bool>);
+    impl TuiHost for Host {
+        async fn save_model_effort(
+            &self,
+            _: &Session,
+            _: &ModelRef,
+            _: Option<ion_ai::Effort>,
+        ) -> Result<(), String> {
+            if self.0.replace(true) {
+                Ok(())
+            } else {
+                Err("save failed".into())
+            }
+        }
+    }
+    let session = test_session().await;
+    let host = Host(std::cell::Cell::new(false));
+    let mut app = TuiApp::new(80, 24);
+    app.session.snapshot.settings = Some(session.settings().await.unwrap());
+    app.key(Key::ShiftTab);
+    app.key(Key::Down);
+    let mut out = ShadowDiff::new(Vec::new());
+    for warning in [Some("save failed"), None] {
+        app.render(Instant::now(), &mut out).unwrap();
+        app.key(Key::Ctrl('s'));
+        let action = app.next_action().unwrap();
+        host_action(&session, &host, &mut app, action).await;
+        assert_eq!(
+            app.session.menu.as_ref().unwrap().warning.as_deref(),
+            warning
+        );
+    }
+    assert_eq!(
+        app.session.snapshot.meta.default_effort,
+        Some(ion_ai::Effort::Off)
+    );
+    assert_eq!(session.settings().await.unwrap().effort, None);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn speed_saves_only_the_default_and_selects_only_the_live_tier() {
+    use crate::Key;
+    struct Host;
+    impl TuiHost for Host {
+        async fn save_model_speed(
+            &self,
+            _: &Session,
+            model: &ModelRef,
+            fast: bool,
+        ) -> Result<(), String> {
+            assert_eq!(model.model.0, "test");
+            assert!(fast);
+            Ok(())
+        }
+    }
+    let session = test_session().await;
+    let mut app = TuiApp::new(80, 24);
+    app.session.snapshot.settings = Some(session.settings().await.unwrap());
+    app.ui.composer.insert("/speed");
+    app.submit_command();
+    assert!(app.session.menu.is_none());
+    assert!(
+        app.ui
+            .status
+            .as_deref()
+            .unwrap()
+            .contains("does not support speed tiers")
+    );
+    app.session.snapshot.meta.default_fast = Some(false);
+    app.session.snapshot.meta.default_effort = Some(ion_ai::Effort::Low);
+    app.ui.composer.insert("/speed");
+    app.submit_command();
+    let menu = app.session.menu.as_ref().unwrap();
+    assert_eq!(menu.picker.len(), 2);
+    assert!(
+        menu.picker
+            .selected()
+            .unwrap()
+            .label
+            .starts_with("standard")
+    );
+    assert!(menu.picker.rows()[1].label.contains("increased usage"));
+    app.key(Key::Down);
+    let mut out = ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    app.key(Key::Ctrl('s'));
+    let action = app.next_action().unwrap();
+    assert_eq!(action, Action::SaveSpeed(true));
+    host_action(&session, &Host, &mut app, action).await;
+    let menu = app.session.menu.as_ref().unwrap();
+    assert_eq!(menu.active.as_ref(), Some(&menu.picker.rows()[0].id));
+    assert!(menu.picker.rows()[1].label.ends_with("default"));
+    assert!(!app.session.snapshot.meta.fast);
+    app.render(Instant::now(), &mut out).unwrap();
+    app.key(Key::Enter);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Model {
+            id: "lab/test".into(),
+            effort: Some(None),
+            fast: Some(true),
+            save: crate::ModelSave::Temporary,
+        })
+    );
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn failed_picker_jobs_keep_filter_input_but_startup_failure_exits() {
     use crate::{Key, TermEvent};
     struct Host;

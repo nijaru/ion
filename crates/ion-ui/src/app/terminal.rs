@@ -224,7 +224,6 @@ pub async fn run_terminal_with_host(
             Action::Handoff(target, _) => {
                 app.ui.status = Some(actions::model_status(
                     &target.id,
-                    target.options.save,
                     target.options.fast.unwrap_or(false),
                 ));
             }

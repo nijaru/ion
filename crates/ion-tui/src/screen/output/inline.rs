@@ -410,11 +410,11 @@ impl<W: Write> ShadowDiff<W> {
     ) -> io::Result<Option<WriteStatus>> {
         match unit {
             PublicationUnit::Fixed(line) => self.commit_row(line, pad),
-            PublicationUnit::Prose(spans) => self.paragraph(spans),
+            PublicationUnit::Prose(spans) => self.paragraph(spans, pad),
         }
     }
 
-    fn paragraph(&mut self, spans: &[Span]) -> io::Result<Option<WriteStatus>> {
+    fn paragraph(&mut self, spans: &[Span], pad: u16) -> io::Result<Option<WriteStatus>> {
         self.require_idle()?;
         if self.rows_left == 0 || self.row_bytes == 0 {
             return Ok(None);
@@ -438,13 +438,15 @@ impl<W: Write> ShadowDiff<W> {
             _ => self.prepare_dock(&mut buf, n, None)?.top,
         };
         // Park the entire live tail before autowrap can scroll it into history.
-        // The paragraph starts in column zero: no synthetic margin or gutter.
+        // Include the inset in the payload so native reflow, row accounting
+        // and a partial-write rollback all see the same logical paragraph.
         buf.extend_from_slice(b"\x1b[?25l\x1b[0m");
         position(&mut buf, 0, top)?;
         let anchor = buf.len();
         buf.extend_from_slice(b"\x1b[J\x1b[?7h");
         let payload = buf.len();
-        let mut cells = 0;
+        let mut cells = usize::from(pad.min(w - 1));
+        buf.resize(payload + cells, b' ');
         let mut style = self.reset_style();
         for span in spans {
             if style != Some(span.style) {

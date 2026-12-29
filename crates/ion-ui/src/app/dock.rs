@@ -367,17 +367,22 @@ impl TuiApp {
                 );
             }
             if !description.is_empty() {
-                if menu.warning.is_none()
-                    && self.ui.status.is_none()
-                    && let Some(staged) = menu.staged()
-                {
-                    for (y, line) in
-                        description
-                            .clone()
-                            .zip(staged.lines(&menu.screen, room, description.len()))
-                    {
+                if detail && let Some(id) = menu.elided_model(room) {
+                    for (y, range) in description.clone().zip(crate::display::spans(id, room)) {
+                        let line = if y + 1 == description.end {
+                            clip(&id[range.start..], room)
+                        } else {
+                            id[range].to_owned()
+                        };
                         frame.put_str(pad + 2, y, &line, DIM);
                     }
+                } else if detail && let Some(staged) = menu.staged() {
+                    frame.put_str(
+                        pad + 2,
+                        description.start,
+                        &staged.detail(&menu.screen, room),
+                        DIM,
+                    );
                 } else {
                     let context = menu.picker.selected().and_then(|r| match &r.id {
                         Choice::Model(id) => {
@@ -390,11 +395,12 @@ impl TuiApp {
                     let (text, style) = if let Some(warning) = &menu.warning {
                         (warning.as_str(), WARN)
                     } else if let Some(status) = &self.ui.status {
-                        let style = if matches!(menu.screen, MenuScreen::Models(_)) {
-                            DIM
-                        } else {
-                            WARN
-                        };
+                        let style =
+                            if matches!(menu.screen, MenuScreen::Models(_) | MenuScreen::Speed) {
+                                DIM
+                            } else {
+                                WARN
+                            };
                         (status.as_str(), style)
                     } else {
                         let detail = lock
@@ -572,7 +578,9 @@ impl TuiApp {
             let w = w.saturating_sub(prefix.len() as u16);
             // Bound the preview without cutting a combining sequence or
             // treating every scalar of a joined emoji as a separate cell.
-            let preview: String = graphemes(text)
+            let mut source = graphemes(text);
+            let preview: String = source
+                .by_ref()
                 .take(usize::from(w) * lines + 1)
                 .map(|(_, g)| match g {
                     "\r" => "",
@@ -586,7 +594,7 @@ impl TuiApp {
                 .enumerate()
             {
                 let line = &preview[part.range];
-                let text = if i + 1 == lines && part.continues {
+                let text = if i + 1 == lines && (part.continues || source.next().is_some()) {
                     clip(&format!("{line}…"), w)
                 } else {
                     line.to_owned()

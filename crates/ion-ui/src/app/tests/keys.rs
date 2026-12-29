@@ -626,6 +626,18 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
 }
 
 #[test]
+fn no_thinking_levels_gives_feedback_without_a_cycle_picker() {
+    let mut app = TuiApp::new(52, 20);
+    app.session.snapshot.meta.efforts = Some(std::iter::empty().collect());
+    app.key(Key::ShiftTab);
+    assert!(app.session.menu.is_none());
+    assert_eq!(
+        app.ui.status.as_deref(),
+        Some("This model has no configurable thinking levels")
+    );
+}
+
+#[test]
 fn navigated_thinking_picker_confirms_the_highlight_instead_of_cycling() {
     let mut app = TuiApp::new(52, 20);
     app.session.snapshot.meta.efforts = Some([ion_ai::Effort::High].into_iter().collect());
@@ -661,7 +673,7 @@ fn help_shows_draft_aliases_and_contextual_actions() {
     for hint in [
         "Ctrl+Shift+P / Alt+P · Previous model",
         "Ctrl+L again for providers",
-        "Shift+Tab · Choose thinking effort; press again to cycle and close",
+        "Shift+Tab · Thinking: press again to cycle, or confirm after moving",
         "/model: Enter · Use saved defaults or choose available options",
         "/model: → · Choose thinking effort and speed",
         "/model: Tab / Ctrl+P · Toggle provider filter menu",
@@ -669,6 +681,7 @@ fn help_shows_draft_aliases_and_contextual_actions() {
         "/resume: Ctrl+S · Sort",
         "/model: Ctrl+S · Pin or unpin",
         "/resume · Browse saved sessions",
+        "/speed · Choose speed or set a model default",
         "Alt+R · Answer a pending question or review an action",
     ] {
         assert!(rows.iter().any(|row| row.label.contains(hint)), "{hint}");

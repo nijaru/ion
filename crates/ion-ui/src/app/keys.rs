@@ -44,6 +44,7 @@ pub(super) const PATH: Key = NEXT_MODEL;
 pub(super) const PROVIDER: Key = NEXT_MODEL;
 pub(super) const CLEAR_LIST: Key = COPY_REPLY;
 pub(super) const REVISE: Key = PROMPTS;
+pub(super) const RETRY_MODELS: Key = PROMPTS;
 pub(super) const OLDER: Key = PROMPTS;
 pub(super) const MOVE_UP: Key = DEQUEUE;
 pub(super) const ACCEPT: Key = SEND;

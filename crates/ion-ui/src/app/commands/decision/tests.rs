@@ -10,6 +10,7 @@ fn prompt(kind: RequestKind) -> Prompt {
     Prompt {
         host: DecisionInbox::default(),
         draft: String::new(),
+        warning: None,
         request: Arc::new(HumanRequest {
             id: Uuid::now_v7(),
             session: SessionId("task".into()),
@@ -149,6 +150,34 @@ fn arrival_does_not_redirect_menu_input_or_queued_draft_keys() {
     assert!(app.session.menu.is_none());
     app.key(RESPOND);
     assert!(app.session.menu.as_ref().unwrap().query.is_empty());
+}
+
+#[test]
+fn parking_a_reply_keeps_the_discarded_paste_guard_until_an_edit() {
+    let mut app = TuiApp::new(60, 16);
+    app.set_prompt(Some(question()));
+    app.key(RESPOND);
+    app.key(Key::Char('a'));
+    app.step(crate::TermEvent::Paste("x".repeat(4096)), None)
+        .unwrap();
+    app.key(Key::Escape);
+    app.key(RESPOND);
+    app.render(
+        std::time::Instant::now(),
+        &mut crate::ShadowDiff::new(Vec::new()),
+    )
+    .unwrap();
+    app.key(Key::Enter);
+    let menu = app.session.menu.as_ref().unwrap();
+    assert_eq!(menu.query, "a");
+    assert!(
+        menu.warning
+            .as_ref()
+            .unwrap()
+            .contains("edit before sending")
+    );
+    app.key(Key::Char('b'));
+    assert!(app.session.menu.as_ref().unwrap().warning.is_none());
 }
 
 #[test]

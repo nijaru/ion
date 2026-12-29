@@ -16,6 +16,7 @@ enum Literal {
     #[default]
     No,
     UntilEdit,
+    Recall,
     Prefix(u8),
 }
 
@@ -140,11 +141,12 @@ impl Composer {
     }
 
     pub fn literal(&self) -> bool {
-        !matches!(self.effective_literal(), Literal::No)
+        command_prefix(&self.text).is_some() && !matches!(self.effective_literal(), Literal::No)
     }
 
     fn effective_literal(&self) -> Literal {
-        if !self.folds.is_empty()
+        if !matches!(self.literal, Literal::Recall)
+            && !self.folds.is_empty()
             && let Some(prefix) = command_prefix(&self.text)
         {
             return Literal::Prefix(prefix);
@@ -310,10 +312,20 @@ impl Composer {
         self.shift_folds(range.clone(), text.len());
         self.text.replace_range(range, text);
         self.projection.rebuild(&self.text, &self.folds);
-        // Editing a recalled prompt must not silently turn it into a command.
-        if !matches!(self.literal, Literal::Prefix(p) if command_prefix(&self.text) == Some(p)) {
-            self.literal = Literal::No;
-        }
+        // Recall intent survives deleting and retyping the prefix. Clearing
+        // the draft starts fresh, unless the exact literal entry is restored.
+        self.literal = match self.literal {
+            Literal::Recall if !self.text.is_empty() => Literal::Recall,
+            Literal::Prefix(p) if command_prefix(&self.text) == Some(p) => self.literal,
+            _ if self
+                .browsing
+                .as_ref()
+                .is_some_and(|b| b.preview.literal && b.preview.text() == self.text) =>
+            {
+                Literal::Recall
+            }
+            _ => Literal::No,
+        };
         self.caret = self.snap(self.boundary(at), true);
     }
 
@@ -699,10 +711,11 @@ impl Composer {
         self.text.clear();
         self.text.push_str(entry.text());
         self.caret = if down { self.text.len() } else { 0 };
-        self.literal = Literal::No;
-        if entry.literal {
-            self.protect_prompt();
-        }
+        self.literal = if entry.literal {
+            Literal::Recall
+        } else {
+            Literal::No
+        };
         self.rev += 1;
     }
 

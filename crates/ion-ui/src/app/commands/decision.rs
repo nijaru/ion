@@ -20,6 +20,7 @@ pub(in crate::app) struct Prompt {
     host: DecisionInbox,
     request: Arc<HumanRequest>,
     draft: String,
+    warning: Option<String>,
 }
 
 impl Prompt {
@@ -223,6 +224,7 @@ impl TuiApp {
                 host: host.clone(),
                 request: host.pending().into_iter().next()?,
                 draft: String::new(),
+                warning: None,
             })
         }));
     }
@@ -252,6 +254,7 @@ impl TuiApp {
             view: RequestView::new(&prompt.request, self.ui.size.0),
         };
         let draft = std::mem::take(&mut prompt.draft);
+        let warning = prompt.warning.take();
         let (screen, rows) = match prompt.request.kind {
             RequestKind::Question { .. } => (
                 MenuScreen::Question(request),
@@ -267,8 +270,9 @@ impl TuiApp {
         };
         self.open_menu(screen, rows, None);
         if let Some(menu) = &mut self.session.menu {
-            menu.reset_review(self.ui.size);
             menu.query = draft;
+            menu.warning = warning;
+            menu.reset_review(self.ui.size);
         }
     }
 
@@ -318,6 +322,7 @@ impl TuiApp {
         if matches!(key, BACK | CANCEL) {
             if let Some(prompt) = prompt {
                 prompt.draft = std::mem::take(&mut menu.query);
+                prompt.warning = menu.warning.take();
             }
             self.session.menu = None;
             return;

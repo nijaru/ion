@@ -86,7 +86,9 @@ impl Models {
                 self.context = self.context.max(super::usage::count(n).len() as u16);
             }
             let (provider, name) = id.split_once('/').unwrap_or(("", id));
-            self.name = self.name.max(width(name, 40).min(40) as u16);
+            self.name = self
+                .name
+                .max(width(name, u16::MAX).min(usize::from(u16::MAX)) as u16);
             self.provider = self.provider.max(width(provider, 24).min(24) as u16);
         }
     }
@@ -98,13 +100,7 @@ impl Models {
         }));
     }
 
-    pub fn paint(&self, frame: &mut Frame, y: u16, row: Entry<'_>) {
-        let w = frame.size().0;
-        let pad = margin(w);
-        let (provider, name) = row.id.split_once('/').unwrap_or(("", row.id));
-        let status_x = pad + 2 + width(row.mark, w) as u16;
-        let x = status_x + width(row.status, w) as u16;
-        let room = w.saturating_sub(pad + x);
+    fn columns(&self, room: u16) -> Columns {
         let gap = if room >= 42 { 3 } else { 1 };
         let note_gap = if room >= 42 { 2 } else { 1 };
         // Budget for the whole filtered list, including peers and unknown contexts.
@@ -128,6 +124,30 @@ impl Models {
             .max(columns.saturating_sub(self.name));
         let provider_width = self.provider.min(provider_budget).min(columns);
         let name_width = self.name.min(columns - provider_width);
+        Columns {
+            name_width,
+            provider_width,
+            gap,
+            note_gap,
+            context,
+            acp,
+        }
+    }
+
+    pub fn paint(&self, frame: &mut Frame, y: u16, row: Entry<'_>) {
+        let w = frame.size().0;
+        let pad = margin(w);
+        let (provider, name) = row.id.split_once('/').unwrap_or(("", row.id));
+        let status_x = pad + 2 + width(row.mark, w) as u16;
+        let x = status_x + width(row.status, w) as u16;
+        let Columns {
+            name_width,
+            provider_width,
+            gap,
+            note_gap,
+            context,
+            acp,
+        } = self.columns(w.saturating_sub(pad + x));
         let meta = x + name_width + gap;
         let style = if !row.available {
             DIM
@@ -168,6 +188,37 @@ impl Models {
         if note.len() <= usize::from(w.saturating_sub(pad + note_x)) {
             frame.put_str(note_x, y, note, DIM);
         }
+    }
+}
+
+struct Columns {
+    name_width: u16,
+    provider_width: u16,
+    gap: u16,
+    note_gap: u16,
+    context: bool,
+    acp: bool,
+}
+
+impl Menu {
+    /// Detail and row start after the same cursor gutter. Only the row also
+    /// reserves space for the active/default badges or numbered scope mark.
+    pub(super) fn elided_model(&self, room: u16) -> Option<&str> {
+        let models = self.screen.model_list()?;
+        let row = self.picker.selected()?;
+        let Choice::Model(id) = &row.id else {
+            return None;
+        };
+        let mark = if matches!(self.screen, MenuScreen::Scoped(_)) {
+            width(&row.label, room) as u16
+        } else {
+            3
+        };
+        let columns = models.columns(room.saturating_sub(mark));
+        let (provider, name) = id.split_once('/').unwrap_or(("", id));
+        (width(name, room) > usize::from(columns.name_width)
+            || width(provider, room) > usize::from(columns.provider_width))
+        .then_some(id)
     }
 }
 

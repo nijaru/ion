@@ -165,11 +165,11 @@ fn partial_popup_scrolls_selection_without_filling_inline_dock() {
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
     assert!(row(frame, 4).starts_with("   /thinking"));
-    assert!(row(frame, 5).starts_with(" › /settings"));
+    assert!(row(frame, 5).starts_with(" › /speed"));
     feed(&mut app, b"\x1b[A");
     app.render(Instant::now(), &mut out).unwrap();
     assert!(row(out.shadow().unwrap(), 4).starts_with(" › /thinking"));
-    feed(&mut app, b"\x1b[B\r");
+    feed(&mut app, b"\x1b[B\x1b[B\r");
     assert!(app.session.menu.is_none());
     assert_eq!(app.ui.composer.text().trim(), "/settings");
     feed(&mut app, b"\r");
@@ -952,6 +952,22 @@ fn adjacent_file_references_complete_independently() {
             };
             assert_eq!(app.ui.composer.text(), expected);
         }
+    }
+}
+
+#[test]
+fn file_completion_keeps_a_location_after_the_caret() {
+    for suffix in [":42", ":42:7", ":42:7)"] {
+        let mut app = file_app();
+        feed(
+            &mut app,
+            format!("@src/fi{suffix}{}", "\x1b[D".repeat(suffix.len())).as_bytes(),
+        );
+        let (id, ..) = app.file_scan().unwrap();
+        app.files_loaded(id, vec!["src/file.rs".into()]);
+        paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+        feed(&mut app, b"\t");
+        assert_eq!(app.ui.composer.text(), format!("src/file.rs{suffix}"));
     }
 }
 

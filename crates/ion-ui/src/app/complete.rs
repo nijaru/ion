@@ -116,6 +116,20 @@ impl Token {
             }
             if !quoted {
                 end = i + 1 + text[i + 1..end].trim_end_matches(terminates).len();
+                // A location following the caret belongs to the reference,
+                // not the filename being replaced. Leave typed colons alone.
+                for _ in 0..2 {
+                    let Some((path, number)) = text[i + 1..end].rsplit_once(':') else {
+                        break;
+                    };
+                    if i + 1 + path.len() < caret
+                        || number.is_empty()
+                        || !number.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        break;
+                    }
+                    end = i + 1 + path.len();
+                }
             }
             if caret <= end {
                 return Some(Self::File {

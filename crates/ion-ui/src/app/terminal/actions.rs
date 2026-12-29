@@ -122,7 +122,7 @@ async fn change(
                 Action::Model {
                     id: row.id.clone(),
                     fast: None,
-                    effort: found.effort,
+                    effort: found.effort.map(Some),
                     save: crate::ModelSave::Remember,
                 }
             } else {
@@ -163,12 +163,47 @@ async fn change(
         Action::SaveModels { before, models } => {
             host.save_models(&before, &models)
                 .map_err(|err| format!("Could not save model selection: {err}"))?;
+            let favorite =
+                app.session.menu.as_ref().is_some_and(|m| {
+                    matches!(m.screen, crate::app::commands::MenuScreen::Models(_))
+                });
+            let change = models.len().cmp(&before.len());
             app.scope_saved(host, models).await;
-            app.ui.status = Some(if host.cli_models().is_empty() {
+            app.ui.status = Some(if favorite {
+                match change {
+                    std::cmp::Ordering::Greater => "Added to favorites",
+                    std::cmp::Ordering::Less => "Removed from favorites",
+                    std::cmp::Ordering::Equal => "Favorites reordered",
+                }
+                .into()
+            } else if host.cli_models().is_empty() {
                 "Selection saved to config.json".into()
             } else {
                 "Selection saved to config.json · --models still overrides at startup".into()
             });
+        }
+        Action::SaveDefaultModel { id, before } => {
+            host.save_default_model(&id, before.as_deref())?;
+            let pin = before.as_ref() != Some(&id);
+            app.model_pin_saved(&id, pin);
+            let label = if pin {
+                "Default model"
+            } else {
+                "Unpinned model"
+            };
+            app.ui.status = Some(format!("{label}: {id}"));
+        }
+        Action::SaveSpeed(fast) => {
+            let settings = session.settings().await.map_err(notice)?;
+            let saved = host.save_model_speed(session, &settings.model, fast).await;
+            if let Err(err) = saved {
+                if let Some(current) = host.model_meta(&settings.model).default_fast {
+                    app.speed_saved(current);
+                }
+                return Err(err);
+            }
+            app.speed_saved(fast);
+            app.ui.status = Some("Default speed saved".into());
         }
         Action::Model {
             id,
@@ -373,29 +408,23 @@ async fn select_model(
         }
     }
     let selected = host.switch_model(session, id, options).await?;
-    let save = options.save;
     let fast = selected.meta.fast;
     let settings = session.settings().await.map_err(notice)?;
     rebind_model(app, settings, selected.meta);
     // Preference or cleanup warnings do not roll back the accepted target.
     match selected.check(id) {
-        Ok(()) => app.ui.status = Some(model_status(id, save, fast)),
+        Ok(()) => app.ui.status = Some(model_status(id, fast)),
         Err(warning) => app.action_failed(warning),
     }
     Ok(())
 }
 
-pub(super) fn model_status(id: &str, save: crate::ModelSave, fast: bool) -> String {
+pub(super) fn model_status(id: &str, fast: bool) -> String {
     if id.starts_with(ion_harness::routes::UNCONFIGURED_PROVIDER) {
         return "Ion · choose a model with /model".into();
     }
-    let label = match save {
-        crate::ModelSave::Pin => "Default model",
-        crate::ModelSave::Unpin => "Unpinned model",
-        _ => "Model",
-    };
     let speed = if fast { " · fast" } else { "" };
-    format!("{label}: {id}{speed}")
+    format!("Model: {id}{speed}")
 }
 
 pub(super) fn compact_status(out: Result<CompactOutcome, RuntimeError>) -> String {

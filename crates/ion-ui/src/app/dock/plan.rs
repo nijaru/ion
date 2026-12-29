@@ -159,7 +159,9 @@ impl Space {
         let filter = menu.filterable() && room > detail + request;
         let room = room.saturating_sub(u16::from(filter));
         let detail_room = w.saturating_sub(2);
-        let describe = (matches!(menu.screen, MenuScreen::Settings | MenuScreen::Sessions(_))
+        let elided = menu.elided_model(detail_room);
+        let describe = (elided.is_some()
+            || matches!(menu.screen, MenuScreen::Settings | MenuScreen::Sessions(_))
             || (room >= 4
                 && menu.screen.model_list().is_some_and(|models| {
                     !models.facts.is_empty() || (w < 36 && menu.screen.default_model().is_some())
@@ -169,14 +171,14 @@ impl Space {
             && room > 0;
         let description_rows: u16 = if !describe {
             0
-        } else if menu.warning.is_none()
+        } else if let Some(id) = elided
+            && menu.warning.is_none()
             && !has_status
-            && let Some(staged) = menu.staged()
-            && room >= 5
         {
-            (staged.lines(&menu.screen, detail_room, 2).len() as u16)
-                .min(room.saturating_sub(u16::from(framed)))
-                .max(1)
+            let max = room.saturating_sub(2).max(1);
+            crate::display::spans(id, detail_room)
+                .take(usize::from(max))
+                .count() as u16
         } else {
             1
         };

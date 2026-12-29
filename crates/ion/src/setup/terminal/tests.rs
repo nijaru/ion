@@ -236,7 +236,7 @@ async fn effort_save_reports_a_conflicting_subagent_refresh_after_persistence() 
         ion_agent::ToolCatalog::new([Arc::new(conflict) as Arc<dyn ion_agent::Tool>]).unwrap(),
     );
     let err = host
-        .save_effort(&session, &model_ref(&route), None)
+        .save_model_effort(&session, &model_ref(&route), None)
         .await
         .unwrap_err();
     assert!(
@@ -247,7 +247,13 @@ async fn effort_save_reports_a_conflicting_subagent_refresh_after_persistence() 
         setup.home.load().unwrap().active().unwrap().default_effort,
         None
     );
-    assert_eq!(host.model_meta(&model_ref(&route)).default_effort, None);
+    let meta = host.model_meta(&model_ref(&route));
+    assert_eq!(meta.default_effort, None);
+    assert!(meta.efforts.unwrap().levels().next().is_some());
+    assert_eq!(
+        host.models().await.unwrap().facts["local/first"].controls,
+        Some(meta)
+    );
     session.close().await.unwrap();
 }
 
@@ -817,7 +823,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         host.remember(
             stale,
             ion_ui::ModelOptions {
-                save: ion_ui::ModelSave::Pin,
+                save: ion_ui::ModelSave::Remember,
                 ..Default::default()
             }
         )
@@ -825,14 +831,9 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .contains("route changed")
     );
     assert_eq!(setup.home.load().unwrap().active().as_ref(), Some(&route));
-    host.remember(
-        selected,
-        ion_ui::ModelOptions {
-            save: ion_ui::ModelSave::Pin,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    host.save_default_model("desktop/alt-model", setup.cfg.default_model.as_deref())
+        .unwrap();
+    assert!(host.save_default_model("desktop/alt-model", None).is_err());
     let prefs = UiPrefs {
         inline_diffs: true,
         show_cache_hit: true,
@@ -884,6 +885,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             pricing: None,
             default_effort: Some(Effort::Low),
             efforts: Some(alt.efforts()),
+            default_fast: None,
             fast: false,
         }
     );
@@ -1006,14 +1008,9 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         host.model_meta(&model_ref(&alt)).context_window,
         Some(150_000)
     );
-    host.remember(
-        route.clone(),
-        ion_ui::ModelOptions {
-            save: ion_ui::ModelSave::Pin,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    host.save_default_model("desktop/local-model", Some("desktop/alt-model"))
+        .unwrap();
+    assert_eq!(reopened.settings().await.unwrap().model, model_ref(&alt));
     let next = reopened.page(rev, 10).await.unwrap();
     assert!(
         matches!(next.as_slice(), [ion_session::Record { entry: ion_session::Entry::ModelSelected { model, .. }, .. }] if model == &model_ref(&alt))

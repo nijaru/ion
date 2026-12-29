@@ -81,36 +81,34 @@ impl Menu {
             (Scoped(_), ALL) => Confirm(Scope(ScopeEdit::All)),
             (Scoped(_), CLEAR_LIST) => Confirm(Scope(ScopeEdit::Clear)),
             (Scoped(_), PROVIDER) => Confirm(Scope(ScopeEdit::Provider)),
-            (Scoped(browser), MOVE_UP | MOVE_DOWN) => {
+            (Scoped(_), MOVE_UP | MOVE_DOWN) => {
                 let Some(Choice::Model(id)) = selected.map(|row| &row.id) else {
                     return Binding::Input(key);
                 };
-                browser
-                    .draft
-                    .reorder(id, key == MOVE_UP)
+                self.reorder_visible(id, key == MOVE_UP)
                     .map_or(Binding::Input(key), |edit| {
                         Confirm(Scope(ScopeEdit::Model(edit)))
                     })
             }
 
-            (Models(b), MODELS) if b.failed() => Binding::RetryModels,
+            (Models(_), PROVIDERS) => Binding::Providers,
+            (Models(b), RETRY_MODELS) if b.failed() => Binding::RetryModels,
             (Models(b), _) if b.failed() => Binding::Input(key),
             (Models(_), FAVORITE | MOVE_UP | MOVE_DOWN) => {
                 let Some(Choice::Model(id)) = selected.map(|row| &row.id) else {
                     return Binding::Input(key);
                 };
-                let Some(list) = self.favorite_list(id) else {
+                if self.favorite_list(id).is_none() {
                     return Binding::ExplainList;
-                };
+                }
                 if key == FAVORITE {
                     Confirm(Favorite(ListEdit::Toggle))
                 } else {
-                    self.reorder_favorite(list, id, key == MOVE_UP)
+                    self.reorder_visible(id, key == MOVE_UP)
                         .map_or(Binding::Input(key), |edit| Confirm(Favorite(edit)))
                 }
             }
             (Models(_), EDIT_LIST) => Binding::EditList,
-            (Models(_), PROVIDERS) => Binding::Providers,
             (Models(_), SCOPE | PROVIDER) => Binding::FilterProvider,
             (Models(b), ACCEPT | Key::Right) if matches!(choice, Some(Choice::Model(id)) if b.offer_options(id, key == Key::Right)) => {
                 Confirm(Select(Selection::Options))
@@ -129,7 +127,10 @@ impl Menu {
                 Confirm(Select(Selection::Save))
             }
             (Models(_) | Thinking | Speed, SAVE)
-                if matches!(choice, Some(Choice::Model(_) | Choice::Pick(_))) =>
+                if matches!(
+                    choice,
+                    Some(Choice::Model(_) | Choice::Pick(_) | Choice::Speed(_))
+                ) =>
             {
                 Confirm(Select(Selection::Save))
             }
@@ -230,9 +231,12 @@ impl Menu {
                 Select(Selection::Revise) => "revise",
                 Select(Selection::RemoveDefault) => "remove default",
                 Select(Selection::Save) => match &self.picker.selected()?.id {
-                    Choice::Thinking(_) => "save default",
-                    Choice::Pick(pick) => pick.save_label(),
-                    id if Some(id) == self.screen.default_model() => "unpin default",
+                    Choice::Thinking(_) | Choice::Speed(_) => "save default",
+                    Choice::Model(id) | Choice::Pick(models::Pick { id, .. })
+                        if Some(id.as_str()) == self.model_default() =>
+                    {
+                        "unpin default"
+                    }
                     _ => "pin default",
                 },
                 Select(Selection::Accept) => self.enter_label()?,
@@ -275,6 +279,8 @@ impl TuiApp {
                 MenuScreen::Settings
                     | MenuScreen::Models(_)
                     | MenuScreen::Scoped(_)
+                    | MenuScreen::Thinking
+                    | MenuScreen::Speed
                     | MenuScreen::Agents
             )
         {
@@ -383,7 +389,10 @@ impl TuiApp {
         };
         let save = select == Selection::Save;
         let action = match choice {
-            Choice::Agents => Action::Agents,
+            Choice::Agents => {
+                self.session.actions.push_back(Action::Agents);
+                return;
+            }
             Choice::Agent(id) if select == Selection::Options => return self.manage_agent(id),
             Choice::Agent(id) => Action::Agent(id),
             Choice::ConfigureAgent(id, change) => Action::ConfigureAgent(id, change),
@@ -407,23 +416,49 @@ impl TuiApp {
                 }
                 return;
             }
+            Choice::Model(id) | Choice::Pick(models::Pick { id, .. }) if save => {
+                self.session.actions.push_back(Action::SaveDefaultModel {
+                    id,
+                    before: menu.model_default().map(str::to_owned),
+                });
+                return;
+            }
             Choice::Model(id) => {
                 let effort = models::resolve(&menu.all_rows, &menu.query).effort;
-                let pinned = matches!(menu.screen.default_model(), Some(Choice::Model(default)) if *default == id);
                 if select == Selection::Options {
-                    self.model_options(id, effort, pinned);
+                    self.model_options(id, effort);
                     return;
                 }
                 Action::Model {
                     id,
-                    effort,
-                    save: models::model_save(save, pinned),
+                    effort: effort.map(Some),
+                    save: crate::ModelSave::Remember,
                     // Let the host resolve the route's saved speed, as for /model ID.
                     fast: None,
                 }
             }
-            Choice::Pick(mut pick) => {
-                pick.save |= save;
+            Choice::Speed(fast) if save => {
+                self.session.actions.push_back(Action::SaveSpeed(fast));
+                return;
+            }
+            Choice::Speed(fast) => {
+                let Some(Choice::Model(id)) = self.current_model() else {
+                    return;
+                };
+                Action::Model {
+                    id,
+                    fast: Some(fast),
+                    effort: Some(
+                        self.session
+                            .snapshot
+                            .settings
+                            .as_ref()
+                            .and_then(|s| s.effort),
+                    ),
+                    save: crate::ModelSave::Temporary,
+                }
+            }
+            Choice::Pick(pick) => {
                 self.finish_pick(pick);
                 return;
             }
@@ -478,7 +513,7 @@ impl TuiApp {
                 self.ui.status = None;
                 return self.push_menu(MenuScreen::ControlInput, vec![row], None);
             }
-            Choice::SendLine(_) if menu.warning.is_some() || menu.query.is_empty() => return,
+            Choice::SendLine(_) if menu.warning.is_some() => return,
             Choice::SendLine(id) => Action::Interact {
                 id,
                 input: Some(format!("{}\n", menu.query)),

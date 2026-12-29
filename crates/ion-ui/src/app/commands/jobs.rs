@@ -135,6 +135,34 @@ impl TuiApp {
 }
 
 #[test]
+fn empty_input_sends_a_blank_line_not_eof() {
+    let mut app = TuiApp::new(80, 24);
+    let id = Uuid::nil();
+    app.open_menu(
+        MenuScreen::ControlInput,
+        vec![PickerRow {
+            id: Choice::SendLine(id),
+            label: "reader".into(),
+            available: true,
+        }],
+        None,
+    );
+    app.render(
+        std::time::Instant::now(),
+        &mut crate::ShadowDiff::new(Vec::new()),
+    )
+    .unwrap();
+    app.key(crate::Key::Enter);
+    assert_eq!(
+        app.next_action(),
+        Some(crate::Action::Interact {
+            id,
+            input: Some("\n".into())
+        })
+    );
+}
+
+#[test]
 fn discarded_stdin_paste_cannot_send_the_prefix() {
     let mut app = TuiApp::new(80, 24);
     app.open_menu(

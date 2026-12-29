@@ -58,7 +58,6 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         ""
     };
     let conflict = matches!(selected.map(|r| &r.id), Some(Choice::Model(id)) if menu.screen.model_list().is_some_and(|models| models.conflict(id)));
-    let saving = menu.staged().is_some_and(|pick| pick.save);
     let level = matches!(menu.screen, Thinking) && menu.staged().is_none();
     let preference: &str = if save.is_empty() {
         &hint(Key::Backspace)
@@ -108,17 +107,34 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
             .find_map(|fields| layout(fields, w, 1))
             .unwrap_or_else(|| vec![Row::plain(clip(esc, w), DIM)]);
     }
+    if matches!(menu.screen, Changes) && h >= 10 && w < 72 && verb(REVISE).is_some() {
+        let before = if verb(Key::Left).is_some() {
+            "← before"
+        } else {
+            ""
+        };
+        let after = if verb(Key::Right).is_some() {
+            "→ after"
+        } else {
+            ""
+        };
+        if let Some(mut first) = layout(&[select, exit], w, 1)
+            && let Some(second) = spaced(&[before, after, &hint(REVISE)], w, 1, "  ")
+        {
+            first.extend(second);
+            return first;
+        }
+    }
     let actions: &[&str] = match &menu.screen {
         Handoff(h) if h.view.is_some() => &[select, &hint(Key::Tab), "PgUp/PgDn scroll", exit],
         Handoff(_) => &[select, &hint(Key::Tab), exit],
         Agents if choice.is_some() => &[select, &hint(Key::Right), exit],
-        _ if saving => &[select, exit],
         ControlInput => &[select, exit],
         Question(_) | Review(_) => &["↑↓ choose", select, scroll, exit],
         Settings if selected.is_none() => &[cancel, exit],
         Settings if choice.is_none() => &["↑↓ move", "Locked", exit],
         Settings => &["↑↓ move", &hint(OFF), &hint(ON), select, exit],
-        Models(b) if b.failed() => &[&hint(MODELS), cancel, exit],
+        Models(b) if b.failed() => &[&hint(PROVIDERS), &hint(RETRY_MODELS), cancel, exit],
         Models(_) if conflict => &[
             provider_filter,
             "Connection conflict: ion use PROVIDER MODEL --endpoint URL",
@@ -177,7 +193,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         _ => &["↑↓ navigate", select, exit],
     };
     let compact: &[&str] = match &menu.screen {
-        _ if saving || level => actions,
+        _ if level => actions,
         Question(_) | Review(_) => &[select, scroll, exit],
         Settings if choice.is_some() => &["↑↓ move", select, exit],
         Handoff(_) => &[&hint(Key::Tab), exit],
@@ -192,7 +208,6 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         _ => actions,
     };
     let minimal: &[&str] = match &menu.screen {
-        _ if saving => &[select, esc],
         _ if level => &[select, preference, esc],
         Models(_) if conflict => &["ion use", esc],
         Thinking | Speed if choice.is_some() => &[select, save.trim_end_matches(" default"), esc],
@@ -213,7 +228,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         &[select, esc]
     };
     let tiny: &[&str] = match &menu.screen {
-        _ if saving || level => &[&bare(ACCEPT), esc],
+        _ if level => &[&bare(ACCEPT), esc],
         Models(_) if conflict => &["ion use", esc],
         Thinking | Speed if choice.is_some() => &[&bare(ACCEPT), &bare(SAVE), esc],
         Models(_) => &[&bare(PROVIDERS), esc],

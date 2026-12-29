@@ -41,14 +41,12 @@ impl Setup {
             .filter(|(id, _)| seen.insert(id.clone()))
             .map(|(id, route)| {
                 let info = facts.entry(id.clone()).or_default();
-                if ion_harness::config::Provider::find(&route.provider).is_some()
-                    || route.default_effort.is_some()
-                    || route.enabled_efforts.is_some()
-                    || route.chat_reasoning.is_some()
-                {
-                    info.controls = Some(self.opts.meta(cfg, Some(&route)));
-                }
-                info.priority = route.supports_priority();
+                info.controls = Some(self.opts.meta(cfg, Some(&route)));
+                // Inferred custom controls are available on Right. Don't force
+                // an extra confirmation for an otherwise unconfigured route.
+                info.quick_select = ion_harness::config::Provider::find(&route.provider).is_none()
+                    && route.enabled_efforts.is_none()
+                    && route.chat_reasoning.is_none();
                 info.context = route
                     .context_window
                     .or(info.context)
@@ -121,7 +119,6 @@ impl Setup {
                 }
                 let route = p.route(entry.id);
                 info.controls = Some(self.opts.meta(cfg, Some(&route)));
-                info.priority = route.supports_priority();
                 info.context = Some(entry.context_window);
                 let target = if ready { &mut rows } else { &mut offline };
                 target.push(PickerRow {

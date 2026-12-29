@@ -291,7 +291,7 @@ async fn shift_tab_opens_thinking_and_a_second_press_cycles_and_wraps() {
     tty.send("/help\rshift+tab").await;
     tty.until_frame("thinking shortcut in help", |frame| {
         frame.contains("shift+tab")
-            && frame.contains("Shift+Tab · Choose thinking effort; press again to cycle and close")
+            && frame.contains("Shift+Tab · Thinking: press again to cycle, or confirm after moving")
     })
     .await;
     tty.send("\x03\x1b[Z").await;
@@ -355,7 +355,7 @@ async fn model_favorites_save_immediately_and_last_removal_restores_all() {
     })
     .await;
     tty.send("\x06").await;
-    tty.until_visible("saved to config.json").await;
+    tty.until_visible("Added to favorites").await;
     assert_eq!(
         home.load().unwrap().enabled_models,
         ["local/beta", "local/alpha"]
@@ -378,7 +378,8 @@ async fn model_favorites_save_immediately_and_last_removal_restores_all() {
     tty.until_visible("Ctrl+F unfavorite").await;
     tty.send("\x06").await;
     tty.until_frame("all restored", |frame| {
-        frame.contains("Ctrl+F favorite")
+        frame.contains("Removed from favorites")
+            && frame.contains("Ctrl+F favorite")
             && model_row(frame, "alpha", "local")
             && model_row(frame, "beta", "local")
     })
@@ -446,6 +447,8 @@ async fn scoped_models_edit_cli_order_without_restricting_the_picker() {
     tty.send("\x1b[F ").await;
     tty.until_visible("3 enabled").await;
     tty.send("local b\x1b[1;3A").await;
+    tty.until_visible("3. b").await;
+    tty.send("\x15\x1b[H\x1b[B\x1b[B\x1b[1;3A").await;
     tty.until_visible("2. b").await;
     tty.send("\x03").await;
     assert!(home.load().unwrap().enabled_models.is_empty());
@@ -661,11 +664,11 @@ async fn selected_models_keep_dynamic_groups_across_edits_and_new_routes() {
     }
     tty.send("/selected-models\r").await;
     tty.until_visible("3. c").await;
-    tty.send("local/b\x1b[1;3A\x13").await;
+    tty.send("local/\x1b[H\x1b[B\x1b[1;3A\x13").await;
     tty.until_visible("saved to config.json").await;
     let reordered = ["local/b", "local/*", "offline/*", "lab/extra"];
     assert_eq!(home.load().unwrap().enabled_models, reordered);
-    tty.send("\r\x1b[115;5:1u\x1b[115;5:2u\x1b[115;5:2u").await;
+    tty.send("b\r\x1b[115;5:1u\x1b[115;5:2u\x1b[115;5:2u").await;
     tty.until_visible("Ctrl+S again").await;
     // Paste bypasses the picker key handler but still cancels confirmation.
     tty.send("\x1b[200~x\x1b[201~").await;
@@ -1200,7 +1203,18 @@ async fn thinking_preferences_are_independent_of_session_effort() {
     tty.send("\x7f").await;
     tty.until_visible("Ctrl+S save default").await;
     assert_eq!(active(&home).default_effort, None);
-    tty.send("\x1b[27ucheck\r").await;
+    tty.send("\x1b[27u\x0c").await;
+    model_list_request(&sock, false)
+        .await
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}",
+        )
+        .await
+        .unwrap();
+    tty.until_visible("→ options").await;
+    tty.send("\x1b[C").await;
+    tty.until_visible("› low").await;
+    tty.send("\x1b[27u\x1b[27ucheck\r").await;
     let (mut conn, req) = request(&sock).await;
     assert_eq!(req["reasoning_effort"], "low");
     say(&mut conn, "checked").await;
@@ -1424,7 +1438,7 @@ async fn model_pin_and_last_selection_survive_restarts_but_cycling_does_not() {
     tty.send("\x13").await;
     tty.until_visible("Unpinned model: local/alpha").await;
     assert!(home.load().unwrap().default_model.is_none());
-    tty.send("\x0cbeta").await;
+    tty.send("\x15beta").await;
     tty.until_visible("Model (1/1)").await;
     tty.send("\r").await;
     tty.until_visible("Model: local/beta").await;
@@ -1448,10 +1462,24 @@ async fn model_pin_and_last_selection_survive_restarts_but_cycling_does_not() {
     })
     .await;
     tty.send("\x13").await;
-    tty.until_visible("Default model: local/alpha").await;
+    tty.until_frame("pinned without switching", |frame| {
+        frame.contains("Default model: local/alpha")
+            && frame.contains("★ alpha")
+            && !frame.contains("✓★ alpha")
+    })
+    .await;
     let cfg = home.load().unwrap();
     assert_eq!(cfg.default_model.as_deref(), Some("local/alpha"));
-    assert!(cfg.last_model.is_none());
+    assert_eq!(cfg.last_model.as_deref(), Some("local/beta"));
+    tty.send("\x13").await;
+    tty.until_frame("unpinned without switching", |frame| {
+        frame.contains("Unpinned model: local/alpha") && !frame.contains("★ alpha")
+    })
+    .await;
+    assert_eq!(active(&home).model, "beta");
+    tty.send("\x03").await;
+    tty.until("\x1b[?2026l").await;
+    tty.check_model("local/beta").await;
     tty.send("\x04").await;
     tty.done().await;
 }
@@ -1537,6 +1565,9 @@ async fn picker_prefers_the_named_provider_over_a_proxy_model_id() {
     tty.send("local/test\x13").await;
     tty.until("Default model: local/test").await;
     assert_eq!(active(&home).provider, "local");
+    tty.send("\x03").await;
+    tty.until("\x1b[?2026l").await;
+    tty.check_model("proxy/local/test").await;
     tty.send("/quit\r").await;
     tty.done().await;
 }
@@ -1652,7 +1683,7 @@ async fn picker_reports_broken_config_and_reopens_after_repair() {
     tty.until("Could not load models").await;
     tty.until("\x1b[?2026l").await;
     std::fs::write(path, saved).unwrap();
-    tty.send("\x0c").await;
+    tty.send("\x12").await;
     tty.until_model_row("base", "local").await;
     tty.send("\x1b[27u").await;
     tty.until("draft").await;

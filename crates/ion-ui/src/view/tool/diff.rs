@@ -14,7 +14,7 @@ pub(super) enum Line {
 impl Line {
     pub(super) fn style(self) -> Style {
         match self {
-            Self::Hunk => DIM,
+            Self::Hunk | Self::NoNewline => DIM,
             Self::Addition => ADD,
             Self::Removal => REMOVE,
             _ => Style::default(),
@@ -47,6 +47,14 @@ impl Counts {
             new: count(new)?,
         })
     }
+}
+
+pub(super) fn multiple_files(text: &str) -> bool {
+    let mut parser = Parser::default();
+    text.lines()
+        .filter(|line| parser.parse(line) == Line::FileHeader && line.starts_with("--- "))
+        .nth(1)
+        .is_some()
 }
 
 impl Parser {

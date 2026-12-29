@@ -37,7 +37,7 @@ pub(super) enum Request {
         inherited: Option<Effort>,
     },
     Select {
-        effort: Option<Effort>,
+        effort: Option<Option<Effort>>,
         fast: bool,
     },
     Reload {
@@ -121,7 +121,15 @@ impl Selection {
                 (backend, meta)
             }
         };
-        let effort = if let Request::Reload {
+        let effort = if let Request::Select {
+            effort: Some(None),
+            fast,
+        } = request
+        {
+            // An explicit provider default must survive a saved preference.
+            meta.fast = fast;
+            None
+        } else if let Request::Reload {
             effort,
             model_available,
         } = request
@@ -138,7 +146,7 @@ impl Selection {
         } else {
             let explicit = if let Request::Select { effort, fast } = request {
                 meta.fast = fast;
-                effort
+                effort.flatten()
             } else {
                 opts.tuning.thinking.map(crate::args::Thinking::effort)
             };
@@ -177,6 +185,7 @@ impl Options {
                 .or(cfg.compaction.context_window),
             default_effort: route.and_then(|r| r.default_effort),
             efforts: route.map(Route::efforts),
+            default_fast: route.filter(|r| r.supports_priority()).map(|r| r.fast),
             fast: route.is_some_and(Route::default_fast),
             pricing: route
                 .and_then(Route::effective_pricing)

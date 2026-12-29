@@ -455,13 +455,30 @@ impl TuiHost for Host<'_> {
             .await
             .map(|(selected, _)| selected)
     }
+    fn save_default_model(
+        &self,
+        id: &str,
+        before: Option<&str>,
+    ) -> std::result::Result<(), String> {
+        self.pin_model(id, before)
+    }
+    async fn save_model_speed(
+        &self,
+        session: &Session,
+        model: &ModelRef,
+        fast: bool,
+    ) -> std::result::Result<(), String> {
+        self.save_preference(session, model, routes::Preference::Speed(fast))
+            .await
+    }
     async fn save_model_effort(
         &self,
         session: &Session,
         model: &ModelRef,
         effort: Option<Effort>,
     ) -> std::result::Result<(), String> {
-        self.save_effort(session, model, effort).await
+        self.save_preference(session, model, routes::Preference::Thinking(effort))
+            .await
     }
     async fn sessions(&self, cwd: Option<PathBuf>) -> std::result::Result<SessionRows, String> {
         self.session_rows(cwd).await

@@ -52,7 +52,7 @@ fn pending_wrap_consumes_no_extra_row_or_scroll() {
                 let (mut term, mut out) = start(width, height);
                 let spans = payload(width, len);
                 let before = out.inline_mark();
-                let rows = len.div_ceil(width.into());
+                let rows = (len + 1).div_ceil(width.into());
                 assert_eq!(
                     out.publish(PublicationUnit::Prose(&spans), 1).unwrap(),
                     Some(WriteStatus::Drained)
@@ -68,7 +68,10 @@ fn pending_wrap_consumes_no_extra_row_or_scroll() {
                 assert!(paint.starts_with("\n\n\x1b[?25l\x1b[?7l"));
                 term.drain(&mut out);
                 let expected = spans.iter().map(|s| s.text.as_str()).collect::<String>();
-                assert_eq!(term.logical(), [SHELL, &[expected.as_str()], DOCK].concat());
+                assert_eq!(
+                    term.logical(),
+                    [SHELL, &[format!(" {expected}").as_str()], DOCK].concat()
+                );
                 let scrolls = (SHELL.len() + rows + DOCK.len()).saturating_sub(height.into());
                 assert_eq!(term.history.len(), scrolls);
                 assert_eq!(

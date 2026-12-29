@@ -310,8 +310,11 @@ fn multi_file_diff_distinguishes_headers_from_header_shaped_changes() {
     let edit = kind("edit", ToolStatus::Ok, text);
     let compact = tool::render(&edit, 80, tool::Detail::Inline(true), None).rows;
     assert!(compact[0].text().ends_with("(+2 -2)"));
-    assert_eq!(compact.len(), 8);
-    assert!(!compact.iter().any(|r| r.text().contains("second")));
+    assert_eq!(compact.len(), 12);
+    assert_eq!(compact[1].text(), "  │ --- a/first");
+    assert_eq!(compact[2].text(), "  │ +++ b/first");
+    assert_eq!(compact[6].text(), "  │ --- a/second");
+    assert_eq!(compact[7].text(), "  │ +++ b/second");
     for rows in [
         compact,
         tool::render(&edit, 80, tool::Detail::Expanded, None).rows,
@@ -331,7 +334,7 @@ fn multi_file_diff_distinguishes_headers_from_header_shaped_changes() {
 }
 
 #[test]
-fn history_offsets_include_crlf_and_hidden_no_newline_markers() {
+fn history_offsets_include_crlf_and_visible_no_newline_markers() {
     let text = "@@ -1 +1 @@\r\n-βefore\r\n\\ No newline at end of file\r\n+after\r\n\\ No newline at end of file\r\n--- next\n+++ next";
     let rows = tool::render(
         &kind("edit", ToolStatus::Ok, text),
@@ -340,16 +343,36 @@ fn history_offsets_include_crlf_and_hidden_no_newline_markers() {
         None,
     );
     // Position zero belongs to the tool heading.
-    let visible = ["@@ -1 +1 @@", "-βefore", "+after", "--- next", "+++ next"];
-    assert_eq!(rows.rows.len(), visible.len() + 1);
-    for (i, label) in visible.into_iter().enumerate() {
-        assert_eq!(rows.rows[i + 1].text(), format!("  │ {label}"));
-        assert_eq!(rows.starts[i + 1], 1 + text.find(label).unwrap());
+    assert_eq!(rows.rows.len(), text.lines().count() + 1);
+    let mut at = 1;
+    for (i, raw) in text.split_inclusive('\n').enumerate() {
+        assert_eq!(rows.rows[i + 1].text(), format!("  │ {}", raw.trim_end()));
+        assert_eq!(rows.starts[i + 1], at);
+        at += raw.len();
     }
 }
 
 #[test]
-fn expanded_diffs_hide_missing_newline_metadata_but_not_literal_output() {
+fn compact_and_expanded_diffs_explain_newline_only_edits() {
+    let marker = r"\ No newline at end of file";
+    for body in [
+        format!("-same\n{marker}\n+same"),
+        format!("-same\n+same\n{marker}"),
+    ] {
+        let edit = kind("edit", ToolStatus::Ok, &format!("@@ -1 +1 @@\n{body}"));
+        for detail in [tool::Detail::Inline(true), tool::Detail::Expanded] {
+            let rows = tool::render(&edit, 80, detail, None).rows;
+            assert!(rows[0].text().ends_with("(+1 -1)"));
+            assert_eq!(
+                rows[2..].iter().map(|r| r.text()).collect::<Vec<_>>(),
+                body.lines().map(|s| format!("  │ {s}")).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
+fn expanded_diffs_and_literal_output_preserve_missing_newline_metadata() {
     let marker = r"\ No newline at end of file";
     let text = format!("@@ -1 +1 @@\n-old\n{marker}\n+new\n{marker}");
     for name in ["edit", "write", "bash"] {
@@ -360,10 +383,7 @@ fn expanded_diffs_hide_missing_newline_metadata_but_not_literal_output() {
             None,
         )
         .rows;
-        assert_eq!(
-            rows.iter().filter(|r| r.text().contains(marker)).count(),
-            if name == "bash" { 2 } else { 0 }
-        );
+        assert_eq!(rows.iter().filter(|r| r.text().contains(marker)).count(), 2);
         assert!(rows.iter().any(|r| r.text().ends_with("+new")));
     }
 }

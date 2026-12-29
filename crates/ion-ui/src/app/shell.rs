@@ -93,6 +93,29 @@ mod tests {
     }
 
     #[test]
+    fn retyping_a_recalled_prompt_prefix_never_executes_it() {
+        for text in ["!echo hello", "/quit"] {
+            let mut app = TuiApp::new(80, 24);
+            app.ui.composer.remember_prompt(text.into()).unwrap();
+            app.key(Key::Up);
+            app.key(Key::Home);
+            app.key(Key::Delete);
+            app.key(Key::Char(text.chars().next().unwrap()));
+            assert!(app.ui.composer.previewing());
+            app.key(Key::End);
+            app.key(Key::Char('?'));
+            app.key(Key::Enter);
+            assert_eq!(
+                app.next_action(),
+                Some(Action::Submit {
+                    intent: Intent::Start,
+                    text: format!("{text}?"),
+                })
+            );
+        }
+    }
+
+    #[test]
     fn recalled_literal_bang_prompt_is_not_a_shell_command() {
         let mut app = TuiApp::new(80, 24);
         app.ui

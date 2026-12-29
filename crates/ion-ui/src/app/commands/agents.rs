@@ -82,7 +82,7 @@ impl TuiApp {
             ));
         }
         let active = self.session.snapshot.peer().unwrap_or("ion");
-        self.open_menu(MenuScreen::Agents, rows, Some(Choice::Agent(active.into())));
+        self.push_menu(MenuScreen::Agents, rows, Some(Choice::Agent(active.into())));
         Ok(())
     }
 
@@ -120,7 +120,7 @@ impl TuiApp {
                     id: format!("{peer}/{}", settings.model.model.0),
                     owner: settings.peer_id.clone(),
                     options: crate::ModelOptions {
-                        effort: settings.effort,
+                        effort: Some(settings.effort),
                         ..Default::default()
                     },
                 };

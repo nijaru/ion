@@ -48,6 +48,7 @@ enum Kind {
     Agent,
     Model,
     Scoped,
+    Speed,
     Thinking,
     Settings,
     Providers,
@@ -93,6 +94,12 @@ impl Command {
             "/thinking",
             "Choose thinking effort or set a model default",
             true,
+        ),
+        Self::new(
+            Kind::Speed,
+            "/speed",
+            "Choose speed or set a model default",
+            false,
         ),
         Self::new(Kind::Settings, "/settings", "Change preferences", false),
         Self::new(Kind::Resume, "/resume", "Browse saved sessions", false),
@@ -205,6 +212,7 @@ pub(super) enum Choice {
     ModelProvider(Option<String>),
     Pick(models::Pick),
     Thinking(Option<Effort>),
+    Speed(bool),
     Session(crate::SessionTarget),
     Stay,
     Discard(Option<crate::SessionTarget>),
@@ -429,6 +437,7 @@ impl TuiApp {
                 return;
             }
             Kind::Model => Action::FindModel(args),
+            Kind::Speed => return self.speed_menu(),
             Kind::Thinking if args.is_empty() => return self.thinking_menu(),
             Kind::Thinking if !self.can_think() => return,
             Kind::Thinking => {
@@ -597,6 +606,10 @@ impl TuiApp {
             .settings
             .as_ref()
             .and_then(|s| s.effort);
+        if self.session.snapshot.meta.levels().next().is_none() {
+            self.ui.status = Some("This model has no configurable thinking levels".into());
+            return;
+        }
         let rows = thinking_rows(self.session.snapshot.meta);
         self.open_menu(MenuScreen::Thinking, rows, Some(Choice::Thinking(active)));
     }

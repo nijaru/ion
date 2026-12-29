@@ -17,6 +17,74 @@ fn row(frame: &Frame, y: u16) -> String {
 }
 
 #[test]
+fn changes_keeps_adjacent_commands_and_revision_on_a_second_phone_hint() {
+    let mut app = TuiApp::new(48, 20);
+    let id = |n| ion_session::ItemId {
+        seq: ion_session::Seq(n),
+        sub: 0,
+    };
+    app.open_menu(
+        MenuScreen::Changes,
+        vec![crate::PickerRow {
+            id: Choice::PublishedChange {
+                id: id(2),
+                before: Some(id(1)),
+                after: Some(id(3)),
+            },
+            label: "file.rs".into(),
+            available: true,
+        }],
+        None,
+    );
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert_eq!(layout.footer.len(), 2);
+    assert!(row(&frame, layout.footer.start).contains("Enter inspect"));
+    assert!(row(&frame, layout.footer.start + 1).contains("← before  → after  Ctrl+R revise"));
+}
+
+#[test]
+fn highlighted_model_ids_use_available_width_or_wrap_in_full() {
+    for (w, n) in [(48, 28), (100, 28), (100, 55)] {
+        let mut app = TuiApp::new(w, 20);
+        let ids = ["red", "blue"].map(|v| format!("lab/{}-{v}-{}", "a".repeat(n), "b".repeat(n)));
+        let rows = ids
+            .iter()
+            .map(|id| crate::PickerRow {
+                id: Choice::Model(id.clone()),
+                label: id.clone(),
+                available: true,
+            })
+            .collect();
+        app.open_menu(MenuScreen::Models(Default::default()), rows, None);
+        for id in &ids {
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let Body::Picker {
+                list, description, ..
+            } = layout.dock.unwrap().body
+            else {
+                panic!()
+            };
+            let selected = list
+                .map(|y| row(&frame, y))
+                .find(|s| s.contains('›'))
+                .unwrap();
+            if w == 100 && n == 28 {
+                assert!(selected.contains(&id[4..]), "{selected}");
+            } else {
+                assert!(selected.contains('…'), "{selected}");
+                let detail: String = description
+                    .map(|y| row(&frame, y).trim().to_owned())
+                    .collect();
+                assert_eq!(&detail, id);
+            }
+            app.key(Key::Down);
+        }
+    }
+}
+
+#[test]
 fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
     let mut help = TuiApp::new(38, 12);
     help.ui.composer.insert("/help");
@@ -640,11 +708,9 @@ fn model_save_requires_a_painted_enabled_match_and_hints_follow_the_filter() {
     feed(&mut app, b"\x13");
     assert_eq!(
         app.next_action(),
-        Some(crate::Action::Model {
+        Some(crate::Action::SaveDefaultModel {
             id: "local/two".into(),
-            fast: None,
-            effort: None,
-            save: crate::ModelSave::Pin,
+            before: None,
         })
     );
 }
@@ -1321,6 +1387,16 @@ fn pending_message_wraps_once_and_leaves_the_composer_separate() {
 }
 
 #[test]
+fn queue_preview_marks_a_word_cut_off_after_a_full_line() {
+    let mut app = TuiApp::new(48, 20);
+    app.activate(TurnId(1));
+    let word = "x".repeat(48 - 2 - "Steer: ".len());
+    app.queue_prompt(format!("{word} hidden"), false);
+    app.queue_prompt("next".into(), false);
+    assert!(app.status_rows(6, true)[0].text().ends_with('…'));
+}
+
+#[test]
 fn phone_previews_and_status_wrap_at_word_boundaries() {
     let mut app = TuiApp::new(32, 20);
     app.activate(TurnId(1));
@@ -1977,6 +2053,7 @@ fn streaming_reply_keeps_its_separator_when_committed() {
             .find(|&y| row(&streamed, y).trim() == "Reply")
             .unwrap();
         assert!(row(&streamed, reply - 1).trim().is_empty());
+        assert_eq!(row(&streamed, reply).trim_end(), " Reply");
         if mode == Mode::Viewer {
             assert!(row(&streamed, reply - 2).contains("tool output"));
         } else if mode == Mode::Fullscreen {
@@ -2014,7 +2091,7 @@ fn streaming_reply_keeps_its_separator_when_committed() {
             assert!(tool.contains('•') && tool.contains("Bash"), "{rows:?}");
             assert!(!blank.contains("Reply") && blank.is_ascii(), "{rows:?}");
             let (_, reply) = ansi.rsplit_once("\x1b[?25l\x1b[?7l\x1b[0m").unwrap();
-            assert!(reply.contains("\x1b[?7hReply\r\n"), "{reply:?}");
+            assert!(reply.contains("\x1b[?7h Reply\r\n"), "{reply:?}");
         } else {
             let frame = out.shadow().unwrap();
             for y in reply - 2..=reply {
@@ -2076,7 +2153,7 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
 
 #[test]
 fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcuts() {
-    let exact = "openai-codex/gpt-6.3-astra · high · unpin default";
+    let exact = "openai-codex/gpt-6.3-astra · high";
     let exact_width = width(exact, 100) as u16 + 4; // margins and marker
     for (w, h) in [(40, 12), (40, 17), (exact_width, 17), (48, 17), (55, 17)] {
         let mut app = TuiApp::new(w, h);
@@ -2107,9 +2184,9 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
                         .into_iter()
                         .collect(),
                     ),
+                    default_fast: Some(false),
                     ..Default::default()
                 }),
-                priority: true,
                 ..Default::default()
             },
         );
@@ -2168,11 +2245,9 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
         );
         app.step(TermEvent::Key(Key::End), None).unwrap();
         app.render(Instant::now(), &mut out).unwrap();
-        app.step(TermEvent::Key(Key::Ctrl('s')), None).unwrap();
+        app.step(TermEvent::Key(Key::Enter), None).unwrap();
         app.render(Instant::now(), &mut out).unwrap();
         let frame = out.shadow().unwrap();
-        let screen = (0..h).map(|y| row(frame, y)).collect::<Vec<_>>().join("\n");
-        assert!(screen.contains("unpin default"), "{w}x{h}:\n{screen}");
         let layout = app.dock_layout();
         if w == exact_width {
             let Body::Picker { description, .. } = layout.dock.unwrap().body else {
@@ -2188,7 +2263,9 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
             .collect::<Vec<_>>()
             .join(" ");
         assert!(
-            hints.contains("Enter unpin") && !hints.contains("Ctrl+S") && hints.contains("Esc"),
+            hints.contains("Enter select")
+                && hints.contains("Ctrl+S unpin")
+                && hints.contains("Esc"),
             "{w}x{h}: {hints}"
         );
     }

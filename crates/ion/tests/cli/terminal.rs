@@ -969,7 +969,7 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     assert_eq!(active(&home).model, "initial");
     tty.send("\x1b[27u").await;
     tty.until_visible("Thinking (").await;
-    tty.send("\x13").await;
+    tty.send("\r").await;
     tty.until_frame("aligned speed choices", |frame| {
         let column = |name: &str, description: &str| {
             frame
@@ -985,14 +985,21 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     })
     .await;
     tty.send("\x1b[B\r").await;
-    tty.until("Default model: openai-codex/gpt-6.2-sol").await;
+    tty.until_visible("Model: openai-codex/gpt-6.2-sol · fast")
+        .await;
+    assert_eq!(active(&home).model, "initial");
+    tty.send("\x0c").await;
+    tty.until_visible("› ✓  gpt-6.2-sol").await;
+    tty.send("\x13").await;
+    tty.until_visible("Default model: openai-codex/gpt-6.2-sol")
+        .await;
     assert_eq!(active(&home).default_effort, Some(Effort::Max));
     assert!(active(&home).fast);
     let route = active(&home);
     assert_eq!(route.provider, "openai-codex");
     assert_eq!(route.effective_context_window(), Some(500_000));
     assert_eq!(route.effective_pricing(), None);
-    tty.send("\x0c6.3-astra").await;
+    tty.send("6.3-astra").await;
     tty.until_model_row("gpt-6.3-astra", "openai").await;
     tty.send("\x03\x0cgemini").await;
     tty.until_model_row("gemini-4-neon", "google").await;
@@ -1023,6 +1030,21 @@ async fn model_search_explains_offline_routes_and_reflects_login() {
     tty.send("\x1b[A\r").await;
     tty.until_visible("Model: openai-codex/gpt-6.2-sol").await;
     assert!(!active(&home).fast);
+    tty.send("/speed\r").await;
+    tty.until_visible("› standard").await;
+    tty.send("\x1b[B\x13").await;
+    tty.until_frame("saved speed is not the active tier", |s| {
+        s.contains("Default speed saved")
+            && s.lines().any(|l| l.contains("standard") && l.contains('✓'))
+    })
+    .await;
+    assert!(active(&home).fast);
+    tty.send("\x1b[27u/speed\r").await;
+    tty.until_visible("› standard").await;
+    tty.send("\r").await;
+    tty.until_visible("Model: openai-codex/gpt-6.2-sol").await;
+    assert!(active(&home).fast);
+    assert_eq!(active(&home).default_effort, Some(Effort::Max));
     tty.send("\x04").await;
     tty.done().await;
 }

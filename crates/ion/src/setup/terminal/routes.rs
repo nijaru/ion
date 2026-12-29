@@ -20,25 +20,15 @@ struct Picked {
     env: Option<String>,
 }
 
-fn remember_id(cfg: &mut Config, id: &str, save: ModelSave) -> Result<()> {
-    match save {
-        ModelSave::Pin => {
-            cfg.default_model = Some(id.into());
-            cfg.last_model = None;
-        }
-        ModelSave::Unpin => {
-            if cfg.default_model.as_deref() != Some(id) {
-                return Err(input("pinned model changed during selection").into());
-            }
-            cfg.default_model = None;
-        }
-        ModelSave::Temporary => return Ok(()),
-        ModelSave::Remember => {}
-    }
-    if cfg.default_model.is_none() {
+fn remember_id(cfg: &mut Config, id: &str, save: ModelSave) {
+    if save == ModelSave::Remember && cfg.default_model.is_none() {
         cfg.last_model = Some(id.into());
     }
-    Ok(())
+}
+
+pub(super) enum Preference {
+    Thinking(Option<Effort>),
+    Speed(bool),
 }
 
 impl Setup {
@@ -92,6 +82,38 @@ impl Host<'_> {
         peer::meta(cfg, id, catalog.as_deref())
     }
 
+    pub(super) fn pin_model(
+        &self,
+        id: &str,
+        before: Option<&str>,
+    ) -> std::result::Result<(), String> {
+        self.setup
+            .home
+            .update_config(|cfg| -> Result<()> {
+                if cfg.default_model.as_deref() != before {
+                    return Err(input("Pinned model changed; reopen /model").into());
+                }
+                if before == Some(id) {
+                    cfg.default_model = None;
+                    return Ok(());
+                }
+                let (p, m) = id
+                    .split_once('/')
+                    .ok_or_else(|| input("Expected provider/model"))?;
+                // A discovered connection must be resolvable at the next launch.
+                if let Some(route) = self.route_in(cfg, p, m) {
+                    cfg.update_route(route);
+                } else if peer::provider(cfg, p).is_none() {
+                    return Err(input(format!("Unknown route {id}")).into());
+                }
+                // Pinning is not a selection. Keep the previous last_model
+                // so removing this pin restores the previous startup choice.
+                cfg.default_model = Some(id.into());
+                Ok(())
+            })
+            .map_err(|e| e.to_string())
+    }
+
     fn remember_peer(
         &self,
         peer: &AcpProvider,
@@ -108,7 +130,7 @@ impl Host<'_> {
                 {
                     return Err(input("ACP model settings changed; /reload before saving").into());
                 }
-                remember_id(cfg, id, save)?;
+                remember_id(cfg, id, save);
                 cfg.set_acp_effort(id, effort);
                 Ok(())
             })
@@ -130,12 +152,12 @@ impl Host<'_> {
                     return Err(input("route changed during selection").into());
                 }
                 if options.save != ModelSave::Temporary {
-                    selected.default_effort = options.effort.or(selected.default_effort);
+                    selected.default_effort = options.effort.flatten().or(selected.default_effort);
                     if let Some(fast) = options.fast {
                         selected.fast = fast;
                     }
                     let id = format!("{}/{}", selected.provider, selected.model);
-                    remember_id(cfg, &id, options.save)?;
+                    remember_id(cfg, &id, options.save);
                 }
                 cfg.update_route(selected.clone());
                 Ok(())
@@ -209,7 +231,7 @@ impl Host<'_> {
                 id,
                 options.save,
                 meta.default_effort,
-                options.effort.or(meta.default_effort),
+                options.effort.flatten().or(meta.default_effort),
             ),
             Source::Native(_, None) => Ok(()),
         }
@@ -311,7 +333,11 @@ impl Host<'_> {
             match remembered {
                 Ok(()) => {
                     if save != ModelSave::Temporary {
-                        selected.meta.default_effort = effort.or(selected.meta.default_effort);
+                        selected.meta.default_effort =
+                            effort.flatten().or(selected.meta.default_effort);
+                        if selected.meta.default_fast.is_some() {
+                            selected.meta.default_fast = Some(selected.meta.fast);
+                        }
                     }
                     if let Err(err) = self.refresh_subagent(session).await {
                         selected.warnings.push(err);
@@ -337,15 +363,18 @@ impl Host<'_> {
         Ok((selected, env))
     }
 
-    pub(super) async fn save_effort(
+    pub(super) async fn save_preference(
         &self,
         session: &Session,
         model: &ModelRef,
-        effort: Option<Effort>,
+        preference: Preference,
     ) -> std::result::Result<(), String> {
         let (provider, id) = (&model.provider.0, &model.model.0);
         let cfg = self.scope.borrow().current().cfg.clone();
         if let Some(peer) = peer::provider(&cfg, provider) {
+            let Preference::Thinking(effort) = preference else {
+                return Err("Speed tiers are unavailable".into());
+            };
             let key = route_id(model);
             let meta = self.peer_meta(&cfg, &peer, &key);
             return self.remember_peer(
@@ -370,13 +399,26 @@ impl Host<'_> {
                 // the config lock before replacing another session's preference.
                 if route.connection() != accepted.connection()
                     || route.enabled_efforts != accepted.enabled_efforts
-                    || (route.default_effort != accepted.default_effort
-                        && route.default_effort != effort)
+                    || match preference {
+                        Preference::Thinking(effort) => {
+                            route.default_effort != accepted.default_effort
+                                && route.default_effort != effort
+                        }
+                        Preference::Speed(fast) => {
+                            route.fast != accepted.fast && route.fast != fast
+                        }
+                    }
                 {
                     return Err(input("Model settings changed; /reload before saving").into());
                 }
-                check_effort(Some(&route), effort)?;
-                route.default_effort = effort;
+                match preference {
+                    Preference::Thinking(effort) => {
+                        check_effort(Some(&route), effort)?;
+                        route.default_effort = effort;
+                    }
+                    Preference::Speed(fast) if route.supports_priority() => route.fast = fast,
+                    Preference::Speed(_) => return Err(input("Speed tiers are unavailable").into()),
+                }
                 cfg.update_route(route.clone());
                 Ok(route)
             })
@@ -384,6 +426,6 @@ impl Host<'_> {
         self.scope.borrow_mut().saved_preferences(&saved);
         self.refresh_subagent(session)
             .await
-            .map_err(|err| format!("Thinking preference saved, but {err}"))
+            .map_err(|err| format!("Model preference saved, but {err}"))
     }
 }

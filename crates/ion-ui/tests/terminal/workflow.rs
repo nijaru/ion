@@ -31,6 +31,7 @@ impl TuiHost for &Host<'_> {
         self.scans.borrow_mut().push(cwd.clone());
         let name = cwd.file_name().unwrap().to_str().unwrap();
         if name == "initial" {
+            std::fs::write(cwd.join("scan-started"), []).unwrap();
             return std::future::pending().await;
         }
         ion_harness::FileMatches {
@@ -228,7 +229,15 @@ fn slash_workflow_uses_live_pickers_and_quits_during_a_turn() {
     pty.send("\x1b[27u");
     pty.wait_for("\x1b[?2026l");
     pty.send("@old");
-    pty.wait_for("@old");
+    pty.wait_visible("@old");
+    // A painted draft doesn't mean discovery has been polled. Exercise
+    // cancellation of an in-flight scan, not cancellation before it starts.
+    let started = pty.home.path().join("initial/scan-started");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "initial scan did not start");
+        thread::sleep(Duration::from_millis(5));
+    }
     pty.send("\x03");
     pty.wait_visible("Draft cleared · Ctrl+- to undo");
     pty.send("/recover\r");

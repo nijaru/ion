@@ -180,7 +180,7 @@ async fn cached_favorites_reorder_and_select_a_variant_only_family() {
     tty.until_visible("Alt+↑↓ reorder").await;
     tty.send("\x1b[1;3B").await;
     tty.until_frame("active peer stays first after reordering", |s| {
-        s.contains("Model (1/4)") && s.contains("Selection saved")
+        s.contains("Model (1/4)") && s.contains("Favorites reordered")
     })
     .await;
     assert_eq!(
@@ -224,6 +224,11 @@ async fn providers_browse_switch_in_place_cancel_and_preserve_draft() {
     tty.until_model_row("one", "lab").await;
     tty.send("one\x13").await;
     tty.until_visible("Default model: lab/one").await;
+    assert!(peer.messages("session/prompt").is_empty());
+    tty.send("\r").await;
+    tty.until_visible("Thinking (").await;
+    tty.send("\r").await;
+    tty.until_visible("Model: lab/one").await;
     tty.send("first\r").await;
     tty.until_idle("one:low finished").await;
     tty.send("/model lab/two:high\r").await;
