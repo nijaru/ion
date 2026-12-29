@@ -245,7 +245,9 @@ impl TuiApp {
     }
 
     fn pending_batch(&self, batch: &[Item]) -> bool {
-        self.session.active.is_some()
+        // A replay page can end between siblings even when the turn is idle.
+        (self.session.active.is_some()
+            || self.session.transcript.rev() < self.session.replay_through)
             && self.session.next_item + batch.len() == self.session.transcript.items().len()
             && self.session.transcript.has_pending_tools()
     }

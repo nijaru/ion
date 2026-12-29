@@ -547,6 +547,7 @@ mod tests {
     fn cached_groups_keep_thinking_visibility_and_tool_neighbors() {
         let tool = |name: &str| ItemKind::Tool {
             evidence: Default::default(),
+            occ: None,
             call_id: name.into(),
             tool: name.into(),
             operator: false,

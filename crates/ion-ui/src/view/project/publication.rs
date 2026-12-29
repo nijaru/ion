@@ -222,7 +222,10 @@ fn render(
         unreachable!("only tools publish in groups")
     };
     out.push(tool::group_head(items, w, None), 0);
-    for (i, (item, preview)) in items.iter().zip(previews).enumerate() {
+    let mut order = tool::BranchOrder::default();
+    for i in 0..items.len() {
+        let source = order.source(items, i);
+        let (item, preview) = (&items[source], &previews[source]);
         let branch = Detail::Branch {
             last: i + 1 == items.len(),
             diffs,

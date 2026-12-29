@@ -574,6 +574,61 @@ fn tool_target_remains_searchable_after_settlement_and_resize() {
 }
 
 #[test]
+fn grouped_slots_preserve_interleaving_and_anchor_the_actual_result() {
+    use ion_session::{ItemKind, OccurrenceId, Seq};
+
+    let result = |seq, name: &str, origin: Option<(u64, u16)>| {
+        let mut tool = kind("subagent", ToolStatus::Ok, "");
+        let ItemKind::Tool { occ, target, .. } = &mut tool else {
+            unreachable!()
+        };
+        *occ = origin.map(|(seq, idx)| OccurrenceId { seq: Seq(seq), idx });
+        *target = Some(name.into());
+        item(seq, tool)
+    };
+    let items = [
+        result(10, "D", Some((1, 3))),
+        result(11, "C", Some((1, 2))),
+        result(12, "report", None),
+        result(13, "B", Some((1, 1))),
+        result(14, "A", Some((1, 0))),
+        result(15, "F", Some((2, 1))),
+        result(16, "E", Some((2, 0))),
+    ];
+    let mut view = Viewport::default();
+    view.set_geometry(80, false, false, ToolDisplay::default());
+    let labels = |view: &mut Viewport| {
+        view.snapshot(&items, [], 30)
+            .iter()
+            .filter_map(|row| {
+                row.text()
+                    .split_once("Subagent ")
+                    .map(|(_, name)| name.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&mut view), ["C", "D", "report", "A", "B", "E", "F"]);
+    view.scroll_items(&items, 0, 1, -3);
+    assert_eq!(view.snapshot(&items, [], 1)[0].text(), "├ Subagent A");
+    assert!(matches!(view.anchor(), Some(crate::Anchor::Item { id, .. }) if id == items[4].id));
+    view.set_history_geometry(80, false);
+    assert_eq!(labels(&mut view)[0], "A");
+    view.follow();
+    let chronological = ["D", "C", "report", "B", "A", "F", "E"];
+    assert_eq!(labels(&mut view), chronological);
+    view.set_geometry(
+        80,
+        false,
+        false,
+        ToolDisplay {
+            grouped: false,
+            ..Default::default()
+        },
+    );
+    assert_eq!(labels(&mut view), chronological);
+}
+
+#[test]
 fn single_completed_tool_is_one_row_and_becomes_a_connected_group() {
     let mut read = kind("read", ToolStatus::Ok, "contents");
     if let ion_session::ItemKind::Tool { target, .. } = &mut read {

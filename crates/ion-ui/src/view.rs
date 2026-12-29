@@ -186,21 +186,24 @@ pub struct Viewport {
     tool_display: ToolDisplay,
     pub(crate) artifacts: Artifacts,
     pub(crate) open_batch: Option<tool::OpenBatch>,
+    order: tool::BranchOrder,
 }
 
 impl Viewport {
     pub(crate) fn observe_batch(&mut self, transcript: &ion_session::Transcript) {
-        if !transcript.has_pending_tools() {
+        let items = transcript.items();
+        let Some(item) = items.last().filter(|_| transcript.has_pending_tools()) else {
             self.open_batch = None;
-        } else if let Some(item) = transcript.items().last()
-            && matches!(item.kind, ion_session::ItemKind::Assistant(_))
-            && self
-                .open_batch
-                .as_ref()
-                .is_none_or(|batch| batch.seq != item.id.seq)
+            return;
+        };
+        if let Some(batch) = &self.open_batch
+            && (batch.seq == item.id.seq || batch.index(item).is_some())
         {
-            self.open_batch = tool::OpenBatch::declared(item, transcript.items().len());
+            return;
         }
+        // Reports and nested publications break the run. Don't merge live
+        // rows across them just because they, too, render as tools.
+        self.open_batch = tool::OpenBatch::declared(item, items.len());
     }
 
     pub fn anchor(&self) -> Option<Anchor> {
@@ -256,11 +259,6 @@ impl Viewport {
         id: ItemId,
         live: &LiveRows,
     ) {
-        if let Some(batch) = &mut self.open_batch
-            && batch.seq == occ.seq
-        {
-            batch.completed.insert(id, occ.idx);
-        }
         if !self.at_hit {
             self.position.commit_tool(occ, id, live);
         }
@@ -294,6 +292,7 @@ impl Viewport {
             self.session = Some(session.clone());
             self.cache = Cache::default();
             self.groups.clear();
+            self.order = tool::BranchOrder::default();
             self.artifacts = Artifacts::default();
             self.artifact_version += 1;
             self.parked = Position::default();
@@ -378,7 +377,8 @@ impl Viewport {
             if room == 0 {
                 break;
             }
-            let mut layout = self.layout(items, i).tail(&items[i], room);
+            let item = self.display_item(items, i);
+            let mut layout = self.layout(items, i).tail(item, room);
             if expanded && evidence(&items[i]) {
                 if room < EVIDENCE_ROWS && latest == Some(i) && layout.rows.len() > room {
                     break;
@@ -419,7 +419,8 @@ impl Viewport {
             window.hold = Some(start);
         }
         for (i, layout, skip) in held.into_iter().rev().filter(|(i, _, _)| *i >= start) {
-            if let Some(req) = self.detail(items, i).request(&items[i]) {
+            let item = self.display_item(items, i);
+            if let Some(req) = self.detail(items, i).request(item) {
                 window.requests.push(req);
             }
             window.height += layout.rows.len() - skip;
@@ -452,7 +453,7 @@ impl Viewport {
                 && project::batch_member(&items[first - 1]);
             let mut remaining = limit - usize::from(omitted);
             let previews = (first..=i).map(|index| {
-                let item = &items[index];
+                let item = self.display_item(items, index);
                 if let Some(req) = Detail::Preview.request(item) {
                     window.requests.push(req);
                 }
@@ -591,7 +592,8 @@ impl Viewport {
             return;
         };
         let mut left = h;
-        for (j, item) in items.iter().enumerate().skip(i) {
+        for j in i..items.len() {
+            let item = self.display_item(items, j);
             let layout = first.take().unwrap_or_else(|| self.layout(items, j));
             if let Some(a) = self.detail(items, j).request(item) {
                 self.artifacts.request(a);
@@ -667,9 +669,24 @@ impl Viewport {
         }
     }
 
+    // Traversal uses display slots. Anchors, artifacts and cache keys belong to
+    // the result occupying the slot. History and search stay chronological.
+    fn ordered(&self) -> bool {
+        self.tool_display.grouped && self.geometry.1 != Some(Detail::History)
+    }
+
+    fn display_item<'a>(&mut self, items: &'a [Item], slot: usize) -> &'a Item {
+        let source = if self.ordered() {
+            self.order.source(items, slot)
+        } else {
+            slot
+        };
+        &items[source]
+    }
+
     fn layout(&mut self, items: &[Item], i: usize) -> Projection {
         let (w, _, thinking) = self.geometry;
-        let item = &items[i];
+        let item = self.display_item(items, i);
         let Some(group) = self.group(item) else {
             return Projection::Ready(Arc::default());
         };
@@ -789,10 +806,15 @@ impl Viewport {
                 source,
                 sub_row,
             } => {
-                let i = items.binary_search_by_key(&id, |item| item.id).ok()?;
+                let index = items.binary_search_by_key(&id, |item| item.id).ok()?;
+                let i = if self.ordered() {
+                    self.order.slot(items, index)?
+                } else {
+                    index
+                };
                 let layout = self.layout(items, i);
                 Some(Cursor {
-                    at: (i, layout.row_at(&items[i], source, sub_row)),
+                    at: (i, layout.row_at(&items[index], source, sub_row)),
                     layout: Some(layout),
                 })
             }

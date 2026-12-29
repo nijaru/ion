@@ -27,6 +27,9 @@ pub enum ItemKind {
     },
     Assistant(Message),
     Tool {
+        /// Declared call behind a primary result. Progress, reports and nested
+        /// publications have their own chronology, not a slot in that batch.
+        occ: Option<OccurrenceId>,
         call_id: String,
         evidence: crate::ToolEvidence,
         tool: String,
@@ -413,6 +416,7 @@ impl Transcript {
                 } = update
                 {
                     Some(ItemKind::Tool {
+                        occ: None,
                         call_id: id.clone(),
                         tool: tool.clone(),
                         operator: false,
@@ -492,6 +496,7 @@ impl Transcript {
                 }
                 let children = self.pending_children.remove(occ).unwrap_or_default();
                 Some(ItemKind::Tool {
+                    occ: Some(*occ),
                     call_id: call_id.clone(),
                     evidence: evidence.clone(),
                     tool: tool.clone(),
@@ -584,6 +589,7 @@ impl Transcript {
                     // A child publication owns a separate artifact and result
                     // revision. A wrapper can fail, omit it, or never return.
                     (!evidence.published().is_empty()).then(|| ItemKind::Tool {
+                        occ: None,
                         call_id: format!("child:{}", occ.seq.0),
                         evidence: evidence.clone(),
                         tool: call.tool.clone(),
@@ -621,6 +627,7 @@ impl Transcript {
                     .and_then(|p| p.text())
                     .unwrap_or_default();
                 Some(ItemKind::Tool {
+                    occ: None,
                     call_id: run.clone(),
                     evidence: Default::default(),
                     tool: report

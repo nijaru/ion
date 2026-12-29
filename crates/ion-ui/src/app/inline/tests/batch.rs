@@ -57,7 +57,11 @@ fn live_batch_completions_replace_the_declared_branch_in_place() {
         app.render(now, &mut out).unwrap();
         children(&mut app, 6);
         let mut top = None;
-        for idx in [1, 4, 5, 0, 3, 2] {
+        let order = [1, 4, 5, 0, 3, 2];
+        for done in 0..=order.len() {
+            if done > 0 {
+                tool(&mut app, 1, order[done - 1] + 1, "subagent");
+            }
             now += Duration::from_millis(100);
             app.render(now, &mut out).unwrap();
             let rows = term.rows();
@@ -66,7 +70,9 @@ fn live_batch_completions_replace_the_declared_branch_in_place() {
                 .map(|s| s.trim())
                 .collect::<Vec<_>>();
             let at = screen.iter().position(|s| *s == "• 6 subagents").unwrap();
-            assert_eq!(at, *top.get_or_insert(at));
+            if done < order.len() {
+                assert_eq!(at, *top.get_or_insert(at));
+            }
             assert_eq!(
                 &screen[at + 1..at + 7],
                 &[
@@ -77,11 +83,72 @@ fn live_batch_completions_replace_the_declared_branch_in_place() {
                     "├ Subagent Ember",
                     "└ Subagent Fjord",
                 ],
-                "{mode:?}, before {idx}"
+                "{mode:?}, {done} completed"
             );
             assert_eq!(screen.iter().filter(|s| s.contains("Subagent")).count(), 6);
-            tool(&mut app, 1, idx + 1, "subagent");
         }
+    }
+}
+
+#[test]
+fn paged_replay_orders_branches_but_changes_keeps_publication_ids() {
+    let mut app = TuiApp::new(100, 32);
+    let term = Terminal(vt100::Parser::new(32, 100, 128).into());
+    let mut out = ShadowDiff::new(&term);
+    let now = Instant::now();
+    app.render(now, &mut out).unwrap();
+    app.session.replay_through = Seq(3);
+    let mut record = batch_record(TURN, &["write", "write"]);
+    let Entry::AssistantCommitted { facts, msg, .. } = &mut record.entry else {
+        unreachable!()
+    };
+    *facts = ["a.rs", "b.rs"].map(|s| ToolFacts::Label(s.into())).into();
+    for part in &mut msg.parts {
+        if let ion_ai::ContentPart::ToolCall { id, .. } = part {
+            *id = "same".into();
+        }
+    }
+    app.committed(&record, true, &());
+    for (seq, idx, path) in [(2, 1, "b.rs"), (3, 0, "a.rs")] {
+        let result = Record {
+            seq: Seq(seq),
+            entry: Entry::ToolResult {
+                turn: TURN,
+                occ: OccurrenceId { seq: Seq(1), idx },
+                call_id: "same".into(),
+                tool: "write".into(),
+                status: ToolStatus::Ok,
+                model_view: String::new(),
+                evidence: ion_session::ToolEvidence::publication(vec![path.into()]),
+                artifact: None,
+                compact: None,
+                scratch: None,
+                images: vec![],
+            },
+        };
+        app.committed(&result, true, &());
+        app.render(now + Duration::from_millis(100 * seq), &mut out)
+            .unwrap();
+        if seq == 2 {
+            assert_eq!(app.session.next_item, 1, "partial group entered scrollback");
+        }
+    }
+    let rows = term.rows();
+    let writes: Vec<_> = rows
+        .iter()
+        .filter(|s| s.contains("Write "))
+        .map(|s| s.trim())
+        .collect();
+    assert_eq!(writes, ["├ Write a.rs", "└ Write b.rs"]);
+    app.review_changes();
+    let changes = &app.session.menu.as_ref().unwrap().all_rows;
+    assert_eq!(changes.len(), 2);
+    for (change, seq, path) in [(&changes[0], 3, "a.rs"), (&changes[1], 2, "b.rs")] {
+        let crate::app::commands::Choice::PublishedChange { id, .. } = change.id else {
+            unreachable!()
+        };
+        assert_eq!(id.seq, Seq(seq));
+        assert_eq!(app.transcript().change_paths(id).unwrap(), [path]);
     }
 }
 

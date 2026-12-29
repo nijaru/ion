@@ -14,7 +14,8 @@ impl Viewport {
         let mut cursor = self.start(items, n).or_else(|| self.tail(items, n, h))?;
         let (i, row) = cursor.at;
         let mut left = h;
-        for (j, item) in items.iter().enumerate().skip(i) {
+        for j in i..items.len() {
+            let item = self.display_item(items, j);
             let layout = cursor
                 .layout
                 .take()
@@ -84,7 +85,8 @@ impl Viewport {
     pub(super) fn position(&mut self, items: &[Item], at: (usize, usize), tail: (usize, usize)) {
         let anchor = if at >= tail {
             None
-        } else if let Some(item) = items.get(at.0) {
+        } else if at.0 < items.len() {
+            let item = self.display_item(items, at.0);
             self.layout(items, at.0).anchor(item, at.1)
         } else {
             Some(Anchor::LiveTail { row: at.1 })

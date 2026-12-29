@@ -813,6 +813,60 @@ fn summarize_diff<'a>(
     (rows, extra)
 }
 
+fn occurrence(item: &Item) -> Option<ion_session::OccurrenceId> {
+    match item.kind {
+        ItemKind::Tool {
+            occ,
+            operator: false,
+            ..
+        } => occ,
+        _ => None,
+    }
+}
+
+/// Only adjacent results of the same declaration can trade display slots.
+/// Keep one run of indices, never a reordered copy of the journal or its evidence.
+#[derive(Default)]
+pub(super) struct BranchOrder {
+    start: usize,
+    sources: Vec<usize>,
+}
+
+impl BranchOrder {
+    pub(super) fn source(&mut self, items: &[Item], slot: usize) -> usize {
+        let Some(occ) = occurrence(&items[slot]) else {
+            return slot;
+        };
+        let sibling = |item: &Item| occurrence(item).is_some_and(|other| other.seq == occ.seq);
+        let end = self.start + self.sources.len();
+        // A newly appended sibling invalidates even the first display slot.
+        if !(self.start..end).contains(&slot)
+            || end > items.len()
+            || items.get(end).is_some_and(sibling)
+        {
+            self.start = items[..slot]
+                .iter()
+                .rposition(|item| !sibling(item))
+                .map_or(0, |i| i + 1);
+            self.sources.clear();
+            self.sources
+                .extend((self.start..items.len()).take_while(|&i| sibling(&items[i])));
+            self.sources.sort_by_key(|&i| occurrence(&items[i]));
+        }
+        self.sources[slot - self.start]
+    }
+
+    pub(super) fn slot(&mut self, items: &[Item], source: usize) -> Option<usize> {
+        if self.source(items, source) == source {
+            return Some(source);
+        }
+        self.sources
+            .iter()
+            .position(|&i| i == source)
+            .map(|i| self.start + i)
+    }
+}
+
 /// A recorded assistant response fixes the heading before any result arrives.
 /// Only observed results contribute outcomes; undeclared progress stands alone.
 #[derive(Debug)]
@@ -821,8 +875,6 @@ pub(crate) struct OpenBatch {
     pub seq: ion_session::Seq,
     pub count: usize,
     title: String,
-    // Result items carry journal IDs, not the occurrence from ToolResult.
-    pub(super) completed: std::collections::HashMap<ion_session::ItemId, u16>,
 }
 
 impl OpenBatch {
@@ -843,12 +895,13 @@ impl OpenBatch {
             seq: item.id.seq,
             count: names.len(),
             title: batch_title(names.into_iter()),
-            completed: Default::default(),
         })
     }
 
     pub(super) fn index(&self, item: &Item) -> Option<u16> {
-        self.completed.get(&item.id).copied()
+        occurrence(item)
+            .filter(|occ| occ.seq == self.seq)
+            .map(|occ| occ.idx)
     }
 }
 
@@ -1102,6 +1155,7 @@ mod tests {
     fn write_shows_published_text_literally_only_when_requested() {
         let kind = ItemKind::Tool {
             evidence: Default::default(),
+            occ: None,
             call_id: "w".into(),
             tool: "write".into(),
             target: Some("example.patch".into()),
@@ -1147,6 +1201,7 @@ mod tests {
             },
             kind: ItemKind::Tool {
                 evidence: Default::default(),
+                occ: None,
                 call_id: "c1".into(),
                 tool: "edit".into(),
                 target: Some("src/lib.rs".into()),
