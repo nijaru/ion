@@ -1,4 +1,4 @@
-use super::{ToolError, failed, fetch::unsupported};
+use super::{ToolError, documents::Source, failed, fetch::unsupported};
 use encoding_rs::{Encoding, UTF_8};
 use reqwest::{Client, Response, header};
 use std::{net::IpAddr, sync::LazyLock};
@@ -27,42 +27,68 @@ pub(super) async fn body(mut response: Response, max: usize) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
-pub(super) enum TextKind {
-    Html,
-    Markdown,
-    Plain,
+pub(super) enum Content {
+    Html(String),
+    Markdown(String),
+    Plain(String),
+    Document(Source),
 }
 
-pub(super) struct TextResponse {
-    pub kind: TextKind,
+pub(super) struct Download {
+    pub content: Content,
     pub content_type: String,
     pub bytes_read: usize,
-    pub text: String,
 }
 
-pub(super) async fn text(response: Response, max: usize) -> Result<TextResponse, ToolError> {
+pub(super) async fn download(response: Response, max: usize) -> Result<Download, ToolError> {
     let content_type = response
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_owned();
+    let bytes = body(response, max).await?;
+    Ok(Download {
+        bytes_read: bytes.len(),
+        content: decode(&content_type, bytes)?,
+        content_type,
+    })
+}
+
+fn decode(content_type: &str, bytes: Vec<u8>) -> Result<Content, ToolError> {
     let mut parts = content_type.split(';');
     let mime = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
-    let kind = match mime.as_str() {
-        "text/html" | "application/xhtml+xml" => TextKind::Html,
-        "text/markdown" | "text/x-markdown" => TextKind::Markdown,
+    let mime = mime.as_str();
+    if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+        return Err(unsupported("Legacy Office document"));
+    }
+    if bytes.trim_ascii_start().starts_with(b"%PDF-")
+        || matches!(mime, "application/pdf" | "application/x-pdf")
+    {
+        return Ok(Content::Document(Source::Pdf(bytes)));
+    }
+    let declared = matches!(
+        mime,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    if declared || bytes.starts_with(b"PK\x03\x04") {
+        return Ok(Content::Document(Source::Office { bytes, declared }));
+    }
+    let kind: fn(String) -> Content = match mime {
+        "text/html" | "application/xhtml+xml" => Content::Html,
+        "text/markdown" | "text/x-markdown" => Content::Markdown,
         "application/json"
         | "application/xml"
         | "application/javascript"
         | "application/x-javascript"
-        | "application/graphql" => TextKind::Plain,
+        | "application/graphql" => Content::Plain,
         m if m.starts_with("text/")
             || (m.starts_with("application/") && (m.ends_with("+json") || m.ends_with("+xml"))) =>
         {
-            TextKind::Plain
+            Content::Plain
         }
-        "application/pdf" | "application/x-pdf" => return Err(unsupported("PDF document")),
         m if m == "application/msword"
             || m.starts_with("application/vnd.openxmlformats-officedocument.")
             || m.starts_with("application/vnd.ms-")
@@ -70,7 +96,6 @@ pub(super) async fn text(response: Response, max: usize) -> Result<TextResponse,
         {
             return Err(unsupported("Office document"));
         }
-        "application/octet-stream" | "" => TextKind::Plain,
         _ => return Err(unsupported("Binary or unsupported content")),
     };
     let charset = parts.find_map(|part| {
@@ -79,23 +104,8 @@ pub(super) async fn text(response: Response, max: usize) -> Result<TextResponse,
             .eq_ignore_ascii_case("charset")
             .then(|| value.trim().trim_matches(['"', '\'']).as_bytes())
     });
-    let bytes = body(response, max).await?;
-    if bytes.trim_ascii_start().starts_with(b"%PDF-") {
-        return Err(unsupported("PDF document"));
-    }
-    if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
-        || (bytes.starts_with(b"PK\x03\x04")
-            && bytes[..bytes.len().min(4096)]
-                .windows(19)
-                .any(|s| s == b"[Content_Types].xml"))
-    {
-        return Err(unsupported("Office document"));
-    }
-    if mime.is_empty() || mime == "application/octet-stream" || bytes.starts_with(b"PK\x03\x04") {
-        return Err(unsupported("Binary or unsupported content"));
-    }
-    let charset = charset.or_else(|| match kind {
-        TextKind::Html => html_charset(&bytes),
+    let charset = charset.or_else(|| match mime {
+        "text/html" | "application/xhtml+xml" => html_charset(&bytes),
         _ => None,
     });
     let encoding = charset.and_then(Encoding::for_label).unwrap_or(UTF_8);
@@ -105,12 +115,7 @@ pub(super) async fn text(response: Response, max: usize) -> Result<TextResponse,
     if prefix.iter().filter(|&&b| b == 0).count() * 16 > prefix.len() {
         return Err(unsupported("Binary content"));
     }
-    Ok(TextResponse {
-        kind,
-        content_type,
-        bytes_read: bytes.len(),
-        text,
-    })
+    Ok(kind(text))
 }
 
 // Search only the ASCII-compatible prefix, before decoding the response. This

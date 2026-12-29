@@ -1,7 +1,7 @@
 use super::super::fetch::{Fetch, Request};
 use super::*;
-const URL: &str = "https://example.org/start";
-fn cursor(output: &ToolOutput) -> Value {
+pub(super) const URL: &str = "https://example.org/start";
+pub(super) fn cursor(output: &ToolOutput) -> Value {
     serde_json::from_str(
         output
             .model_view
@@ -31,7 +31,7 @@ async fn fetch(
     })
     .await
 }
-async fn page(tool: &Fetch, input: Value) -> Result<ToolOutput, ToolError> {
+pub(super) async fn page(tool: &Fetch, input: Value) -> Result<ToolOutput, ToolError> {
     tool.run(
         serde_json::from_value(input).unwrap(),
         &ctx(48000),
@@ -261,12 +261,10 @@ async fn find_fits_complete_matches_and_resumes_at_the_first_omitted_hit() {
 #[tokio::test]
 async fn unsupported_documents_explain_that_no_conversion_ran() {
     for (mime, body, kind) in [
-        ("application/pdf; version=1.4", "", "PDF document"),
-        ("application/octet-stream", "%PDF-1.7", "PDF document"),
         (
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "",
-            "Office document",
+            "application/zip",
+            "PK\x03\x04invalid",
+            "Unknown ZIP content",
         ),
         ("application/msword", "", "Office document"),
         ("text/plain", "data\0data", "Binary content"),
@@ -280,7 +278,7 @@ async fn unsupported_documents_explain_that_no_conversion_ran() {
         )
         .await
         .unwrap_err();
-        assert!(err.to_string().contains(&format!("{kind} detected. web_fetch currently extracts HTML, Markdown and text. No document conversion was performed.")));
+        assert!(err.to_string().contains(&format!("{kind} detected. web_fetch supports HTML, Markdown, text, PDF and OOXML Office (.docx, .pptx, .xlsx). No document conversion was performed.")));
     }
 }
 

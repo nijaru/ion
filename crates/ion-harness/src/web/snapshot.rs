@@ -20,7 +20,7 @@ const MAX_BYTES: usize = 16 << 20;
 
 pub(super) fn needs_cleaning(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\t'))
-        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 // Strip entire terminal sequences (including OSC payloads), not just ESC.
@@ -67,6 +67,8 @@ pub(super) fn compact(text: &str, max: usize) -> String {
 pub(super) enum Method {
     PlainText,
     Markdown,
+    Pdf,
+    Office,
     HtmlMain,
     HtmlArticle,
     HtmlBody,
@@ -78,6 +80,8 @@ impl Method {
         match self {
             Self::PlainText => "plain-text",
             Self::Markdown => "markdown",
+            Self::Pdf => "pdf",
+            Self::Office => "office",
             Self::HtmlMain => "html-main",
             Self::HtmlArticle => "html-article",
             Self::HtmlBody => "html-body",
@@ -92,6 +96,17 @@ pub(super) struct Extraction {
     pub content: String,
     // Keep only the most specific warning, never page-supplied diagnostic text.
     pub warning: Option<&'static str>,
+}
+
+impl Extraction {
+    pub fn text(method: Method, content: String) -> Self {
+        Self {
+            method,
+            content,
+            title: String::new(),
+            warning: None,
+        }
+    }
 }
 
 pub(super) struct Document {

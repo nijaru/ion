@@ -22,6 +22,10 @@ ion-agent.workspace = true
 ion-session.workspace = true
 ion-ai.workspace = true
 dom_query = "0.30.1"
+lopdf = { version = "0.48", default-features = false }
+roxmltree = { version = "0.21.3", default-features = false }
+# ZipIterable bounds central-directory work before indexing; its API requires an exact pin.
+zip = { version = "=9.10.1", default-features = false, features = ["deflate"] }
 encoding_rs = "0.8.44"
 vte = { version = "0.15", default-features = false }
 httpdate = "1.0.3"

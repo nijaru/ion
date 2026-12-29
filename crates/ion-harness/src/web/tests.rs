@@ -6,6 +6,7 @@ use reqwest::Response;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::{Instant, advance};
+mod documents;
 mod html;
 mod routing;
 mod snapshots;

@@ -4,6 +4,7 @@ use ion_agent::{Tool, ToolError};
 use std::sync::Arc;
 use transport::public_url;
 
+mod documents;
 mod evidence;
 mod fetch;
 mod html;

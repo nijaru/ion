@@ -676,7 +676,8 @@ child processes. Search never fetches result pages automatically.
 cookies, credentials or proxy settings. It follows up to four redirects, reports
 the final URL and prefers site-provided Markdown. For HTML it prefers main
 content, omits hidden elements and navigation, and resolves relative links
-against the document base or final URL. Responses are limited to 5 MiB and
+against the document base or final URL. Ion extracts text locally from PDF,
+DOCX, PPTX and XLSX files without OCR. Responses are limited to 5 MiB and
 requests to 30 seconds. Paging and `find` can reuse a session-local extraction
 for up to 15 minutes (eight snapshots, 16 MiB total). Reloading or switching
 sessions clears the snapshots. Returned pages remain in conversation history.
