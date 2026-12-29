@@ -31,9 +31,10 @@ impl Complete {
         }
         // Only the command actually in the editor may execute. Enter on a
         // prefix edits the draft, even when there's only one suggestion.
-        if key == SEND
+        if matches!(key, SEND | QUEUE)
             && let Some(Token::Slash(name)) = &self.token
-            && Command::ALL.iter().any(|cmd| cmd.name == name)
+            && (self.template(name).is_some()
+                || key == SEND && Command::ALL.iter().any(|cmd| cmd.name == name))
         {
             return false;
         }
@@ -80,6 +81,10 @@ impl Complete {
                     if !cmd.args {
                         self.dismiss(editor);
                     }
+                }
+                Choice::Template(i) => {
+                    let name = &self.prompts.templates[i].name;
+                    replace_command(editor, 0, &format!("/{name} "));
                 }
                 Choice::Skill(i) => {
                     if key != COMPLETE {

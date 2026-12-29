@@ -349,7 +349,7 @@ async fn speed_saves_only_the_default_and_selects_only_the_live_tier() {
     let mut app = TuiApp::new(80, 24);
     app.session.snapshot.settings = Some(session.settings().await.unwrap());
     app.ui.composer.insert("/speed");
-    app.submit_command();
+    app.submit_command(false);
     assert!(app.session.menu.is_none());
     assert!(
         app.ui
@@ -361,7 +361,7 @@ async fn speed_saves_only_the_default_and_selects_only_the_live_tier() {
     app.session.snapshot.meta.default_fast = Some(false);
     app.session.snapshot.meta.default_effort = Some(ion_ai::Effort::Low);
     app.ui.composer.insert("/speed");
-    app.submit_command();
+    app.submit_command(false);
     let menu = app.session.menu.as_ref().unwrap();
     assert_eq!(menu.picker.len(), 2);
     assert!(
@@ -1258,7 +1258,7 @@ fn stopped_or_failed_manual_compaction_never_releases_dependent_prompts() {
     ] {
         let mut app = TuiApp::new(80, 24);
         app.ui.composer.insert("/compact");
-        app.submit_command();
+        app.submit_command(false);
         assert_eq!(app.next_action(), Some(Action::Compact(None)));
         app.queue_prompt("continue".into(), false);
         app.ui.composer.insert("draft");

@@ -21,15 +21,15 @@ use commands::execute;
 use ion_tui::screen::ProgramStatus;
 
 impl TuiApp {
-    pub(super) async fn refresh_workspace_notice(
-        &mut self,
-        host: &impl TuiHost,
-        session: &Session,
-    ) {
+    pub(super) async fn refresh_workspace(&mut self, host: &impl TuiHost, session: &Session) {
         self.session.workspace_notice = host
             .workspace_notice(session)
             .await
             .unwrap_or_else(|err| Some(format!("Could not read session workspace: {err}")));
+        if let Some(settings) = &self.session.snapshot.settings {
+            let templates = host.prompt_templates(settings.cwd.clone()).await;
+            self.set_templates(templates);
+        }
     }
 }
 
@@ -70,7 +70,6 @@ async fn attach(
     host: &impl TuiHost,
 ) -> Result<(ion_agent::Observer, ion_agent::SessionStatus), TuiError> {
     app.refresh_decision(host.inbox());
-    app.refresh_workspace_notice(host, session).await;
     app.session.history = session
         .history_binding()
         .map(crate::app::history::Reader::new);
@@ -81,6 +80,7 @@ async fn attach(
         app.session.warning = Some(err.into());
     }
     app.update_complete();
+    app.refresh_workspace(host, session).await;
     app.ui.auto_compact_locked = host.auto_compact_locked();
     app.attach_tools(session, host);
     if let Some(s) = &app.session.snapshot.settings {

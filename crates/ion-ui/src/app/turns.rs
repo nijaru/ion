@@ -414,6 +414,14 @@ impl TuiApp {
         }
     }
 
+    // Submit expansions as user text, even when they start with ! or /.
+    // Keep the invocation for recall, queue withdrawal and definite refusal.
+    pub(super) fn queue_expansion(&mut self, text: String, delivery: Delivery) {
+        let invocation = self.ui.composer.take();
+        self.ui.status = None;
+        self.queue_input(text, delivery, Some(invocation));
+    }
+
     pub(super) fn queue_input(
         &mut self,
         text: String,
@@ -523,11 +531,11 @@ impl TuiApp {
     fn restore_refused(&mut self, Prompt { text, invocation }: Prompt, reason: &str) {
         let detail = if let Some(command) = invocation {
             match self.ui.composer.restore_command(command) {
-                Ok(()) => "Skill command restored",
+                Ok(()) => "Command restored",
                 Err(command) => match self.ui.composer.remember_refused(command, false) {
-                    Ok(()) => "Skill command saved in history (↑ to recall)",
+                    Ok(()) => "Command saved in history (↑ to recall)",
                     Err(_) => {
-                        // Don't turn the newer draft into skill arguments.
+                        // Don't turn the newer draft into command arguments.
                         self.ui.composer.prepend_prompt(text);
                         "Prompt restored above draft"
                     }
@@ -593,7 +601,7 @@ impl TuiApp {
             return skill;
         }
         self.dismiss_complete();
-        // Decide whether a skill stands alone against the parked draft,
+        // Decide whether a command stands alone against the parked draft,
         // not a transient history preview that prepend_prompt would dismiss.
         self.ui.composer.cancel_preview();
         let mut prompts = self
@@ -606,7 +614,7 @@ impl TuiApp {
             && let Some(prompt) = prompts.next()
         {
             // Only a standalone invocation can be re-edited as a command.
-            // Otherwise unrelated text would become part of the skill's task.
+            // Otherwise unrelated text would become command arguments.
             if let Some(command) = prompt.invocation
                 && self.ui.composer.restore_command(command).is_ok()
             {

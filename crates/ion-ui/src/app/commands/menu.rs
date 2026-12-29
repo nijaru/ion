@@ -175,6 +175,7 @@ impl Menu {
             Models(_) | Scoped(_) => "Search models…",
             Settings => "Type to filter · tools display status context",
             Fork | Prompts => "Search prompts…",
+            Templates => "Search templates…",
             Tree { .. } => "Search branches and prompts…",
             Question(_) => "Reply · recorded and sent to the model",
             ControlInput => "Type one line…",
@@ -227,6 +228,7 @@ impl Menu {
             ControlInput => return "Send input".into(),
             Changes => "Recorded edits and writes",
             Prompts => "Prompt history",
+            Templates => "Prompt templates",
         };
         let mut title = if self.screen.loading() {
             format!("{title} (loading)")
@@ -295,6 +297,7 @@ impl Menu {
             Job { .. } => "Command unavailable",
             Commands if empty => "No shell commands recorded",
             Prompts if empty => "No prompts yet",
+            Templates if empty => "No templates · Add .ion/prompts/*.md and /reload",
             Sessions(_) if empty => "No saved sessions",
             _ => "No matches",
         }
@@ -387,7 +390,14 @@ impl Menu {
                 self.picker.invalidate_paint();
                 return;
             }
-            Models(_) | Scoped(_) | Prompts | Fork | Tree { .. } | Changes | Commands => None,
+            Models(_)
+            | Scoped(_)
+            | Prompts
+            | Templates
+            | Fork
+            | Tree { .. }
+            | Changes
+            | Commands => None,
             Agents | ModelProvider | Providers | Sessions(_) | Login | Logout
                 if !self.query.trim().is_empty() =>
             {

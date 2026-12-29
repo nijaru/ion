@@ -88,7 +88,7 @@ fn highlighted_model_ids_use_available_width_or_wrap_in_full() {
 fn compact_pickers_keep_the_escape_hint_and_both_ends_of_long_routes() {
     let mut help = TuiApp::new(38, 12);
     help.ui.composer.insert("/help");
-    help.submit_command();
+    help.submit_command(false);
     let layout = help.dock_layout();
     let frame = help.frame(&layout);
     assert!((0..12).any(|y| row(&frame, y).contains("Expand/collapse tools")));
@@ -140,7 +140,7 @@ fn picker_hints_tighten_before_losing_actions() {
     let mut app = TuiApp::new(50, 24);
     app.ui.editable_tools.push(crate::ToolSetting::CodeExec);
     app.ui.composer.insert("/settings");
-    app.submit_command();
+    app.submit_command(false);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
     let title = (0..24)
@@ -411,7 +411,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
         if matches!(kind, MenuScreen::Settings) {
             app.ui.editable_tools.push(crate::ToolSetting::CodeExec);
             app.ui.composer.insert("/settings");
-            app.submit_command();
+            app.submit_command(false);
         } else {
             app.open_menu(kind, rows, None);
         }
@@ -754,7 +754,7 @@ fn menus_preserve_the_inline_screen_and_caret() {
         paint(&mut app, &mut out);
         for _ in 0..opens {
             app.ui.composer.insert("/settings");
-            app.submit_command();
+            app.submit_command(false);
             paint(&mut app, &mut out);
             app.step(TermEvent::Key(Key::Escape), None).unwrap();
             paint(&mut app, &mut out);
@@ -789,7 +789,7 @@ fn settings_pages_use_the_new_height_before_a_resize_repaints() {
         let mut app = TuiApp::new(48, 28);
         app.set_mode(mode);
         app.ui.composer.insert("/settings");
-        app.submit_command();
+        app.submit_command(false);
         let layout = app.dock_layout();
         app.frame(&layout);
         for (height, key) in [(8, Key::PageDown), (28, Key::PageUp)] {
@@ -824,7 +824,7 @@ fn search_disclosure_and_shortcuts_follow_the_highlight_at_desktop_and_phone_siz
         app.set_mode(Mode::Fullscreen);
         app.ui.search_settings = Some(ion_harness::SearchStatus::default());
         app.ui.composer.insert("/settings");
-        app.submit_command();
+        app.submit_command(false);
         app.change_setting(crate::app::commands::Setting::SearchProviders, None);
         let mut out = ShadowDiff::new(Vec::new());
         let mut check = |app: &mut TuiApp, label: &str, exit: &str, reorder: bool| {
@@ -896,7 +896,7 @@ fn settings_filter_by_section_without_toggling() {
     ] {
         let mut app = TuiApp::new(80, 24);
         app.ui.composer.insert("/settings");
-        app.submit_command();
+        app.submit_command(false);
         for c in query.chars() {
             app.key(Key::Char(c));
         }
@@ -916,7 +916,7 @@ fn settings_filter_and_help_stay_put_as_results_narrow() {
         let mut app = TuiApp::new(width, 17);
         app.set_mode(mode);
         app.ui.composer.insert("/settings");
-        app.submit_command();
+        app.submit_command(false);
         let position = |app: &mut TuiApp| {
             let layout = app.dock_layout();
             let frame = app.frame(&layout);
@@ -968,7 +968,7 @@ fn settings_toggle_in_place_with_keys_and_escape_clears_the_filter_first() {
     };
     let key = |app: &mut TuiApp, k| app.step(TermEvent::Key(k), None).unwrap();
     app.ui.composer.insert("/settings");
-    app.submit_command();
+    app.submit_command(false);
     for _ in 0..5 {
         key(&mut app, Key::Down);
     }
@@ -1042,7 +1042,7 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     app.ui.editable_tools.push(crate::ToolSetting::CodeExec);
     app.set_mode(Mode::Fullscreen);
     app.ui.composer.insert("/settings");
-    app.submit_command();
+    app.submit_command(false);
     let mut out = ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap().clone();
@@ -1091,7 +1091,7 @@ fn settings_scroll_between_filter_and_help_and_keep_options_aligned() {
     app.ui.auto_compact_locked = true;
     app.ui.hints_override = Some(true);
     app.ui.composer.insert("/settings");
-    app.submit_command();
+    app.submit_command(false);
     app.key(Key::Down);
     let layout = app.dock_layout();
     let frame = app.frame(&layout);

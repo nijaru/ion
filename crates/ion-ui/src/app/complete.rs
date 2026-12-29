@@ -145,6 +145,7 @@ impl Token {
 #[derive(Clone, Copy)]
 enum Choice {
     Command(&'static Command),
+    Template(usize),
     Argument(usize),
     File(usize),
     Skill(usize),
@@ -165,6 +166,7 @@ pub(super) struct Complete {
     token: Option<Token>,
     args: arguments::Arguments,
     skills: Option<Result<Vec<super::SkillCommand>, String>>,
+    pub(super) prompts: ion_harness::templates::Discovery,
     cwd: Option<PathBuf>,
     cwd_gen: u64,
     files: Option<ion_harness::FileMatches>,
@@ -183,6 +185,11 @@ impl Complete {
             .len()
             .min(ROWS + 1)
             .max(usize::from(self.empty_text().is_some()))
+    }
+
+    pub(super) fn template(&self, command: &str) -> Option<&ion_harness::templates::Template> {
+        let name = command.strip_prefix('/')?;
+        self.prompts.templates.iter().find(|t| t.name == name)
     }
 
     pub(super) fn skill_scan(&self, submit: bool) -> Option<(u64, &Path)> {
@@ -283,6 +290,14 @@ impl Complete {
             .map(|choice| match choice {
                 Choice::Argument(i) => (Cow::Borrowed(self.args.matches[*i].as_str()), None, true),
                 Choice::Command(cmd) => (Cow::Borrowed(cmd.name), Some(cmd.description), false),
+                Choice::Template(i) => {
+                    let template = &self.prompts.templates[*i];
+                    (
+                        Cow::Owned(super::commands::template_label(template)),
+                        Some(template.description.as_str()),
+                        false,
+                    )
+                }
                 Choice::Skill(i) => {
                     let skill = &self.skills()[*i];
                     (Cow::Owned(format!("{SKILL}{}", skill.name)), None, false)
@@ -390,7 +405,9 @@ impl Complete {
     pub(super) fn selected_file(&self) -> Option<&str> {
         match self.choices.get(self.selected)? {
             Choice::File(i) => self.paths().get(*i).map(String::as_str),
-            Choice::Command(_) | Choice::Skill(_) | Choice::Argument(_) => None,
+            Choice::Command(_) | Choice::Template(_) | Choice::Skill(_) | Choice::Argument(_) => {
+                None
+            }
         }
     }
 
@@ -409,7 +426,14 @@ impl Complete {
                 &query[1..],
                 Command::ALL
                     .iter()
-                    .map(|cmd| (&cmd.name[1..], Choice::Command(cmd))),
+                    .map(|cmd| (&cmd.name[1..], Choice::Command(cmd)))
+                    .chain(
+                        self.prompts
+                            .templates
+                            .iter()
+                            .enumerate()
+                            .map(|(i, t)| (t.name.as_str(), Choice::Template(i))),
+                    ),
             ),
             Some(Token::File { query, .. }) => {
                 let query = query.strip_prefix("./").unwrap_or(query);
@@ -456,6 +480,18 @@ impl TuiApp {
         self.update_complete();
     }
 
+    pub(super) fn set_templates(&mut self, mut found: ion_harness::templates::Discovery) {
+        found
+            .templates
+            .retain(|t| !Command::ALL.iter().any(|cmd| cmd.name[1..] == t.name));
+        let c = &mut self.session.complete;
+        c.prompts = found;
+        if !c.dismissed && matches!(c.token, Some(Token::Slash(_))) {
+            c.rebuild(None);
+        }
+        self.refresh_template_picker();
+    }
+
     pub(super) fn update_complete(&mut self) {
         let cwd = self
             .session
@@ -464,8 +500,7 @@ impl TuiApp {
             .as_ref()
             .map(|s| s.cwd.as_path());
         let c = &mut self.session.complete;
-        let moved = c.cwd.as_deref() != cwd;
-        if moved {
+        if c.cwd.as_deref() != cwd {
             c.cwd = cwd.map(Path::to_path_buf);
             c.cwd_gen += 1;
             c.files = None;
@@ -478,6 +513,7 @@ impl TuiApp {
                 c.token = None;
             }
             self.session.pending.skill.clear();
+            self.set_templates(Default::default());
         }
         if self.surface() != super::Surface::Draft {
             return;
@@ -502,7 +538,7 @@ impl TuiApp {
                 // Keep the previous snapshot visible until the refreshed scan lands.
                 let same = matches!(&c.token, Some(Token::File { range: old, query: prev })
                     if old.start == range.start && prev == query);
-                if cwd.is_some() && (c.dismissed || !same) {
+                if c.cwd.is_some() && (c.dismissed || !same) {
                     c.scan_id += 1;
                     c.scan = Some(c.scan_id);
                 }
@@ -588,12 +624,15 @@ fn reference(path: &str) -> String {
 // Rank the bare name, not the shared slash. Keep declaration order for
 // equal prefixes and prefer initials like `sm` over a gap inside `resume`.
 fn ranked_names<'a>(query: &str, names: impl Iterator<Item = (&'a str, Choice)>) -> Vec<Choice> {
+    let typed = query;
     let query = query.to_lowercase();
     let mut hits: Vec<_> = names
         .filter_map(|(name, choice)| {
+            // Tab must not rewrite an exact template into a different command.
+            let exact = name == typed;
             let name = name.to_lowercase();
             let rank = if name == query {
-                (0, 0)
+                (0, usize::from(!exact))
             } else if name.starts_with(&query) {
                 (1, 0)
             } else if name

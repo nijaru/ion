@@ -655,13 +655,27 @@ impl Composer {
     /// Park the current draft for a suggested prompt. Never replace an edited
     /// recall: its original draft already occupies the parking slot.
     pub fn suggest_prompt(&mut self, text: String) -> bool {
+        self.suggest(text, true)
+    }
+
+    /// Offer an editable command without treating a parked draft as arguments.
+    pub fn suggest_command(&mut self, text: String) -> bool {
+        if self.has_draft() {
+            self.suggest(text, false)
+        } else {
+            self.insert(&text);
+            true
+        }
+    }
+
+    fn suggest(&mut self, text: String, literal: bool) -> bool {
         if self.edited_recall() {
             return false;
         }
         self.preview(
             HistoryEntry {
                 text: text.into(),
-                literal: true,
+                literal,
             },
             None,
             true,

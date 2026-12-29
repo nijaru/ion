@@ -355,7 +355,7 @@ async fn apply(
             app.session.snapshot.refresh = true;
             app.invalidate_resources();
             let history = app.sync_input_history(host).await;
-            app.refresh_workspace_notice(host, session).await;
+            app.refresh_workspace(host, session).await;
             reload
                 .retired
                 .map_err(|err| format!("Reloaded; could not retire old MCP resources: {err}"))?;

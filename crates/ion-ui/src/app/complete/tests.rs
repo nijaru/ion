@@ -223,6 +223,235 @@ fn file_app() -> TuiApp {
     app
 }
 
+fn template_app() -> TuiApp {
+    use ion_harness::templates::{Discovery, Template};
+    let mut app = file_app();
+    app.update_complete();
+    app.set_templates(Discovery {
+        templates: vec![
+            Template::parse("quit", "shadow").unwrap(),
+            Template::parse("Quit", "case matters").unwrap(),
+            Template::parse(
+                "review",
+                "---\ndescription: Check the diff\nargument-hint: '[focus]'\n---\n/quit ${1:-$2}",
+            )
+            .unwrap(),
+            Template::parse("review-more", "!other").unwrap(),
+            Template::parse("repeat", "$1$1").unwrap(),
+        ],
+        warning: None,
+    });
+    app
+}
+
+#[test]
+fn template_completion_is_advisory_and_only_exact_names_submit() {
+    let mut app = template_app();
+    feed(&mut app, b"/rvw");
+    let mut out = ShadowDiff::new(Vec::new());
+    paint(&mut app, &mut out);
+    let frame = out.shadow().unwrap();
+    let screen = (0..24)
+        .map(|i| row(frame, i))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        screen.contains("/review [focus]") && screen.contains("Check the diff"),
+        "{screen}"
+    );
+    feed(&mut app, b"\t");
+    assert_eq!(app.ui.composer.text(), "/review ");
+    assert_eq!(app.next_action(), None);
+    feed(&mut app, b"\x7f\x1b[B\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: "/quit $2".into()
+        })
+    );
+    assert_eq!(app.session.pending.invocation.as_deref(), Some("/review"));
+
+    let mut app = template_app();
+    feed(&mut app, b"/quit\r");
+    assert_eq!(app.next_action(), Some(Action::Exit));
+    let mut app = template_app();
+    feed(&mut app, b"/rev task\r");
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.ui.composer.text(), "/rev task");
+}
+
+#[test]
+fn tab_keeps_an_exact_case_sensitive_template_even_beside_a_builtin() {
+    let mut app = template_app();
+    feed(&mut app, b"/Quit\t");
+    assert_eq!(app.ui.composer.text(), "/Quit ");
+    feed(&mut app, b"\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: "case matters".into(),
+        })
+    );
+}
+
+#[test]
+fn repeated_enter_on_a_template_prefix_only_completes() {
+    for key in ["\r", "\x1b[13;3u"] {
+        let mut app = template_app();
+        feed(&mut app, format!("/rvw{key}{key}").as_bytes());
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.ui.composer.text(), "/review ");
+    }
+}
+
+#[test]
+fn workspace_change_retires_painted_template_choices() {
+    let mut app = template_app();
+    feed(&mut app, b"/prompts\r");
+    feed(&mut app, b"focus");
+    paint(&mut app, &mut ShadowDiff::new(Vec::new()));
+    app.session.snapshot.settings.as_mut().unwrap().cwd = "other".into();
+    app.update_complete();
+    feed(&mut app, b"\r");
+    assert_eq!(app.ui.composer.text(), "");
+    assert_eq!(app.next_action(), None);
+}
+
+#[test]
+fn template_submit_checks_the_workspace_before_the_next_editor_update() {
+    let mut app = template_app();
+    feed(&mut app, b"/review now");
+    app.session.snapshot.settings.as_mut().unwrap().cwd = "other".into();
+    feed(&mut app, b"\r");
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.ui.composer.text(), "/review now");
+}
+
+#[test]
+fn template_arguments_can_span_pastes_but_folded_invocations_stay_literal() {
+    let mut app = template_app();
+    feed(&mut app, b"/review\n");
+    let lines = "notes\n".repeat(15);
+    app.step(TermEvent::Paste(format!("'{lines}'")), None)
+        .unwrap();
+    feed(&mut app, b"\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: format!("/quit {lines}"),
+        })
+    );
+    assert_eq!(
+        app.session.pending.invocation,
+        Some(format!("/review\n'{lines}'"))
+    );
+
+    let mut app = template_app();
+    let draft = format!("/review {lines}");
+    app.step(TermEvent::Paste(draft.clone()), None).unwrap();
+    assert!(app.ui.composer.literal());
+    feed(&mut app, b"\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: draft,
+        })
+    );
+    assert!(app.session.pending.invocation.is_none());
+}
+
+#[test]
+fn recalled_picker_parks_the_underlying_draft_even_after_editing_and_sending() {
+    let mut app = template_app();
+    let mut out = ShadowDiff::new(Vec::new());
+    app.ui.composer.remember("/prompts".into()).unwrap();
+    app.ui.composer.insert("my draft");
+    app.ui.composer.key(Key::Home);
+    feed(&mut app, b"\x1b[A\r");
+    feed(&mut app, b"FOCUS");
+    let menu = app.session.menu.as_ref().unwrap();
+    assert_eq!(menu.picker.len(), 1);
+    assert!(
+        menu.picker
+            .selected()
+            .unwrap()
+            .label
+            .contains("/review [focus]")
+    );
+    paint(&mut app, &mut out);
+    feed(&mut app, b"\r");
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.ui.composer.text(), "/review ");
+    feed(&mut app, b"'two words'\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: "/quit two words".into()
+        })
+    );
+    assert_eq!(app.ui.composer.text(), "my draft");
+    assert_eq!(app.ui.composer.caret(), 0);
+}
+
+#[test]
+fn invalid_or_blocked_expansions_and_workspace_changes_leave_the_invocation_editable() {
+    let mut app = template_app();
+    for draft in [
+        "/repeat".to_owned(),
+        format!("/repeat {}", "x".repeat(524_289)),
+    ] {
+        app.ui.composer.insert(&draft);
+        app.key(Key::Enter);
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.ui.composer.take(), draft);
+        assert!(
+            app.ui
+                .status
+                .as_deref()
+                .unwrap()
+                .starts_with("Expanded prompt")
+        );
+    }
+    app.session
+        .snapshot
+        .settings
+        .as_mut()
+        .unwrap()
+        .model_available = false;
+    feed(&mut app, b"/review task\r");
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.ui.composer.text(), "/review task");
+    let settings = app.session.snapshot.settings.as_mut().unwrap();
+    settings.cwd = "other".into();
+    settings.model_available = true;
+    app.update_complete();
+    feed(&mut app, b"\r");
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.ui.composer.text(), "/review task");
+    assert!(app.ui.status.unwrap().contains("Unknown command"));
+}
+
+#[test]
+fn queued_template_withdrawal_restores_the_command_not_the_shell_like_expansion() {
+    let mut app = template_app();
+    app.admitted(TurnId(1));
+    app.session.operator = true;
+    feed(&mut app, b"/review-more\r");
+    assert_eq!(app.ui.composer.text(), "/review-more");
+    assert!(app.queue().next().is_none());
+    feed(&mut app, b"\x1b[13;3u");
+    assert_eq!(app.queue().next().unwrap().preview(80).1, "/review-more");
+    feed(&mut app, b"\x1b[1;3A");
+    assert_eq!(app.ui.composer.text(), "/review-more");
+    assert!(!app.ui.composer.literal());
+    assert_eq!(app.next_action(), None);
+}
+
 #[test]
 fn pump_confirms_only_the_file_shown_after_returning_from_find() {
     for mode in [Mode::Inline, Mode::Fullscreen] {

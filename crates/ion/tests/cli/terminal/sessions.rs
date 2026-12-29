@@ -1533,7 +1533,144 @@ fn journal_inputs(path: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn switching_projects_rebinds_same_named_skills_in_both_directions() {
+async fn prompt_templates_edit_reload_and_submit_literal_user_text() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("test", sock.local_addr().unwrap())]);
+    let project = cli.path().join(".ion/prompts");
+    let home = cli.home().join("prompts");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(project.join("pick-me.md"), "shadowed project text").unwrap();
+    fs::write(project.join("quit.md"), "not a real command").unwrap();
+    fs::write(project.join("second.md"), "another choice").unwrap();
+    let file = home.join("pick-me.md");
+    fs::write(&file, "---\ndescription: Inspect staged files\nargument-hint: '[focus]'\n---\n!touch unexpected; ${1:-safe} | ${@:2:2} | $4").unwrap();
+    let journal = cli.path().join("saved.db");
+    let mut tty = Pty::open(cli.cmd(["--session"]).arg(&journal));
+    tty.ready().await;
+    tty.send("/prompts\r").await;
+    tty.until_frame("deduplicated template list", |s| {
+        s.contains("Prompt templates (1/2)")
+            && s.contains("/pick-me [focus]")
+            && s.contains("/second")
+            && !s.contains("/quit")
+    })
+    .await;
+    tty.send("staged").await;
+    tty.until_visible("Prompt templates (1/1)").await;
+    tty.send("\r").await;
+    tty.until_frame("editable template invocation", |s| {
+        s.contains("/pick-me") && !s.contains("Prompt templates") && !s.contains("[focus]")
+    })
+    .await;
+    fs::write(&file, "/quit").unwrap();
+    tty.send("'' 'two words' three $1\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let expanded = "!touch unexpected; safe | two words three | $1";
+    let msgs = req["messages"].as_array().unwrap();
+    assert_eq!(msgs.last().unwrap()["role"], "user");
+    assert_eq!(msgs.last().unwrap()["content"], expanded);
+    assert!(!req.to_string().contains("Inspect staged files"));
+    assert!(!msgs[0].to_string().contains("unexpected; safe"));
+    assert!(!cli.path().join("unexpected").exists());
+    say(&mut conn, "first accepted").await;
+    tty.until_idle("first accepted").await;
+    tty.send("\x12").await;
+    tty.until_frame("raw invocation in history", |s| {
+        s.contains("Prompt history") && s.contains("/pick-me '' 'two words' three $1")
+    })
+    .await;
+    tty.send("\x03/reload\r").await;
+    tty.until_visible("Reloaded configuration").await;
+    tty.send("/pick-m").await;
+    tty.until_frame("updated completion", |s| {
+        s.contains("/pick-me") && s.contains("/quit")
+    })
+    .await;
+    tty.send("\t\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "/quit"
+    );
+    say(&mut conn, "second accepted").await;
+    tty.until_idle("second accepted").await;
+    tty.send("//pick-me now\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "/pick-me now"
+    );
+    say(&mut conn, "literal accepted").await;
+    tty.until_idle("literal accepted").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(
+        journal_inputs(&journal),
+        [expanded, "/quit", "/pick-me now"]
+    );
+}
+
+#[tokio::test]
+async fn queued_template_and_identical_literal_keep_distinct_recall_across_reload() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("test", sock.local_addr().unwrap())]);
+    let dir = cli.path().join(".ion/prompts");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("again.md");
+    fs::write(&file, "before: $1").unwrap();
+    // A CLI prompt that exactly matches a template is still literal.
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "/again task"]));
+    tty.reply_cursor().await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(conversation(&req), [("user", "/again task")]);
+    tty.send("/again task\x1b[13;3u").await;
+    tty.until_visible("Follow-up: /again task").await;
+    say(&mut conn, "first done").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(conversation(&req).last(), Some(&("user", "before: task")));
+    say(&mut conn, "queued done").await;
+    tty.until_idle("queued done").await;
+
+    fs::write(&file, "after: $1").unwrap();
+    tty.send("/reload\r").await;
+    tty.until_visible("Reloaded configuration").await;
+    tty.send("\x12again").await;
+    tty.until_frame("command and literal recall", |frame| {
+        frame.contains("Prompt history (1/2)")
+            && frame.contains("› /again task")
+            && frame.contains("Literal · /again task")
+    })
+    .await;
+    tty.send("\x12").await;
+    tty.until_visible("› Literal · /again task").await;
+    tty.send("\r").await;
+    tty.until_visible("Literal text").await;
+    tty.confirm_draft().await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(conversation(&req).last(), Some(&("user", "/again task")));
+    say(&mut conn, "literal done").await;
+    tty.until_idle("literal done").await;
+    tty.send("\x12again\x12").await;
+    tty.until_visible("› /again task").await;
+    tty.send("\r").await;
+    tty.until_frame("editable command", |frame| {
+        frame.contains("/again task") && !frame.contains("Prompt history")
+    })
+    .await;
+    tty.confirm_draft().await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(conversation(&req).last(), Some(&("user", "after: task")));
+    say(&mut conn, "recalled done").await;
+    tty.until_idle("recalled done").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn switching_projects_rebinds_same_named_skills_and_templates_in_both_directions() {
     let sock = listen().await;
     let cli = Cli::new();
     let home = save(&cli, vec![route("test", sock.local_addr().unwrap())]);
@@ -1543,6 +1680,9 @@ async fn switching_projects_rebinds_same_named_skills_in_both_directions() {
         let cwd = cli.path().join(name);
         let skill = cwd.join(".agents/skills/check");
         fs::create_dir_all(&skill).unwrap();
+        let templates = cwd.join(".ion/prompts");
+        fs::create_dir_all(&templates).unwrap();
+        fs::write(templates.join("check.md"), format!("template-{name}")).unwrap();
         fs::write(cwd.join("AGENTS.md"), format!("instructions-{name}")).unwrap();
         fs::write(
             skill.join("SKILL.md"),
@@ -1587,6 +1727,14 @@ async fn switching_projects_rebinds_same_named_skills_in_both_directions() {
         }
         say(&mut conn, "checks done").await;
         tty.until_idle("checks done").await;
+        tty.send("/check\r").await;
+        let (mut conn, req) = request(&sock).await;
+        assert_eq!(
+            req["messages"].as_array().unwrap().last().unwrap()["content"],
+            format!("template-{to}")
+        );
+        say(&mut conn, "template checked").await;
+        tty.until_idle("template checked").await;
     }
     tty.send("/quit\r").await;
     tty.done().await;

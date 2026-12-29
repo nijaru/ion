@@ -1,5 +1,3 @@
-mod frontmatter;
-
 use std::{
     collections::HashSet,
     io,
@@ -215,9 +213,21 @@ fn manifest(path: &Path) -> io::Result<String> {
     String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
+#[derive(serde::Deserialize)]
+struct Metadata {
+    // A String target coerces plain YAML booleans and numbers into text.
+    #[serde(default)]
+    name: serde_json::Value,
+    #[serde(default)]
+    description: serde_json::Value,
+    #[serde(default, rename = "disable-model-invocation")]
+    disabled: bool,
+}
+
 fn parse<'a>(path: &Path, src: &'a str) -> io::Result<(Skill, &'a str)> {
     let invalid = |msg| io::Error::new(io::ErrorKind::InvalidData, msg);
-    let (parsed, body) = frontmatter::parse(src)?;
+    let (parsed, body) = crate::frontmatter::parse::<Metadata>(src, MANIFEST_LIMIT as usize)?;
+    let parsed = parsed.ok_or_else(|| invalid("missing skill YAML frontmatter"))?;
     let description = parsed
         .description
         .as_str()

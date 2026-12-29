@@ -161,9 +161,9 @@ through earlier results. You can keep typing or sending prompts. Press
 The lines around the draft change color with reasoning effort and turn amber
 for shell commands.
 
-Use `Tab` to complete slash commands, skill names and arguments such as `/model` and `/thinking`.
-Command and skill names accept letters in order: `/sm` suggests `/selected-models`.
-Only an exact command or skill name runs on `Enter`.
+Use `Tab` to complete slash commands, [prompt templates](#prompt-templates), skills and arguments such as `/model` and `/thinking`.
+Names accept letters in order: `/sm` suggests `/selected-models`.
+Only an exact name runs on `Enter`. Use `/prompts` to search templates and `Ctrl+R` to search input history.
 Type `@` and part of a path, then press `Tab` or `Enter` to enter a directory or insert a file.
 While file suggestions are open, `Enter` never sends the draft, even during a search
 or when nothing matches. Press `Esc` first to send a literal reference.
@@ -245,7 +245,7 @@ Use `↑` at the start of the draft or `Ctrl+R` to recall an earlier prompt. Ion
 In saved terminal sessions, recall includes recent inputs from the same working
 directory, even after a restart. Ion keeps up to 200 distinct entries and 1 MiB
 per directory in `$ION_HOME/input-history/history.db`. This includes submitted
-prompts, skill invocations, shell commands (including `!!`) and ordinary slash
+prompts, skill and template invocations, shell commands (including `!!`) and ordinary slash
 commands. New conversations don't send this history to the model.
 
 History marks command-like prompts with `Literal` when Enter sends the text
@@ -279,7 +279,7 @@ compaction context window with its source, without credentials.
 
 CLI flags override saved route defaults, which override global settings in
 `$ION_HOME/config.json` (by default, `~/.ion/config.json`). Ion loads workspace
-instructions, skills, and MCP definitions but doesn't merge project settings.
+instructions, skills, prompt templates and MCP definitions but doesn't merge project settings.
 While idle, `/reload` rereads
 configuration and those resources without changing the model or working directory.
 
@@ -838,6 +838,51 @@ Type `/skill:` to list skills and press `Tab` to complete a name. `/skill:design
 sends the skill body and task. Unknown names stay in the draft. `//skill:design` sends literal text.
 Use `Alt+Enter` to queue a skill behind a running turn. If that turn fails or stops,
 Ion restores the queued input for review even if the skill is still loading.
+
+### Prompt templates
+
+Save a reusable prompt as `.ion/prompts/review.md` in the working directory
+or `$ION_HOME/prompts/review.md` (default `~/.ion/prompts/review.md`):
+
+```markdown
+---
+description: Review staged changes
+argument-hint: "[focus] [paths…]"
+---
+Review staged changes for ${1:-correctness}. Pay special attention to ${@:2}.
+```
+
+In the terminal, type `/review "error handling" src tests`, or run `/prompts`
+and filter by name, hint or description. `Enter` in the picker inserts `/review `
+for editing. `Enter` in the composer sends the expanded text as a user message;
+`Alt+Enter` queues it behind a running turn. The expansion never runs as a shell
+command or another slash command. `//review` sends `/review` literally.
+`Ctrl+R` recalls the invocation for editing, not the expanded body. Initial CLI
+prompts and piped input stay literal.
+
+- `$1`, `$2`, … select individual arguments. `$@` and `$ARGUMENTS` join all
+  arguments with spaces. Missing positions become empty strings.
+- `${1:-default}`, `${@:-default}` and `${ARGUMENTS:-default}` use the default
+  for a missing or empty value. Arguments and defaults are substituted once.
+- `${@:N}` starts at argument N (one-based; 0 also means the first).
+  `${@:N:L}` takes at most L arguments from there.
+- Whitespace separates arguments, including across lines. Single or double
+  quotes group text only at the start of an argument. Empty quotes keep a
+  position. Inside quotes, `\` escapes only the matching quote. Other
+  backslashes, apostrophes in words and unmatched quotes stay literal.
+
+Both YAML fields are optional. The first nonblank body line supplies a missing
+description. The hint is for display only. Ion reads direct, regular UTF-8 `.md`
+files, not subdirectories or symlinks. Names are case-sensitive filename stems
+of up to 128 bytes, using letters, numbers, `-`, `_` and non-leading dots.
+Built-ins win, then personal templates, then project templates. Review project
+files before invoking them. Nothing is added to the system prompt. Run `/reload`
+after edits; switching sessions loads the destination workspace's templates.
+
+Ion skips directories with more than 512 entries. Each directory has a 2 MiB
+read budget in filename order, with a 64 KiB limit per file. `/prompts` shows
+the first discovery warning. Arguments and expanded text are each limited to
+1 MiB. Empty or oversized expansions leave the invocation in the composer.
 
 ### Context and caching
 

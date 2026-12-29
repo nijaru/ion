@@ -64,6 +64,7 @@ enum Kind {
     New,
     Compact,
     Skills,
+    Templates,
     SessionInfo,
     Name,
     Reload,
@@ -170,7 +171,7 @@ impl Command {
         Self::new(
             Kind::Reload,
             "/reload",
-            "Reload configuration, instructions, skills, and MCP",
+            "Reload configuration, instructions, skills, templates and MCP",
             false,
         ),
         Self::new(Kind::Copy, "/copy", "Copy the last reply (Ctrl+X)", false),
@@ -178,6 +179,12 @@ impl Command {
             Kind::Skills,
             SKILL,
             "Choose a skill (Tab to complete)",
+            false,
+        ),
+        Self::new(
+            Kind::Templates,
+            "/prompts",
+            "Choose a prompt template to edit",
             false,
         ),
         Self::new(Kind::Help, "/help", "Show commands and shortcuts", false),
@@ -242,6 +249,7 @@ pub(super) enum Choice {
     Collect(uuid::Uuid),
     StopJob(uuid::Uuid),
     Recall(std::sync::Arc<prompts::Recall>),
+    Template(String),
     Setting(Setting),
     SearchRoute(ion_harness::config::SearchRoute),
 }
@@ -270,6 +278,7 @@ pub(super) enum MenuScreen {
         loading: bool,
     },
     Prompts,
+    Templates,
     Changes,
     Commands,
     Job {
@@ -325,24 +334,64 @@ impl Choice {
     }
 }
 
+pub(super) fn template_label(template: &ion_harness::templates::Template) -> String {
+    let mut label = format!("/{}", template.name);
+    if let Some(hint) = &template.argument_hint {
+        label.push(' ');
+        label.push_str(hint);
+    }
+    label
+}
+
 impl TuiApp {
-    pub(super) fn submit_command(&mut self) {
+    pub(super) fn submit_command(&mut self, follow_up: bool) {
         let text = self.ui.composer.text().trim_start();
         let (name, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-        let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.name == name) else {
+        if let Some(cmd) = Command::ALL.iter().find(|cmd| cmd.name == name) {
+            let args = args.trim();
+            if !cmd.args && !args.is_empty() {
+                self.ui.status = Some(format!(
+                    "{name} takes no arguments · Use // to send as text"
+                ));
+                return;
+            }
+            self.run_command(cmd, args.to_owned());
+        } else if let Some(template) = self.session.complete.template(name) {
+            match template.expand(args) {
+                Ok(text) if self.can_submit_prompt(follow_up) => {
+                    self.queue_expansion(text, self.delivery(follow_up));
+                }
+                Ok(_) => {}
+                Err(err) => self.ui.status = Some(err.into()),
+            }
+        } else {
             self.ui.status = Some(format!(
                 "Unknown command {name:?}. Type /help for commands."
             ));
+        }
+    }
+
+    pub(super) fn refresh_template_picker(&mut self) {
+        let Some(menu) = &mut self.session.menu else {
             return;
         };
-        let args = args.trim();
-        if !cmd.args && !args.is_empty() {
-            self.ui.status = Some(format!(
-                "{name} takes no arguments · Use // to send as text"
-            ));
+        if !matches!(menu.screen, MenuScreen::Templates) {
             return;
         }
-        self.run_command(cmd, args.to_owned());
+        let prompts = &self.session.complete.prompts;
+        menu.warning.clone_from(&prompts.warning);
+        menu.all_rows = prompts
+            .templates
+            .iter()
+            .map(|template| PickerRow {
+                id: Choice::Template(template.name.clone()),
+                label: format!("{} · {}", template_label(template), template.description),
+                available: true,
+            })
+            .collect();
+        // Invalidate the old confirmation even if a name exists in both workspaces.
+        menu.filter(None);
+        self.session.scheduler.immediate();
     }
 
     fn run_command(&mut self, cmd: &Command, args: String) {
@@ -379,6 +428,11 @@ impl TuiApp {
             }
             Kind::Help => {
                 self.open_menu(MenuScreen::Help, hotkeys::rows(), None);
+                return;
+            }
+            Kind::Templates => {
+                self.open_menu(MenuScreen::Templates, Vec::new(), None);
+                self.refresh_template_picker();
                 return;
             }
             Kind::Skills => {

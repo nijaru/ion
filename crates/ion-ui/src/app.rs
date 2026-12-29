@@ -662,7 +662,7 @@ impl TuiApp {
         }
         // The terminal remembers accepted input before expansion. Journal
         // replay can seed older history, but must not duplicate live admissions
-        // or turn a skill invocation into a stale copy of its body.
+        // or turn a skill or template invocation into a stale copy of its body.
         if self.session.recall.is_some()
             || self.session.recall_through.is_some_and(|end| rec.seq > end)
         {

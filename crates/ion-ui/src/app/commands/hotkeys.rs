@@ -12,6 +12,7 @@ impl Menu {
             Choice::MoreSessions => "load more",
             Choice::Navigate(target) => target.enter_label(),
             Choice::Recall(_) => "recall",
+            Choice::Template(_) => "insert",
             Choice::Command(_) | Choice::ReportedChange(_) | Choice::PublishedChange { .. } => {
                 "inspect"
             }

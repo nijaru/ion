@@ -115,6 +115,16 @@ impl TuiHost for Host<'_> {
             .then(|| self.setup.home.path().join("input-history"))
     }
 
+    async fn prompt_templates(&self, cwd: PathBuf) -> ion_harness::templates::Discovery {
+        let home = self.setup.home.path().to_owned();
+        tokio::task::spawn_blocking(move || ion_harness::templates::discover(&cwd, &home))
+            .await
+            .unwrap_or_else(|err| ion_harness::templates::Discovery {
+                warning: Some(format!("Could not load prompt templates: {err}")),
+                ..Default::default()
+            })
+    }
+
     async fn discover_skills(
         &self,
         _cwd: PathBuf,

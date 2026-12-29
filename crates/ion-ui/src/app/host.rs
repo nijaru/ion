@@ -372,6 +372,11 @@ pub trait TuiHost: Sized {
         ion_harness::FileMatches::default()
     }
 
+    /// Take one snapshot for completion, the picker and submission on attach and reload.
+    async fn prompt_templates(&self, _cwd: PathBuf) -> ion_harness::templates::Discovery {
+        Default::default()
+    }
+
     /// Like file discovery, this is polled alongside input and may be dropped.
     async fn discover_skills(&self, _cwd: PathBuf) -> Result<Vec<SkillCommand>, String> {
         Ok(Vec::new())

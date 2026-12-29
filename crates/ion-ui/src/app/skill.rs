@@ -87,9 +87,7 @@ impl TuiApp {
         self.session.pending.skill.clear();
         match res {
             Ok(text) if self.can_submit_prompt(req.delivery == Delivery::FollowUp) => {
-                let invocation = self.ui.composer.take();
-                self.ui.status = None;
-                self.queue_input(text, req.delivery, Some(invocation));
+                self.queue_expansion(text, req.delivery);
                 self.update_complete();
             }
             Ok(_) => {}

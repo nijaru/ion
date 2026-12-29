@@ -575,6 +575,16 @@ impl TuiApp {
             Choice::ReportedChange(id) | Choice::PublishedChange { id, .. } => {
                 return self.open_change(id, select == Selection::Revise);
             }
+            Choice::Template(name) => {
+                // Taking a recalled /prompts may have uncovered a parked draft.
+                if !self.ui.composer.suggest_command(format!("/{name} ")) {
+                    menu.warning = Some(prompts::EDITED_RECALL.into());
+                    return;
+                }
+                self.session.menu = None;
+                self.dismiss_complete();
+                return;
+            }
             Choice::Recall(recall) => {
                 self.session.menu = None;
                 if !self.ui.composer.recall_entry(recall.entry.clone()) {

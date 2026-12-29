@@ -416,7 +416,7 @@ impl TuiApp {
             if let TermEvent::Key(key @ (SEND | QUEUE)) = event
                 && (picker
                     || surface == Surface::Draft
-                        && (self.ui.composer.browsing() || self.session.complete.file_open()))
+                        && (self.ui.composer.browsing() || self.session.complete.len() > 0))
             {
                 while matches!(input.front(), Some(TermEvent::Key(k) | TermEvent::Repeat(k)) if *k == key)
                 {
@@ -445,6 +445,10 @@ impl TuiApp {
     }
 
     pub(super) fn key(&mut self, key: Key) -> bool {
+        // A workspace change can precede the next post-edit completion refresh.
+        if matches!(key, SEND | QUEUE | COMPLETE) {
+            self.update_complete();
+        }
         // Consume the arm before any early return, even for an ignored key.
         self.expire_quit(Instant::now());
         let armed = self.disarm();
@@ -733,15 +737,15 @@ impl TuiApp {
         let start = text.len() - text.trim_start().len();
         let escaped = !literal && text[start..].starts_with("//");
         let skill = !literal && text[start..].starts_with(SKILL);
+        let follow_up = key == QUEUE;
         if !literal && !escaped && !skill && text[start..].starts_with('/') {
-            self.submit_command();
+            self.submit_command(follow_up);
             return;
         }
         if self.shell_draft().is_some() {
             self.submit_shell(key == SEND);
             return;
         }
-        let follow_up = key == QUEUE;
         if !self.can_submit_prompt(follow_up) {
             return;
         }
