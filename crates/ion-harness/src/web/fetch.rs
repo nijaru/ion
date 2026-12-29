@@ -106,8 +106,8 @@ impl Fetch {
                     "find must be nonblank, at most 256 characters and fit within limit",
                 ));
             }
-            let snapshot = if let Some(id) = &r.snapshot_id {
-                self.store.read(id, &source, &r, ctx.session_id())?
+            let (snapshot, fresh) = if let Some(id) = &r.snapshot_id {
+                (self.store.read(id, &source, &r, ctx.session_id())?, false)
             } else {
                 let doc = download(
                     source,
@@ -119,9 +119,13 @@ impl Fetch {
                 .await?;
                 // A ready response can finish in the same poll as cancellation.
                 crate::file::check_cancel(&ctx.cancel)?;
-                self.store.retain(doc, ctx.session_id())?
+                (self.store.prepare(doc, ctx.session_id())?, true)
             };
-            view::render(&snapshot, &r, ctx.byte_budget.min(48_000), start)
+            let rendered = view::render(&snapshot, &r, ctx.byte_budget.min(48_000), start)?;
+            if fresh {
+                self.store.publish(snapshot);
+            }
+            Ok(rendered)
         };
         tokio::select! {biased;
             _=ctx.cancel.cancelled()=>Err(ToolError::Cancelled),

@@ -47,6 +47,18 @@ impl WebTools {
             fetch: self.fetch.clone(),
         }
     }
+    /// Full reload clears the fetch snapshot cache while preserving account-keyed
+    /// search rate limits and cooldowns.
+    pub fn reload_search(&self, settings: &SearchSettings, models: SearchModels) -> Self {
+        Self {
+            search: Arc::new(search::Search::new(
+                settings,
+                self.search.limits.clone(),
+                models,
+            )),
+            fetch: Default::default(),
+        }
+    }
     pub fn search(&self) -> Option<Arc<dyn Tool>> {
         self.search
             .eligible()

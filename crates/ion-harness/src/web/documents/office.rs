@@ -403,17 +403,55 @@ fn has_text(text: &str) -> bool {
 
 fn rich_text(node: Node<'_, '_>) -> String {
     let mut out = String::new();
-    for n in node.descendants() {
+    collect_rich_text(node, &mut out, 0);
+    out
+}
+
+fn collect_rich_text(node: Node<'_, '_>, out: &mut String, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    match node.tag_name().name() {
         // Phonetic annotations (rPh) also contain t elements but aren't values.
-        if n.has_tag_name("t") && !n.parent().is_some_and(|p| p.has_tag_name("rPh")) {
-            for child in n.children().filter(|c| c.is_text()) {
+        "rPh" => {}
+        "t" => {
+            for child in node.children().filter(|c| c.is_text()) {
                 if let Some(text) = child.text() {
                     out.push_str(text);
                 }
             }
         }
+        "AlternateContent" => {
+            let fallback = node
+                .children()
+                .find(|n| n.is_element() && n.has_tag_name("Fallback"));
+            let start = out.len();
+            if let Some(branch) = fallback {
+                for child in branch.children().filter(Node::is_element) {
+                    collect_rich_text(child, out, depth + 1);
+                }
+            }
+            if !has_text(&out[start..]) {
+                for branch in node
+                    .children()
+                    .filter(|n| n.is_element() && n.has_tag_name("Choice"))
+                {
+                    out.truncate(start);
+                    for child in branch.children().filter(Node::is_element) {
+                        collect_rich_text(child, out, depth + 1);
+                    }
+                    if has_text(&out[start..]) {
+                        break;
+                    }
+                }
+            }
+        }
+        _ => {
+            for child in node.children().filter(Node::is_element) {
+                collect_rich_text(child, out, depth + 1);
+            }
+        }
     }
-    out
 }
 
 fn workbook(package: &mut Package<'_>, out: &mut Output) -> Result<(), ToolError> {

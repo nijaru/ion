@@ -864,14 +864,109 @@ async fn pptx_accepts_custom_slide_relationship_targets() {
 
 #[tokio::test]
 async fn plain_text_mentioning_pdf_header_is_not_misclassified_as_pdf() {
-    let body = b"%PDF- is the required header prefix for a PDF document.\n".to_vec();
+    let body = b"%PDF-1.7 is the required header prefix for a PDF document.\n".to_vec();
     let out = download(&Fetch::default(), json!({"url":URL}), "text/plain", body)
         .await
         .unwrap();
     assert!(
         out.model_view
-            .contains("%PDF- is the required header prefix"),
+            .contains("%PDF-1.7 is the required header prefix"),
         "{}",
         out.model_view
+    );
+}
+
+#[tokio::test]
+async fn pdf_indirect_filter_and_extgstate_font_are_extracted() {
+    let mut doc = Document::with_version("1.4");
+    let pages = doc.new_object_id();
+    let f1 = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let gs1 = doc.add_object(dictionary! {
+        "Type" => "ExtGState",
+        "Font" => vec![f1.into(), Object::Integer(12)],
+    });
+    let resources = doc.add_object(dictionary! {
+        "ExtGState" => dictionary! { "GS1" => gs1 },
+    });
+    let filter_ref = doc.add_object(Object::Name(b"FlateDecode".to_vec()));
+    let mut stream = Stream::new(
+        dictionary! {},
+        format!("/GS1 gs BT {} (IndirectFlate) Tj ET", " ".repeat(128)).into_bytes(),
+    );
+    stream.compress().unwrap();
+    assert!(stream.is_compressed());
+    stream.dict.set("Filter", filter_ref);
+    let content = doc.add_object(stream);
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages,
+        "Contents" => content,
+        "Resources" => resources,
+    });
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+
+    let out = download(&Fetch::default(), json!({"url":URL}), BINARY, bytes)
+        .await
+        .unwrap();
+    assert!(
+        out.model_view.contains("IndirectFlate"),
+        "{}",
+        out.model_view
+    );
+}
+
+#[tokio::test]
+async fn failed_initial_view_does_not_evict_existing_snapshots() {
+    let tool = Fetch::default();
+    let first = download(
+        &tool,
+        json!({"url": "https://example.org/0", "limit": 5}),
+        "text/plain",
+        b"first-doc-body".to_vec(),
+    )
+    .await
+    .unwrap();
+    let first_cursor = cursor(&first);
+    for i in 1..8 {
+        download(
+            &tool,
+            json!({"url": format!("https://example.org/{i}")}),
+            "text/plain",
+            format!("doc-{i}").into_bytes(),
+        )
+        .await
+        .unwrap();
+    }
+    // 9th fetch fails view validation (offset beyond content) and must not evict snapshot 0.
+    let err = download(
+        &tool,
+        json!({"url": "https://example.org/8", "offset": 999_999}),
+        "text/plain",
+        b"short".to_vec(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("offset"), "{err}");
+    let resumed = page(&tool, first_cursor).await.unwrap();
+    assert!(
+        resumed.model_view.contains("-doc-"),
+        "{}",
+        resumed.model_view
     );
 }

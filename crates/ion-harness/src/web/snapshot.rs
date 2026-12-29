@@ -150,7 +150,7 @@ impl SnapshotStore {
         entries.retain(|s| s.created.elapsed() < TTL);
         entries
     }
-    pub fn retain(
+    pub fn prepare(
         &self,
         mut doc: Document,
         owner: Option<&SessionId>,
@@ -175,21 +175,22 @@ impl SnapshotStore {
         if bytes > MAX_BYTES {
             return Err(failed("Extraction too large to retain"));
         }
-        let mut entries = self.live();
-        while entries.len() >= 8
-            || entries.iter().map(|s| s.bytes).sum::<usize>() + bytes > MAX_BYTES
-        {
-            entries.pop_front();
-        }
-        let snapshot = Arc::new(Snapshot {
+        Ok(Arc::new(Snapshot {
             id: Uuid::new_v4(),
             doc,
             owner: owner.cloned(),
             created: Instant::now(),
             bytes,
-        });
-        entries.push_back(snapshot.clone());
-        Ok(snapshot)
+        }))
+    }
+    pub fn publish(&self, snapshot: Arc<Snapshot>) {
+        let mut entries = self.live();
+        while entries.len() >= 8
+            || entries.iter().map(|s| s.bytes).sum::<usize>() + snapshot.bytes > MAX_BYTES
+        {
+            entries.pop_front();
+        }
+        entries.push_back(snapshot);
     }
     pub fn read(
         &self,

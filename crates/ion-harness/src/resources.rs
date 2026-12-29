@@ -117,7 +117,7 @@ impl ToolScope {
         self.observe(&cfg, None);
         let env = self.current.env.latest();
         let web = if definitions.is_some() {
-            crate::WebTools::new(&cfg.search, models)
+            self.current.web.reload_search(&cfg.search, models)
         } else {
             self.current.web.with_search(&cfg.search, models)
         };

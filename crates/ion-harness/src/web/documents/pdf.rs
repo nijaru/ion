@@ -76,6 +76,99 @@ pub(super) fn extract(
 // lopdf's extract_text_with_limit indexes the entire page tree on each call
 // and bounds inflated streams, not the text produced by font mappings. Use its
 // page, operator and font decoders directly so we can stop at the output limit.
+// Decode each page content stream explicitly so indirect /Filter or
+// /DecodeParms references are resolved and undecodable streams fail closed.
+fn page_content(
+    doc: &Document,
+    id: ObjectId,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, ToolError> {
+    let invalid = || failed("Cannot extract PDF page: malformed or exceeds stream limit");
+    let mut content = Vec::new();
+    for stream_id in doc.get_page_contents(id) {
+        check_cancel(cancel)?;
+        let stream = doc
+            .get_object(stream_id)
+            .and_then(Object::as_stream)
+            .map_err(|_| invalid())?;
+        let remaining = MAX_STREAM.saturating_sub(content.len());
+        let decoded = if stream.dict.has(b"Filter") {
+            let mut resolved = stream.clone();
+            let filter = stream
+                .dict
+                .get_deref(b"Filter", doc)
+                .map_err(|_| invalid())?;
+            let filter = match filter {
+                Object::Array(items) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for item in items {
+                        let (_, obj) = doc.dereference(item).map_err(|_| invalid())?;
+                        out.push(obj.clone());
+                    }
+                    Object::Array(out)
+                }
+                other => other.clone(),
+            };
+            resolved.dict.set("Filter", filter);
+            if stream.dict.has(b"DecodeParms") {
+                let parms = stream
+                    .dict
+                    .get_deref(b"DecodeParms", doc)
+                    .map_err(|_| invalid())?;
+                resolved.dict.set("DecodeParms", parms.clone());
+            }
+            resolved
+                .decompressed_content_with_limit(remaining)
+                .map_err(|_| invalid())?
+        } else {
+            if stream.content.len() > remaining {
+                return Err(invalid());
+            }
+            stream.content.clone()
+        };
+        if content.len().saturating_add(decoded.len()) > MAX_STREAM {
+            return Err(invalid());
+        }
+        content.extend_from_slice(&decoded);
+        content.push(b'\n');
+    }
+    Ok(content)
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum FontKey {
+    Page(Vec<u8>),
+    ExtGState(Vec<u8>),
+}
+
+fn load_font<'a>(
+    doc: &'a Document,
+    key: FontKey,
+    font: &'a lopdf::Dictionary,
+    encodings: &mut BTreeMap<FontKey, Option<Encoding<'a>>>,
+) -> Result<(), ToolError> {
+    if !encodings.contains_key(&key) {
+        if encodings.len() == 64 {
+            return Err(failed("PDF page exceeds the font limit"));
+        }
+        // Identity-H/V composite fonts without a usable ToUnicode
+        // map cannot be decoded reliably; lopdf silently falls back
+        // to StandardEncoding, which fabricates Latin characters.
+        let encoding = font
+            .get_font_encoding_with_limit(doc, 512 << 10)
+            .map_err(|_| failed("Cannot extract PDF page: malformed or exceeds stream limit"))?;
+        let entry = if is_identity_encoding(font, doc)
+            && !matches!(encoding, Encoding::UnicodeMapEncoding(_))
+        {
+            None
+        } else {
+            Some(encoding)
+        };
+        encodings.insert(key, entry);
+    }
+    Ok(())
+}
+
 fn page(
     doc: &Document,
     id: ObjectId,
@@ -83,15 +176,14 @@ fn page(
     cancel: &CancellationToken,
 ) -> Result<(), ToolError> {
     let invalid = |_| failed("Cannot extract PDF page: malformed or exceeds stream limit");
-    let bytes = doc
-        .get_page_content_with_limit(id, MAX_STREAM)
-        .map_err(invalid)?;
+    let bytes = page_content(doc, id, cancel)?;
     let bytes = strip_comments(&bytes);
     check_cancel(cancel)?;
     let fonts = doc.get_page_fonts(id).map_err(invalid)?;
-    let mut encodings: BTreeMap<&[u8], Option<Encoding<'_>>> = BTreeMap::new();
-    let mut current = None;
-    let mut saved = Vec::new();
+    let ext_gstate = page_ext_gstate(doc, id);
+    let mut encodings: BTreeMap<FontKey, Option<Encoding<'_>>> = BTreeMap::new();
+    let mut current: Option<FontKey> = None;
+    let mut saved: Vec<Option<FontKey>> = Vec::new();
     let mut line_break = false;
     // Decode one operation at a time: a long vector drawing need not stay in
     // memory, and cancellation or an output cut can stop the decoder early.
@@ -104,36 +196,33 @@ fn page(
                 if saved.len() == 256 {
                     return Err(failed("PDF page exceeds the graphics state nesting limit"));
                 }
-                saved.push(current);
+                saved.push(current.clone());
             }
             "Q" => current = saved.pop().flatten(),
+            "gs" => {
+                if let Some(name) = op.operands.first().and_then(|o| o.as_name().ok())
+                    && let Some(font) = ext_gstate
+                        .get(name)
+                        .and_then(|gs| gs.get_deref(b"Font", doc).ok())
+                        .and_then(|f| f.as_array().ok())
+                        .and_then(|arr| arr.first())
+                        .and_then(|f| doc.dereference(f).ok())
+                        .and_then(|(_, obj)| obj.as_dict().ok())
+                {
+                    let key = FontKey::ExtGState(name.to_vec());
+                    load_font(doc, key.clone(), font, &mut encodings)?;
+                    current = Some(key);
+                }
+            }
             "Tf" => {
                 let font = op
                     .operands
                     .first()
                     .and_then(|o| o.as_name().ok())
                     .and_then(|name| fonts.get_key_value(name));
-                current = font.map(|(name, _)| name.as_slice());
-                if let Some((name, font)) = font
-                    && !encodings.contains_key(name.as_slice())
-                {
-                    if encodings.len() == 64 {
-                        return Err(failed("PDF page exceeds the font limit"));
-                    }
-                    // Identity-H/V composite fonts without a usable ToUnicode
-                    // map cannot be decoded reliably; lopdf silently falls back
-                    // to StandardEncoding, which fabricates Latin characters.
-                    let encoding = font
-                        .get_font_encoding_with_limit(doc, 512 << 10)
-                        .map_err(invalid)?;
-                    let entry = if is_identity_encoding(font, doc)
-                        && matches!(encoding, Encoding::SimpleEncoding(b"StandardEncoding"))
-                    {
-                        None
-                    } else {
-                        Some(encoding)
-                    };
-                    encodings.insert(name.as_slice(), entry);
+                current = font.map(|(name, _)| FontKey::Page(name.clone()));
+                if let Some((name, font)) = font {
+                    load_font(doc, FontKey::Page(name.clone()), font, &mut encodings)?;
                 }
             }
             "T*" | "ET" | "Tm" => line_break = true,
@@ -141,7 +230,7 @@ fn page(
                 line_break |= op.operands.get(1).and_then(|o| o.as_float().ok()) != Some(0.0);
             }
             "Tj" | "TJ" | "'" | "\"" => {
-                let Some(entry) = current.and_then(|name| encodings.get(name)) else {
+                let Some(entry) = current.as_ref().and_then(|name| encodings.get(name)) else {
                     out.notice("Some PDF text was skipped because its font could not be resolved");
                     continue;
                 };
@@ -286,6 +375,36 @@ fn strip_comments(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     std::borrow::Cow::Owned(out)
 }
 
+fn page_ext_gstate<'a>(
+    doc: &'a Document,
+    id: ObjectId,
+) -> BTreeMap<Vec<u8>, &'a lopdf::Dictionary> {
+    let mut states = BTreeMap::new();
+    let Ok((direct, indirect)) = doc.get_page_resources(id) else {
+        return states;
+    };
+    let mut collect = |res: &'a lopdf::Dictionary| {
+        if let Ok(dict) = res.get_deref(b"ExtGState", doc).and_then(Object::as_dict) {
+            for (name, val) in dict.iter() {
+                if let Ok((_, obj)) = doc.dereference(val)
+                    && let Ok(gs) = obj.as_dict()
+                {
+                    states.entry(name.clone()).or_insert(gs);
+                }
+            }
+        }
+    };
+    if let Some(res) = direct {
+        collect(res);
+    }
+    for res_id in indirect {
+        if let Ok(res) = doc.get_dictionary(res_id) {
+            collect(res);
+        }
+    }
+    states
+}
+
 fn show(
     encoding: &Encoding<'_>,
     bytes: &[u8],
@@ -293,14 +412,36 @@ fn show(
     cancel: &CancellationToken,
 ) -> Result<(), ToolError> {
     // A single code can map to hundreds of UTF-16 bytes. Bound the temporary
-    // decode buffer even for a very long string in a single Tj operation.
-    for chunk in bytes.chunks(4096) {
+    // decode buffer even for a very long string in a single Tj operation,
+    // without splitting multi-byte CMap source codes across chunk boundaries.
+    let mut pos = 0;
+    while pos < bytes.len() {
         check_cancel(cancel)?;
-        let Ok(text) = encoding.bytes_to_string(chunk) else {
-            out.notice("Some PDF text used an unsupported font encoding and was skipped");
-            return Ok(());
+        let mut end = (pos + 4096).min(bytes.len());
+        let mut text = match encoding.bytes_to_string(&bytes[pos..end]) {
+            Ok(text) => text,
+            Err(_) => {
+                out.notice("Some PDF text used an unsupported font encoding and was skipped");
+                return Ok(());
+            }
         };
+        if end < bytes.len() && text.ends_with('\u{FFFD}') {
+            // Try extending by 1..=3 bytes to complete a split variable-width code.
+            for extra in 1..=3 {
+                if end + extra > bytes.len() {
+                    break;
+                }
+                if let Ok(wider) = encoding.bytes_to_string(&bytes[pos..end + extra])
+                    && !wider.ends_with('\u{FFFD}')
+                {
+                    text = wider;
+                    end += extra;
+                    break;
+                }
+            }
+        }
         out.push(&text);
+        pos = end;
         if out.stopped() {
             break;
         }
