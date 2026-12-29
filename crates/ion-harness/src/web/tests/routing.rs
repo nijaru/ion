@@ -1,7 +1,9 @@
 use super::super::search::{Request, Search, SendError};
 use super::*;
 use reqwest::Request as Http;
+use std::cell::{Cell, RefCell};
 
+mod failures;
 mod native;
 
 fn bind(ids: &[&str], available: bool) -> Search {
@@ -31,15 +33,15 @@ async fn script(
     input: Value,
     replies: Vec<Response>,
 ) -> (Vec<Http>, Result<ToolOutput, ToolError>) {
-    let mut calls = vec![];
-    let mut replies = replies.into_iter();
+    let calls = RefCell::new(vec![]);
+    let replies = RefCell::new(replies.into_iter());
     let out = s
         .run(input, &ctx(50000), async |_, req| {
-            calls.push(req);
-            Ok(replies.next().unwrap())
+            calls.borrow_mut().push(req);
+            Ok(replies.borrow_mut().next().unwrap())
         })
         .await;
-    (calls, out)
+    (calls.into_inner(), out)
 }
 #[tokio::test(start_paused = true)]
 async fn default_is_not_keyless_and_batch_schema_depends_on_configured_availability() {
@@ -144,6 +146,59 @@ async fn parallel_is_one_request_with_exact_product_and_policy() {
         );
     }
 }
+#[tokio::test]
+async fn redundant_objectives_are_omitted_without_losing_mode_hints() {
+    for (id, query, objective) in [
+        ("exa/auto", json!("rust"), " rust "),
+        ("parallel/fast", json!(["rust", "docs"]), "docs"),
+        ("parallel/basic", json!(["rust", "docs"]), "rust | docs"),
+    ] {
+        let s = bind(&[id], true);
+        for mode in ["auto", "keyword"] {
+            let (calls, out) = script(
+                &s,
+                json!({"query":query,"objective":objective,"mode":mode}),
+                vec![response(200, json!({"results":[]}))],
+            )
+            .await;
+            let body = payload(&calls[0]);
+            if mode == "auto" {
+                assert!(body.get("objective").is_none());
+            } else {
+                assert_eq!(
+                    body["objective"],
+                    "Prefer sources matching the exact query terms."
+                );
+            }
+            assert!(!out.unwrap().model_view.contains("objective"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn returned_feed_dates_are_verified_but_not_valid_request_bounds() {
+    let old = "Tue, 31 Dec 2024 23:59:59 +0000";
+    assert!(Request::parse(json!({"query":"rust","date_range":{"from":old}})).is_err());
+    let input = json!({"query":"rust", "date_range":{"from":"2025-01-01", "to":"2025-01-01"}});
+    let reply = json!({"results":[
+        {"url":"https://docs.org/old", "publishedDate":old},
+        {"url":"https://docs.org/later", "publishedDate":"2025-01-02 01:00:00+00:00"},
+        {"url":"https://docs.org/inside", "publishedDate":"Tue, 31 Dec 2024 23:59:59 -0100", "id":"result-1", "score":1.5}
+    ]});
+    let (_, out) = script(
+        &bind(&["exa/auto"], true),
+        input,
+        vec![response(200, reply)],
+    )
+    .await;
+    let text = out.unwrap().model_view;
+    for expected in ["/inside", "Removed 2", "Source ID: result-1"] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(text.ends_with("Score: 1"), "{text}");
+    assert!(!text.contains("undated") && !text.contains("/old") && !text.contains("/later"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn exa_filters_dates_domains_and_merges_before_limit() {
     let s = bind(
@@ -209,10 +264,10 @@ async fn deepseek_composes_inclusive_day_operators_and_counts_unicode() {
         "query":"a", "domains":{"include":["a.org","b.org"],"exclude":["c.org"]},
         "date_range":{"from":"2024-03-01T00:00Z","to":"2024-03-02"}
     });
-    let reply =
-        json!({"results":[{"url":"https://a.org","summary":"summary","date":"2024-03-01"}]});
+    let reply = json!({"results":[{"url":"https://a.org","summary":"summary","date":"2024-03-01","rerank_score":1.5}]});
     let (calls, out) = script(&s, input, vec![response(200, reply)]).await;
-    assert!(out.unwrap().model_view.contains("Provider summary"));
+    let view = out.unwrap().model_view;
+    assert!(view.contains("Provider summary") && view.contains("Score: 0.5"));
     assert_eq!(calls[0].headers()["authorization"], "Bearer mock-secret");
     assert_eq!(
         payload(&calls[0]),
@@ -288,6 +343,29 @@ async fn recent_posts_are_explicit_not_a_general_fallback() {
             .is_err()
     );
 }
+#[tokio::test]
+async fn x_accepts_absent_but_not_malformed_post_data() {
+    let s = bind(&["x"], true);
+    for (body, empty) in [
+        (json!({}), true),
+        (json!({"meta":{}}), true),
+        (json!({"data":null}), false),
+        (json!({"errors":[{}]}), false),
+    ] {
+        let (_, out) = script(
+            &s,
+            json!({"query":"rust", "x":{}}),
+            vec![response(200, body)],
+        )
+        .await;
+        if empty {
+            assert!(out.unwrap().model_view.contains("Sources: none"));
+        } else {
+            assert!(out.is_err());
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn fallback_requires_positive_evidence_of_safe_refusal() {
     for (code, data, advance) in [
@@ -319,16 +397,14 @@ async fn fallback_requires_positive_evidence_of_safe_refusal() {
             )
         }
     }
-    for route in ["firecrawl", "brave"] {
-        let (calls, out) = script(
-            &bind(&[route, "exa/auto"], true),
-            json!({"query":"test"}),
-            vec![response(402, json!({}))],
-        )
-        .await;
-        assert_eq!(calls.len(), 1);
-        assert!(out.unwrap_err().to_string().contains("no safe fallback"));
-    }
+    let (calls, out) = script(
+        &bind(&["brave", "exa/auto"], true),
+        json!({"query":"test"}),
+        vec![response(402, json!({}))],
+    )
+    .await;
+    assert_eq!(calls.len(), 1);
+    assert!(out.unwrap_err().to_string().contains("no safe fallback"));
     let (calls, out) = script(
         &bind(&["parallel/fast", "exa/auto", "firecrawl"], true),
         json!({"query":"x","date_range":{"to":"2025-03-01"}}),
@@ -359,11 +435,11 @@ async fn transport_failures_and_shared_deadline() {
         ("firecrawl", true, false),
         ("exa/auto", false, false),
     ] {
-        let mut calls = 0;
+        let calls = Cell::new(0);
         let result = bind(&[id, "parallel/basic"], true)
             .run(json!({"query":"a"}), &ctx(1024), async |_, _| {
-                calls += 1;
-                if calls > 1 {
+                calls.set(calls.get() + 1);
+                if calls.get() > 1 {
                     Ok(response(200, json!({"results":[]})))
                 } else if timeout {
                     Err(SendError::Timeout)
@@ -373,33 +449,34 @@ async fn transport_failures_and_shared_deadline() {
             })
             .await;
         assert_eq!(result.is_ok(), allowed);
-        assert_eq!(calls, 1 + usize::from(allowed));
+        assert_eq!(calls.get(), 1 + usize::from(allowed));
     }
     let start = Instant::now();
-    let mut calls = 0;
+    let calls = Cell::new(0);
     let err = bind(&["firecrawl", "brave", "exa/lite"], true)
         .run(json!({"query":"a"}), &ctx(1024), async |_, _| {
-            calls += 1;
+            calls.set(calls.get() + 1);
             tokio::time::sleep(Duration::from_secs(40)).await;
             Ok(response(429, json!({})))
         })
         .await
         .unwrap_err();
-    assert_eq!(calls, 2);
+    assert_eq!(calls.get(), 2);
     assert_eq!(start.elapsed(), Duration::from_secs(60));
     assert!(err.to_string().contains("timed out"));
+    assert!(err.to_string().contains("earlier attempts: firecrawl"));
     let context = ctx(1024);
-    let mut calls = 0;
+    let calls = Cell::new(0);
     let err = bind(&["firecrawl", "brave"], true)
         .run(json!({"query":"a"}), &context, async |_, _| {
-            calls += 1;
+            calls.set(calls.get() + 1);
             context.cancel.cancel();
             Ok(response(503, json!({})))
         })
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::Cancelled));
-    assert_eq!(calls, 1);
+    assert_eq!(calls.get(), 1);
 }
 #[tokio::test(start_paused = true)]
 async fn cooldowns_use_account_names_and_explicit_delays() {

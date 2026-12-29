@@ -1,51 +1,65 @@
 use super::Hit;
 use crate::web::{public_url, search::SendError};
-use reqwest::{Client, Method, Request, Response, header::LOCATION};
-use std::{collections::HashMap, time::Duration};
+use futures_util::{StreamExt, stream};
+use reqwest::{Client, Method, Request, Response, Url, header::LOCATION};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 use tokio::time::{Instant, timeout_at};
 
-/// Gemini typically supplies an opaque Google attribution link. Inspect one
-/// Location header at the fixed Google origin, never request its destination.
-/// Keep the original grounding URL if resolution fails or runs out of time.
+fn redirect(raw: &str) -> Option<Url> {
+    let url = public_url(raw).ok()?;
+    (url.scheme() == "https"
+        && url.domain() == Some("vertexaisearch.cloud.google.com")
+        && url.path().starts_with("/grounding-api-redirect/"))
+    .then_some(url)
+}
+
+/// Inspect one Location header at the fixed Google origin, never request its
+/// destination. Dropping the stream cancels all outstanding credentialless probes.
 pub(in crate::web) async fn resolve(
     hits: &mut [Hit],
     limit: usize,
     deadline: Instant,
     client: &Client,
-    send: &mut impl AsyncFnMut(Client, Request) -> Result<Response, SendError>,
+    send: &impl AsyncFn(Client, Request) -> Result<Response, SendError>,
 ) {
     let now = Instant::now();
     let until = now + Duration::from_secs(5).min(deadline.saturating_duration_since(now) / 2);
+    let mut seen = HashSet::new();
+    let urls: Vec<_> = hits
+        .iter()
+        .filter_map(|hit| redirect(&hit.url))
+        .filter(|url| seen.insert(url.clone()))
+        .take(limit)
+        .collect();
+    let mut probes = stream::iter(urls)
+        .map(|url| async move {
+            let request = Request::new(Method::HEAD, url.clone());
+            let response = send(client.clone(), request).await.ok()?;
+            if !response.status().is_redirection() {
+                return None;
+            }
+            let location = response.headers().get(LOCATION)?.to_str().ok()?;
+            let target = public_url(url.join(location).ok()?.as_str()).ok()?;
+            Some((url, target))
+        })
+        .buffer_unordered(4);
     let mut resolved = HashMap::new();
+    while Instant::now() < until
+        && let Ok(Some(result)) = timeout_at(until, probes.next()).await
+    {
+        if let Some((url, target)) = result {
+            resolved.insert(url, target);
+        }
+    }
     for hit in hits {
-        let Ok(url) = public_url(&hit.url) else {
-            continue;
-        };
-        if url.scheme() != "https"
-            || url.domain() != Some("vertexaisearch.cloud.google.com")
-            || !url.path().starts_with("/grounding-api-redirect/")
+        if let Some(url) = redirect(&hit.url)
+            && let Some(target) = resolved.get(&url)
         {
-            continue;
+            hit.grounding_url = Some(url.into());
+            hit.url = target.to_string();
         }
-        if let Some(target) = resolved.get(url.as_str()) {
-            hit.url.clone_from(target);
-            continue;
-        }
-        if resolved.len() >= limit || Instant::now() >= until {
-            continue;
-        }
-        let request = Request::new(Method::HEAD, url.clone());
-        if let Ok(Ok(response)) = timeout_at(until, send(client.clone(), request)).await
-            && response.status().is_redirection()
-            && let Some(location) = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|v| v.to_str().ok())
-            && let Ok(target) = url.join(location)
-            && let Ok(target) = public_url(target.as_str())
-        {
-            hit.url = target.into();
-        }
-        resolved.insert(url.to_string(), hit.url.clone());
     }
 }

@@ -32,6 +32,7 @@ pub(super) fn hit(row: &Value) -> Hit {
         summary.or_else(|| text(&row["snippet"])),
         text(&row["date"]),
     );
+    hit.score = row["rerank_score"].as_f64().map(|v| (v / 3.).clamp(0., 1.));
     if is_summary {
         hit.kind = crate::web::evidence::Excerpt::Summary;
     }

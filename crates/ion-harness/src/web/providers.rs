@@ -1,7 +1,7 @@
 //! Only these fixed endpoints can receive search credentials. Adapters plan one
 //! request, never dispatch, retry, or choose a different product.
-use super::{ToolError, evidence::Hit, failed, search::Request};
-use crate::config::{SearchProvider as Provider, SearchRoute};
+use super::{ToolError, evidence::Hit, failed, models::Account, search::Request};
+use crate::config::SearchProvider as Provider;
 use reqwest::{
     Client, RequestBuilder,
     header::{HeaderMap, HeaderValue},
@@ -18,6 +18,8 @@ mod brave;
 mod deepseek;
 mod exa;
 mod firecrawl;
+mod metadata;
+pub(super) use metadata::{Metadata, Reply, retry_note};
 pub(super) mod native;
 mod parallel;
 mod x;
@@ -167,116 +169,70 @@ pub(super) fn parse(p: Provider, root: &Value) -> Result<Vec<Hit>, ToolError> {
     Ok(rows.iter().map(parse).collect())
 }
 
-fn reports_usage(value: &Value) -> bool {
-    match value {
-        Value::Object(fields) => fields.iter().any(|(name, v)| {
-            matches!(
-                name.as_str(),
-                "usage"
-                    | "usageMetadata"
-                    | "promptTokenCount"
-                    | "candidatesTokenCount"
-                    | "totalTokenCount"
-                    | "web_search_requests"
-                    | "webSearchQueries"
-                    | "cost"
-                    | "costUsd"
-                    | "cost_usd"
-                    | "costDollars"
-                    | "billedUnits"
-                    | "billed_units"
-                    | "credits"
-                    | "creditsUsed"
-                    | "billedUnit"
-                    | "cost_dollars"
-                    | "totalTokens"
-                    | "inputTokens"
-                    | "outputTokens"
-                    | "credits_used"
-                    | "total_tokens"
-                    | "input_tokens"
-                    | "output_tokens"
-            ) || reports_usage(v)
-        }),
-        Value::Array(values) => values.iter().any(reports_usage),
-        _ => false,
-    }
-}
-fn refusal(p: Provider, status: u16) -> bool {
+fn refusal(p: Provider, status: u16) -> Option<&'static str> {
     use Provider::*;
-    matches!(status, 401 | 403 | 429)
-        || (status == 402
-            && matches!(
-                p,
-                ParallelTurbo
-                    | ParallelFast
-                    | ParallelBasic
-                    | ParallelAdvanced
-                    | ExaLite
-                    | ExaAuto
-                    | DeepSeek
-                    | X
-            ))
-}
-pub(super) fn safe_refusal(p: Provider, status: u16, payload: &Value) -> bool {
-    payload.is_object()
-        && !reports_usage(payload)
-        && (refusal(p, status) || (p == Provider::Firecrawl && (500..600).contains(&status)))
+    match (p, status) {
+        (Firecrawl, 401 | 402 | 403 | 429) => {
+            Some("keyless access refused (quota or sign-in required)")
+        }
+        (_, 401 | 403) => Some("authentication rejected"),
+        (_, 429) => Some("quota exhausted (rate limit)"),
+        (
+            ParallelTurbo | ParallelFast | ParallelBasic | ParallelAdvanced | ExaLite | ExaAuto
+            | DeepSeek | X,
+            402,
+        ) => Some("insufficient credits"),
+        _ => None,
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Limits {
-    // All Brave accounts share start pacing and its reported quota windows.
+    // Pace Brave starts globally, but apply quota windows to the accepted account.
     brave: tokio::sync::Mutex<Option<Instant>>,
-    blocked: Mutex<HashMap<String, Option<Instant>>>,
-}
-fn bucket(route: &SearchRoute) -> &str {
-    if route.provider() == Provider::Brave {
-        "brave"
-    } else {
-        route.credential().unwrap_or_else(|| route.provider().id())
-    }
+    blocked: Mutex<HashMap<Account, Option<Instant>>>,
 }
 impl Limits {
-    fn blocked(&self, route: &SearchRoute) -> bool {
-        self.blocked
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(bucket(route))
-            .is_some_and(|until| until.is_none_or(|t| t > Instant::now()))
-    }
-    pub async fn admit(&self, route: &SearchRoute) -> bool {
-        if self.blocked(route) {
-            return false;
+    fn available(&self, account: &Account) -> Result<(), Duration> {
+        let blocked = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        match blocked.get(account) {
+            Some(None) => Err(Duration::MAX),
+            Some(Some(until)) if *until > now => Err(*until - now),
+            _ => Ok(()),
         }
-        if route.provider() == Provider::Brave {
+    }
+    pub async fn admit(&self, p: Provider, account: &Account) -> Result<(), Duration> {
+        self.available(account)?;
+        if p == Provider::Brave {
             let mut next = self.brave.lock().await;
             if let Some(start) = *next
                 && start > Instant::now()
             {
                 tokio::time::sleep_until(start).await;
             }
-            if self.blocked(route) {
-                return false;
-            }
+            self.available(account)?;
             *next = Some(Instant::now() + Duration::from_secs(1));
         }
-        true
+        Ok(())
     }
-    pub fn observe(&self, route: &SearchRoute, status: u16, headers: &HeaderMap) {
-        let p = route.provider();
+    fn observe(
+        &self,
+        p: Provider,
+        account: &Account,
+        status: u16,
+        headers: &HeaderMap,
+    ) -> Option<Duration> {
         let now = SystemTime::now();
         let retry = retry_after(headers, now);
         let delay = match p {
             Provider::Brave => brave::delay(headers, now, retry),
-            // Keyless 402 also closes the local quota window. It does not
-            // authorize sending this query on to another product.
-            Provider::Firecrawl if refusal(p, status) || status == 402 => Some(
+            Provider::Firecrawl if refusal(p, status).is_some() => Some(
                 retry
                     .unwrap_or(Duration::from_secs(60))
                     .max(Duration::from_secs(1)),
             ),
-            _ if matches!(status, 429 | 402) && refusal(p, status) => retry,
+            _ if matches!(status, 429 | 402) && refusal(p, status).is_some() => retry,
             _ => None,
         };
         if let Some(delay) = delay
@@ -286,10 +242,11 @@ impl Limits {
             self.blocked
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .entry(bucket(route).to_owned())
+                .entry(account.clone())
                 .and_modify(|old| *old = old.zip(until).map(|(a, b)| a.max(b)))
                 .or_insert(until);
         }
+        delay.or(retry)
     }
 }
 fn number(raw: &str) -> Option<f64> {
@@ -316,7 +273,7 @@ fn quota_field(headers: &HeaderMap, field: &str) -> Vec<Option<f64>> {
         .collect()
 }
 
-pub(super) fn quota_note(headers: &HeaderMap) -> Option<String> {
+fn quota_note(headers: &HeaderMap) -> Option<String> {
     let limits = quota_field(headers, "limit");
     let remaining = quota_field(headers, "remaining");
     let display = |n: Option<f64>| n.map_or_else(|| "?".into(), |n| n.to_string());
@@ -328,9 +285,6 @@ pub(super) fn quota_note(headers: &HeaderMap) -> Option<String> {
             windows.push(format!("{}/{} window-{i}", display(left), display(limit)))
         }
     }
-    if let Some(delay) = retry_after(headers, SystemTime::now()) {
-        windows.push(format!("retry after {}ms", delay.as_millis()))
-    }
     (!windows.is_empty()).then(|| format!("Usage: rate limits {}", windows.join(", ")))
 }
 
@@ -341,7 +295,11 @@ fn retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
     {
         return Some(Duration::from_millis(ms.round() as u64));
     }
-    let raw = headers.get("retry-after")?.to_str().ok()?.trim();
+    let raw = headers.get("retry-after")?.to_str().ok()?;
+    if raw.len() > 4096 {
+        return None;
+    }
+    let raw = raw.trim();
     if let Some(seconds) = number(raw) {
         let ms = seconds * 1000.;
         return ms

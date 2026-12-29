@@ -13,6 +13,15 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use url::Url;
 
+/// The accepted credential source, never the secret or an inferred default
+/// variable. The saved API key and keyless routes each have one slot per provider.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum Account {
+    Provider(Provider),
+    Environment(String),
+    Codex(String),
+}
+
 #[derive(Clone)]
 enum Auth {
     Api {
@@ -99,10 +108,21 @@ impl SearchTarget {
         self.route.wire == WireFormat::CodexResponses && self.base.scheme() == "http"
     }
 
+    pub(super) fn account(&self, product: Provider) -> Account {
+        match &self.auth {
+            Some(Auth::Api { env: Some(name) }) => Account::Environment(name.clone()),
+            Some(Auth::Codex { account, .. }) => Account::Codex(account.clone()),
+            _ => Account::Provider(product),
+        }
+    }
+
     pub(super) fn identity(&self) -> Value {
+        // The same configured variable may resolve to an environment key or
+        // fall back to the saved slot. Only the first aliases a direct grant.
         let account = match &self.auth {
-            Some(Auth::Codex { account, .. }) => Some(account),
-            _ => None,
+            Some(Auth::Api { env }) => env.as_deref(),
+            Some(Auth::Codex { account, .. }) => Some(account.as_str()),
+            None => None,
         };
         json!([
             self.route.provider,

@@ -5,6 +5,7 @@ use super::{
     search::{Mode, Request, instant},
 };
 use crate::config::SearchProvider as Provider;
+use chrono::{DateTime, Utc};
 use ion_agent::{ToolError, ToolOutput};
 use ion_session::ToolEvidence;
 use serde_json::Value;
@@ -22,6 +23,9 @@ pub(super) struct Hit {
     pub excerpt: Option<String>,
     pub kind: Excerpt,
     pub published: Option<String>,
+    pub source_id: Option<String>,
+    pub score: Option<f64>,
+    pub grounding_url: Option<String>,
 }
 impl Hit {
     pub fn new(row: &Value, excerpt: Option<String>, published: Option<String>) -> Self {
@@ -34,14 +38,23 @@ impl Hit {
             excerpt,
             kind: Excerpt::Retrieved,
             published,
+            source_id: None,
+            score: None,
+            grounding_url: None,
         }
     }
     pub fn contains(&self, key: &str) -> bool {
         self.url.contains(key)
-            || [&self.title, &self.excerpt, &self.published]
-                .into_iter()
-                .flatten()
-                .any(|v| v.contains(key))
+            || [
+                &self.title,
+                &self.excerpt,
+                &self.published,
+                &self.source_id,
+                &self.grounding_url,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|v| v.contains(key))
     }
     fn merge(&mut self, new: Self) {
         if self.title.is_none() {
@@ -50,6 +63,9 @@ impl Hit {
         if self.published.is_none() {
             self.published = new.published
         }
+        self.source_id = self.source_id.take().or(new.source_id);
+        self.score = self.score.or(new.score);
+        self.grounding_url = self.grounding_url.take().or(new.grounding_url);
         if self.excerpt.is_none() {
             self.excerpt = new.excerpt;
             self.kind = new.kind
@@ -81,8 +97,20 @@ fn matches(host: &str, domains: &[String]) -> bool {
                 .is_some_and(|prefix| prefix.ends_with('.'))
     })
 }
+// Provider timestamps aren't request parameters. In particular, a feed may
+// supply a perfectly verifiable RFC 2822 date rather than an ISO timestamp.
+fn published(raw: &str) -> Option<DateTime<Utc>> {
+    let raw = raw.trim();
+    instant(raw, false).or_else(|| {
+        DateTime::parse_from_rfc3339(raw)
+            .or_else(|_| DateTime::parse_from_rfc2822(raw))
+            .ok()
+            .map(|d| d.to_utc())
+    })
+}
+
 impl Report {
-    pub fn normalize(&mut self, r: &Request, payload: &Value) -> Result<(), ToolError> {
+    pub fn normalize(&mut self, r: &Request) -> Result<(), ToolError> {
         let p = self.provider;
         let mut discarded = 0;
         let mut filtered = 0;
@@ -106,7 +134,7 @@ impl Report {
                 filtered += 1;
                 continue;
             }
-            if let Some(date) = hit.published.as_deref().and_then(|s| instant(s, false)) {
+            if let Some(date) = hit.published.as_deref().and_then(published) {
                 if from.is_some_and(|start| date < start) || to.is_some_and(|end| date > end) {
                     filtered += 1;
                     continue;
@@ -157,37 +185,6 @@ impl Report {
         {
             self.notes
                 .push("Day-level search; exact times checked locally when reported".into())
-        }
-        if let Some(cost) = payload["costDollars"]["total"]
-            .as_f64()
-            .filter(|v| *v >= 0.)
-        {
-            self.notes.push(format!("Usage: ${cost}"))
-        }
-        if p == Provider::X && total > 0 {
-            self.notes.push(format!("Usage: {total} posts"))
-        }
-        for name in [
-            "total_tokens",
-            "input_tokens",
-            "output_tokens",
-            "credits",
-            "costUsd",
-        ] {
-            if let Some(n) = payload["usage"][name].as_f64().filter(|n| *n >= 0.) {
-                self.notes.push(format!("Usage: {name}={n}"))
-            }
-        }
-        if self.request_id.is_none() {
-            let keys = if p.is_model() {
-                ["id", "responseId"]
-            } else {
-                ["search_id", "requestId"]
-            };
-            self.request_id = keys
-                .into_iter()
-                .find_map(|name| payload[name].as_str())
-                .map(str::to_owned);
         }
         Ok(())
     }
@@ -257,16 +254,21 @@ impl Report {
         }
         add(format!("\nApplied: {}", applied.join(", ")));
         add(format!("\nQuery: {}", compact(&r.query.join(" | "))));
-        if let Some(request) = self.request_id.filter(|s| {
-            !s.is_empty()
-                && s.len() <= 128
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
-        }) {
+        if let Some(request) = self.request_id {
             add(format!("\nRequest ID: {request}"))
         }
         for (row, hit) in rows {
             view.push_str(&row);
+            // Like the source URL, a grounding link is useful only if complete.
+            if let Some(url) = hit.grounding_url {
+                let link = format!(" · Grounding: <{url}>");
+                if link.len() <= room {
+                    view.push_str(&link);
+                    room -= link.len();
+                } else {
+                    clipped = true;
+                }
+            }
             let mut field = |prefix: &str, value: Option<String>, limit: usize| {
                 if let Some(value) = value {
                     let clean = compact(&value);
@@ -284,6 +286,8 @@ impl Report {
                 }
             };
             field(" · Published: ", hit.published, 100);
+            field(" · Source ID: ", hit.source_id, 500);
+            field(" · Score: ", hit.score.map(|n| n.to_string()), 24);
             field(" ", hit.title, 500);
             field(
                 match hit.kind {

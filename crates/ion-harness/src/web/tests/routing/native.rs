@@ -8,6 +8,8 @@ use crate::{
 };
 use ion_ai::WireFormat;
 
+mod parity;
+
 fn route(provider: &str) -> Route {
     let mut route = Provider::find(provider).unwrap().route("test-model");
     route.api_key_env = Some("ION_TEST_NO_NATIVE_OVERRIDE_9347".into());
@@ -313,6 +315,7 @@ async fn google_redirect_probes_are_deduplicated_bounded_and_never_carry_credent
     }
     let text = out.unwrap().model_view;
     assert_eq!(text.matches("https://docs.org/a").count(), 1);
+    assert!(text.contains(&format!("Grounding: <{redirect}>")));
     assert!(text.contains(other) && text.contains(untrusted) && !text.contains("localhost"));
 }
 
@@ -326,20 +329,13 @@ async fn inherited_explicit_route_survives_native_model_mismatch_without_duplica
             provider: ion_ai::ProviderId(provider.into()),
             model: ion_ai::ModelId("test-model".into()),
         };
-        let mut calls = Vec::new();
+        let calls = RefCell::new(Vec::new());
         let start = Instant::now();
         let err = search
-            .route(
-                &input,
-                &ctx(50000),
-                Some(&active),
-                start,
-                start + Duration::from_secs(60),
-                async |_, req| {
-                    calls.push(req);
-                    Ok(response(401, json!({})))
-                },
-            )
+            .route(&input, &ctx(50000), Some(&active), start, async |_, req| {
+                calls.borrow_mut().push(req);
+                Ok(response(401, json!({})))
+            })
             .await
             .unwrap_err();
         assert_eq!(
@@ -347,6 +343,7 @@ async fn inherited_explicit_route_survives_native_model_mismatch_without_duplica
             provider == "google",
             "{err}"
         );
+        let calls = calls.into_inner();
         assert_eq!(calls.len(), 1, "{provider}: {err}");
         assert_eq!(calls[0].url().host_str(), Some("api.openai.com"));
     }

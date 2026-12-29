@@ -16,6 +16,8 @@ pub(super) fn plan(r: &Request, product: &str) -> Plan {
 pub(super) fn hit(row: &Value) -> Hit {
     let excerpt = pieces(&row["highlights"]).or_else(|| text(&row["text"]));
     let mut hit = Hit::new(row, excerpt, text(&row["publishedDate"]));
+    hit.source_id = text(&row["id"]);
+    hit.score = row["score"].as_f64().map(|v| v.clamp(0., 1.));
     if hit.excerpt.is_none() {
         hit.excerpt = text(&row["summary"]);
         hit.kind = crate::web::evidence::Excerpt::Summary;

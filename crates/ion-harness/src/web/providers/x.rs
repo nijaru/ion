@@ -52,7 +52,11 @@ pub(super) fn parse(root: &Value) -> Result<Vec<Hit>, ToolError> {
             }
         }
     }
-    if root.get("data").is_none() && root["meta"]["result_count"] == 0 {
+    if root.is_object()
+        && root.get("data").is_none()
+        && root.get("errors").is_none()
+        && root.get("error").is_none()
+    {
         return Ok(vec![]);
     }
     let posts = root["data"].as_array().ok_or_else(bad)?;
@@ -73,13 +77,10 @@ pub(super) fn parse(root: &Value) -> Result<Vec<Hit>, ToolError> {
             .as_str()
             .and_then(|id| users.get(id))
             .map(|u| format!("@{u}"));
-        hits.push(Hit {
-            url: url.into(),
-            title,
-            excerpt: text(&post["text"]),
-            published: text(&post["created_at"]),
-            kind: crate::web::evidence::Excerpt::Retrieved,
-        });
+        let mut hit = Hit::new(post, text(&post["text"]), text(&post["created_at"]));
+        hit.url = url.into();
+        hit.title = title;
+        hits.push(hit);
     }
     if !posts.is_empty() && hits.is_empty() {
         return Err(bad());

@@ -1,11 +1,12 @@
 use super::{
     SearchModels, evidence, failed, invalid,
-    providers::{self, Limits, native},
+    models::Account,
+    providers::{self, Limits, Metadata, Reply, native},
     transport,
 };
 use crate::{
     args,
-    config::{SearchProvider as Provider, SearchRoute, SearchSettings},
+    config::{SearchProvider as Provider, SearchSettings},
     spec,
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -197,6 +198,9 @@ impl Request {
                 return Err(invalid("Expected a public objective of 1–2000 characters"));
             }
             *goal = goal.trim().to_owned();
+            if r.query.contains(goal) || *goal == r.query.join(" | ") {
+                r.objective = None;
+            }
         }
         normalize(&mut r.domains.include, &mut r.domains.exclude, false)?;
         if let Some(x) = &mut r.x {
@@ -226,7 +230,8 @@ impl Request {
 }
 
 struct Binding {
-    route: SearchRoute,
+    product: Provider,
+    account: Account,
     grant: Grant,
 }
 
@@ -247,6 +252,41 @@ pub(super) struct Search {
 pub(super) enum SendError {
     Network,
     Timeout,
+}
+
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+fn malformed(err: ToolError) -> ToolError {
+    failed(format!("malformed evidence: {err}"))
+}
+
+#[derive(Default)]
+struct History {
+    earlier: Vec<String>,
+    skipped: Vec<String>,
+    current: Option<Metadata>,
+}
+
+impl History {
+    fn failure(self, err: ToolError) -> ToolError {
+        let ToolError::Failed(reason) = err else {
+            return err;
+        };
+        let mut detail = match &self.current {
+            Some(meta) => meta.summary(&reason, true),
+            None => reason,
+        };
+        if !self.earlier.is_empty() {
+            detail.push_str(&format!("; earlier attempts: {}", self.earlier.join("; ")));
+        }
+        if !self.skipped.is_empty() {
+            detail.push_str(&format!("; skipped: {}", self.skipped.join("; ")));
+        }
+        ToolError::Observed {
+            evidence: ion_session::ToolEvidence::summary(detail.clone()),
+            source: Box::new(failed(detail)),
+        }
+    }
 }
 
 impl Search {
@@ -273,13 +313,17 @@ impl Search {
                         (provider, Grant::ExplicitModel)
                     };
                     // Keep both grants, but identify each bound connection once.
-                    if selected.insert(product)
-                        && let Some((target, _)) = models.target(product)
-                    {
-                        targets.push(target.identity());
-                    }
+                    let account = if let Some((target, _)) = models.target(product) {
+                        if selected.insert(product) {
+                            targets.push(target.identity());
+                        }
+                        target.account(product)
+                    } else {
+                        Account::Provider(product)
+                    };
                     return Binding {
-                        route: SearchRoute::new(product),
+                        product,
+                        account,
                         grant,
                     };
                 }
@@ -302,13 +346,18 @@ impl Search {
                     Some((name, value))
                 });
                 Binding {
-                    route: route.clone(),
+                    product: provider,
+                    account: route
+                        .credential()
+                        .map_or(Account::Provider(provider), |name| {
+                            Account::Environment(name.into())
+                        }),
                     grant: Grant::Direct(key),
                 }
             })
             .collect();
         let identity = format!(
-            "ion:web_search:v4:{:x}",
+            "ion:web_search:v5:{:x}",
             Sha256::digest(json!([settings, targets]).to_string())
         );
         Self {
@@ -321,23 +370,19 @@ impl Search {
     fn batch(&self) -> bool {
         self.routes
             .iter()
-            .any(|b| b.route.provider().batch() && matches!(b.grant, Grant::Direct(Some(_))))
+            .any(|b| b.product.batch() && matches!(b.grant, Grant::Direct(Some(_))))
     }
 
     pub async fn run(
         &self,
         input: Value,
         ctx: &ToolContext,
-        send: impl AsyncFnMut(reqwest::Client, reqwest::Request) -> Result<Response, SendError>,
+        send: impl AsyncFn(reqwest::Client, reqwest::Request) -> Result<Response, SendError>,
     ) -> Result<ToolOutput, ToolError> {
         let start = Instant::now();
-        let deadline = start + Duration::from_secs(60);
         let request = Request::parse(input)?;
-        tokio::select! {biased;
-            _=ctx.cancel.cancelled()=>Err(ToolError::Cancelled),
-            _=tokio::time::sleep_until(deadline)=>Err(failed("Web search timed out")),
-            result=self.route(&request,ctx,ctx.active_model(),start,deadline,send)=>result,
-        }
+        self.route(&request, ctx, ctx.active_model(), start, send)
+            .await
     }
     pub(super) async fn route(
         &self,
@@ -345,15 +390,32 @@ impl Search {
         ctx: &ToolContext,
         active: Option<&ion_ai::ModelRef>,
         start: Instant,
-        deadline: Instant,
-        mut send: impl AsyncFnMut(reqwest::Client, reqwest::Request) -> Result<Response, SendError>,
+        send: impl AsyncFn(reqwest::Client, reqwest::Request) -> Result<Response, SendError>,
     ) -> Result<ToolOutput, ToolError> {
-        let mut notes = Vec::new();
+        let mut history = History::default();
+        let result = tokio::select! {biased;
+            _=ctx.cancel.cancelled()=>return Err(ToolError::Cancelled),
+            _=tokio::time::sleep_until(start + TIMEOUT)=>Err(failed("Web search timed out")),
+            result=self.dispatch(r,ctx,active,start,send,&mut history)=>result,
+        };
+        result.map_err(|err| history.failure(err))
+    }
+
+    async fn dispatch(
+        &self,
+        r: &Request,
+        ctx: &ToolContext,
+        active: Option<&ion_ai::ModelRef>,
+        start: Instant,
+        send: impl AsyncFn(reqwest::Client, reqwest::Request) -> Result<Response, SendError>,
+        history: &mut History,
+    ) -> Result<ToolOutput, ToolError> {
+        let deadline = start + TIMEOUT;
         let mut attempted = Vec::new();
-        let mut reasons = Vec::new();
+        let reasons = &mut history.skipped;
         for binding in &self.routes {
-            let route = &binding.route;
-            let p = route.provider();
+            let p = binding.product;
+            let account = &binding.account;
             let id = p.id();
             if p == Provider::Native {
                 let reason = self.models.unsupported(active);
@@ -364,7 +426,7 @@ impl Search {
             }
             // Native and explicit grants may name the same route. Distinct
             // configured accounts remain eligible after a safe refusal.
-            if attempted.contains(&route) {
+            if attempted.contains(&(p, account)) {
                 continue;
             }
             let plan = match providers::plan(p, r) {
@@ -375,13 +437,16 @@ impl Search {
                 }
             };
             if let Grant::Direct(None) = binding.grant
-                && let Some(name) = route.credential()
+                && let Account::Environment(name) = account
             {
                 reasons.push(format!("{id}: missing {name}"));
                 continue;
             }
-            if !self.limits.admit(route).await {
-                reasons.push(format!("{id}: quota cooldown"));
+            if let Err(delay) = self.limits.admit(p, account).await {
+                reasons.push(format!(
+                    "{id}: quota cooldown; {}",
+                    providers::retry_note(delay)
+                ));
                 continue;
             }
             let target = self.models.target(p);
@@ -390,7 +455,6 @@ impl Search {
                 .https_only(!target.is_some_and(|(t, _)| t.codex_loopback()))
                 .build()
                 .map_err(|_| failed("Cannot initialize HTTPS"))?;
-            let mut secret = None;
             let model = plan.model();
             let ranking = plan.ranking(r);
             let request = if let Grant::Direct(key) = &binding.grant {
@@ -419,9 +483,7 @@ impl Search {
                         continue;
                     }
                 };
-                let request = native::request(&client, plan, target, r, &key, account.as_deref()).map_err(failed)?;
-                secret = Some(key);
-                request
+                native::request(&client, plan, target, r, &key, account.as_deref()).map_err(failed)?
             }
             .build()
             .map_err(|_| failed("Cannot construct search request"))?;
@@ -432,100 +494,73 @@ impl Search {
             if Instant::now() >= deadline {
                 return Err(failed("Web search timed out"));
             }
-            attempted.push(route);
+            attempted.push((p, account));
+            let meta = history.current.insert(Metadata::new(p, &request));
             let response = match send(client.clone(), request).await {
                 Ok(response) => response,
                 Err(SendError::Network) if p == Provider::Firecrawl => {
-                    notes.push(format!("{id}: network failure"));
+                    history.earlier.push(meta.summary("network failure", false));
+                    history.current = None;
                     continue;
                 }
                 Err(SendError::Network) => {
-                    return Err(failed(format!("{id}: network failure; usage unknown")));
+                    return Err(failed("network failure; usage unknown"));
                 }
-                Err(SendError::Timeout) => return Err(failed(format!("{id}: timed out"))),
+                Err(SendError::Timeout) => return Err(failed("timed out")),
             };
             if ctx.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
-            let status = response.status();
-            let headers = response.headers();
-            self.limits.observe(route, status.as_u16(), headers);
-            if status.is_success()
-                && let Some(note) = providers::quota_note(headers)
-            {
-                notes.push(note)
-            }
-            let request_id = [
-                "x-request-id",
-                "request-id",
-                "x-brave-request-id",
-                "x-openai-request-id",
-                "x-goog-request-id",
-            ]
-            .iter()
-            .find_map(|h| headers.get(*h)?.to_str().ok())
-            .map(str::to_owned);
+            meta.headers(&response, &self.limits, account);
             let body = transport::body(response, 4 << 20).await?;
-            let payload: Value =
-                if status.is_success() && model.is_some_and(native::Adapter::streams) {
-                    native::decode(&body)?
-                } else if !status.is_success() && body.iter().all(u8::is_ascii_whitespace) {
-                    json!({})
-                } else {
-                    serde_json::from_slice(&body)
-                        .map_err(|_| failed(format!("{id}: malformed response (HTTP {status})")))?
-                };
-            if !status.is_success() {
-                if providers::safe_refusal(p, status.as_u16(), &payload) {
-                    notes.push(format!("{id}: HTTP {status}"));
+            let payload = match meta.decode(&body, model.is_some_and(native::Adapter::streams))? {
+                Reply::Evidence(payload) => payload,
+                Reply::Refused(reason) => {
+                    history.earlier.push(meta.summary(reason, false));
+                    history.current = None;
                     continue;
                 }
-                return Err(failed(format!("{id}: HTTP {status}; no safe fallback")));
-            }
+            };
+            let request_id = meta.request_id()?.map(str::to_owned);
+            let mut notes = meta.notes();
+            notes.extend(history.earlier.iter().cloned());
             let mut results = match model {
                 Some(adapter) => native::parse(adapter, &payload, &mut notes)?,
-                None => providers::parse(p, &payload)?,
+                None => providers::parse(p, &payload).map_err(malformed)?,
             };
             // Reject reflected credentials before any link probes, clipping,
             // whitespace normalization or inclusion in a journaled result.
-            if let Some(key) = secret.as_deref()
-                && (request_id.as_deref().is_some_and(|id| id.contains(key))
-                    || results.iter().any(|hit| hit.contains(key)))
-            {
+            if meta.reflected(|key| results.iter().any(|hit| hit.contains(key))) {
                 return Err(failed("Unsafe search response"));
             }
             if model.is_some_and(native::Adapter::grounding_links) {
-                native::resolve(&mut results, r.max_results, deadline, &client, &mut send).await;
+                native::resolve(&mut results, r.max_results, deadline, &client, &send).await;
             }
             let mut report = evidence::Report {
                 provider: p,
                 ranking,
-                attempted: attempted
-                    .iter()
-                    .map(|route| route.provider().id())
-                    .collect(),
+                attempted: attempted.iter().map(|(p, _)| p.id()).collect(),
                 notes,
                 request_id,
                 elapsed: start.elapsed(),
                 results,
             };
-            report.normalize(r, &payload)?;
+            report.normalize(r).map_err(malformed)?;
             let out = report.render(r, ctx.byte_budget.min(45_000));
-            if secret.is_some_and(|key| out.model_view.contains(&key)) {
+            if meta.reflected(|key| out.model_view.contains(key)) {
                 return Err(failed("Unsafe search response"));
             }
             return Ok(out);
         }
-        notes.extend(reasons);
+        if let Some(last) = history.earlier.pop() {
+            return Err(failed(last));
+        }
         let advice = if r.query.len() > 1 {
             "retry with one query or configure a batch route"
         } else {
             "check search.providers, credentials and filters"
         };
-        Err(failed(format!(
-            "No eligible search provider; {advice}: {}",
-            notes.join("; ")
-        )))
+        Err(failed(format!("No eligible search provider; {advice}")))
     }
 }
 impl Tool for Search {

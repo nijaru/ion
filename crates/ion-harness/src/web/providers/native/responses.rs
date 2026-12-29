@@ -6,31 +6,47 @@ fn malformed() -> ToolError {
 
 // A stream may carry items separately from the terminal response. Never
 // publish provisional items after a truncated stream or failed search call.
-pub(super) fn decode(body: &[u8]) -> Result<Value, ToolError> {
-    if body.trim_ascii_start().starts_with(b"{") {
-        return serde_json::from_slice(body).map_err(|_| malformed());
-    }
+pub(in crate::web) fn decode(
+    body: &[u8],
+    meta: &mut super::super::Metadata,
+) -> Result<Value, ToolError> {
     let mut decoder = ion_ai::SseDecoder::new();
     let mut output = Vec::new();
     let mut terminal = None;
+    let mut invalid = false;
     for chunk in body.chunks(8192).chain([&b"\n\n"[..]]) {
         for frame in decoder.feed(chunk) {
             let data = frame.data.trim();
             if data.is_empty() || data == "[DONE]" {
                 continue;
             }
-            let mut event: Value = serde_json::from_str(data).map_err(|_| malformed())?;
-            match event["type"].as_str().ok_or_else(malformed)? {
+            // A malformed provisional item invalidates the evidence, but keep
+            // scanning the bounded stream for a terminal bill and response ID.
+            let Ok(mut event) = serde_json::from_str::<Value>(data) else {
+                invalid = true;
+                continue;
+            };
+            if let Some(root) = event.get("response") {
+                meta.record(root);
+            }
+            let Some(kind) = event["type"].as_str() else {
+                invalid = true;
+                continue;
+            };
+            match kind {
                 "error" | "response.failed" | "response.incomplete" => {
-                    return Err(failed("OpenAI search stream failed or incomplete"));
+                    meta.record(&event);
+                    return Err(failed(format!("OpenAI search stream: {kind}")));
                 }
                 "response.output_item.done" => {
                     if output.len() >= 4096 || !event["item"].is_object() {
-                        return Err(malformed());
+                        invalid = true;
+                        continue;
                     }
                     output.push(event["item"].take());
                 }
                 "response.done" | "response.completed" => {
+                    meta.record(&event);
                     let mut root = event
                         .get_mut("response")
                         .map(Value::take)
@@ -46,6 +62,9 @@ pub(super) fn decode(body: &[u8]) -> Result<Value, ToolError> {
                 _ => (),
             }
         }
+    }
+    if invalid {
+        return Err(malformed());
     }
     let mut root =
         terminal.ok_or_else(|| failed("OpenAI search stream ended before completion"))?;
@@ -98,7 +117,9 @@ pub(super) fn parse(p: Provider, root: &Value, sources: &mut Sources) -> Result<
                         let mut hit = source(record);
                         if p == Provider::Meta
                             && record["type"] == "text_result"
-                            && record["snippet"].is_string()
+                            && record["snippet"]
+                                .as_str()
+                                .is_some_and(|s| !s.trim().is_empty())
                         {
                             hit.kind = super::Excerpt::Retrieved;
                         }
