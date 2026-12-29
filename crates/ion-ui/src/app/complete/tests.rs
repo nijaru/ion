@@ -28,16 +28,20 @@ fn slash_filters_paints_completes_and_executes() {
     assert_eq!(app.session.complete.len(), 6);
     feed(&mut app, b"m\x1b[A\x1b[B");
     assert_eq!(app.ui.composer.text(), "/m");
-    assert_eq!(app.session.complete.len(), 1);
+    assert!(app.session.complete.len() > 1);
 
     let mut out = ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();
     let frame = out.shadow().unwrap();
-    let row = &frame.cells()[22 * 80..23 * 80];
+    let row = frame
+        .cells()
+        .chunks(80)
+        .find(|row| row[1].ch == '›')
+        .unwrap();
     let text: String = row.iter().map(|c| c.ch).collect();
-    assert!(text.starts_with(" › /model    Choose a model (Ctrl+L)"));
+    assert!(text.starts_with(" › /model ") && text.contains("Choose a model (Ctrl+L)"));
     assert_eq!(row[3].style, crate::view::style::SELECT);
-    assert!(row[13].style.dim);
+    assert!(row.iter().find(|cell| cell.ch == 'C').unwrap().style.dim);
 
     feed(&mut app, b"\t");
     assert_eq!(app.ui.composer.text(), "/model ");
@@ -195,7 +199,7 @@ fn slash_dismissal_preserves_the_draft_and_active_turn() {
     assert_eq!(app.next_action(), None);
     assert_eq!(app.session.active, Some(turn));
     feed(&mut app, b"o");
-    assert_eq!(app.session.complete.len(), 1);
+    assert_eq!(app.session.complete.len(), 2); // /model and /selected-models
 }
 
 fn file_app() -> TuiApp {
@@ -634,6 +638,35 @@ impl io::Write for Output<'_> {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+#[test]
+fn fuzzy_slash_enter_only_edits_the_draft() {
+    for (query, name) in [
+        ("/sel", "/selected-models"),
+        ("/sm", "/selected-models"),
+        ("/ch", "/changes"),
+        ("/chg", "/changes"),
+        ("/qt", "/quit"),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        feed(&mut app, query.as_bytes());
+        let mut out = ShadowDiff::new(Vec::new());
+        paint(&mut app, &mut out);
+        feed(&mut app, b"\r");
+        assert_eq!(app.ui.composer.text(), name);
+        assert!(app.session.menu.is_none());
+        assert_eq!(app.next_action(), None);
+    }
+    let mut app = TuiApp::new(80, 24);
+    feed(&mut app, b"//qt\r");
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Submit {
+            intent: Intent::Start,
+            text: "/qt".into()
+        })
+    );
 }
 
 #[test]

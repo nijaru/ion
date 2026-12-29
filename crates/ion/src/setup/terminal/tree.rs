@@ -10,27 +10,27 @@ struct Point {
     target: TreeTarget,
     tip: bool,
     activity: Option<WallMs>,
+    context: String,
     prompts: BTreeSet<String>,
 }
 
 impl Point {
-    fn add(&mut self, journal: &Branch) {
+    fn add(&mut self, journal: &Branch, shared: Seq) {
         let through = self.target.through;
         let tip = journal.rev == through;
         let activity = journal.last_activity_ms;
         if (tip, activity.map(|w| w.0), &journal.path)
-            > (self.tip, self.activity.map(|w| w.0), &self.target.journal)
+            >= (self.tip, self.activity.map(|w| w.0), &self.target.journal)
         {
             self.target.journal.clone_from(&journal.path);
             self.target.session.clone_from(&journal.session);
             self.tip = tip;
             self.activity = activity;
+            self.context = journal.context(shared, through);
         }
         // Siblings can share a cut but start with different prompts. Never skip
         // across an intervening operator or context change to find one.
-        if let Some(text) = journal.prompts.get(&Seq(through.0 + 1))
-            && !text.trim().is_empty()
-        {
+        if let Some(text) = journal.prompts.get(&Seq(through.0 + 1)) {
             self.prompts.insert(text.clone());
         }
     }
@@ -51,6 +51,15 @@ pub(super) fn points(
 
     let mut points = BTreeMap::new();
     let mut add = |journal: &Branch| {
+        // Settled signatures are cumulative. The first user turn past the
+        // common prefix distinguishes siblings even if they end identically.
+        let shared = here
+            .sigs
+            .iter()
+            .zip(&journal.sigs)
+            .take_while(|(a, b)| a == b)
+            .last()
+            .map_or(Seq(0), |(point, _)| point.0);
         for (through, sig) in &journal.sigs {
             if Some(*sig) == head_sig {
                 continue;
@@ -68,9 +77,10 @@ pub(super) fn points(
                     },
                     tip: journal.rev == *through,
                     activity: journal.last_activity_ms,
+                    context: String::new(),
                     prompts: BTreeSet::new(),
                 })
-                .add(journal);
+                .add(journal, shared);
         }
     };
     // Explicit --session paths can be outside the default sessions directory.
@@ -106,6 +116,7 @@ pub(super) fn points(
     for Point {
         target,
         tip,
+        context,
         mut prompts,
         ..
     } in points
@@ -119,7 +130,7 @@ pub(super) fn points(
                 ..target.clone()
             };
             rows.push(PickerRow {
-                label: label(&id, tip),
+                label: label(&id, tip, &context),
                 id,
                 available: true,
             });
@@ -136,6 +147,32 @@ struct Branch {
     last_activity_ms: Option<WallMs>,
     sigs: Vec<(Seq, [u8; 32])>,
     prompts: BTreeMap<Seq, String>,
+    name: Option<String>,
+}
+
+impl Branch {
+    fn context(&self, shared: Seq, through: Seq) -> String {
+        let mut context = String::new();
+        if through == self.rev
+            && let Some(name) = &self.name
+        {
+            context = snippet(name, 24);
+        }
+        if let Some((&last, text)) = self.prompts.range(..=through).next_back() {
+            if !context.is_empty() {
+                context.push_str(" · ");
+            }
+            if last > shared
+                && let Some((_, prompt)) = self.prompts.range(Seq(shared.0 + 1)..=last).next()
+                && prompt != text
+            {
+                context.push_str(&snippet(prompt, 24));
+                context.push_str(" → ");
+            }
+            context.push_str(&snippet(text, 40));
+        }
+        ion_tui::display::clip(&context, 60)
+    }
 }
 
 /// One detached journal read for lineage scanning; unreadable journals are
@@ -167,7 +204,10 @@ fn branch(
                 continue;
             };
             if *origin == PromptOrigin::User {
-                prompts.insert(rec.seq, input.text());
+                let text = input.text();
+                if !text.trim().is_empty() {
+                    prompts.insert(rec.seq, text);
+                }
             }
         }
         after = page.last()?.seq;
@@ -180,27 +220,70 @@ fn branch(
         last_activity_ms: header.last_activity_ms,
         sigs,
         prompts,
+        name: history.name().ok().flatten(),
     })
 }
 
-fn label(target: &TreeTarget, tip: bool) -> String {
-    let short = target.session.short();
-    let head = target
-        .text
-        .trim_start()
-        .lines()
-        .next()
-        .unwrap_or_default()
+fn snippet(text: &str, limit: u16) -> String {
+    let head: String = text
+        .trim()
         .chars()
-        .take(60)
-        .collect::<String>();
-    if !head.is_empty() {
-        format!("{short} · {head}")
+        .take(usize::from(limit) + 1)
+        .map(|c| {
+            if c.is_whitespace() || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    ion_tui::display::clip(&head, limit)
+}
+
+fn label(target: &TreeTarget, tip: bool, context: &str) -> String {
+    // Only a real next prompt is editable. Never populate `text` from the
+    // branch description: an empty draft is what authorizes a tip visit.
+    let rev = target.through.0;
+    let short = target.session.short();
+    if !target.text.is_empty() {
+        let prompt = snippet(&target.text, 60);
+        format!("r{rev} · {prompt} · {short}")
     } else if tip {
-        format!("{short} · (branch tip)")
+        let context = if context.is_empty() { "Start" } else { context };
+        format!("r{rev} (branch tip) · {context} · {short}")
+    } else if context.is_empty() {
+        format!("r{rev} · Start · {short}")
     } else {
-        format!("{short} · (revision {})", target.through.0)
+        format!("r{rev} · After {context} · {short}")
     }
+}
+
+#[test]
+fn tip_context_distinguishes_siblings_with_the_same_final_prompt() {
+    let mut branch = Branch {
+        path: "example.db".into(),
+        session: SessionId("branch".into()),
+        root: SessionId("root".into()),
+        rev: Seq(20),
+        last_activity_ms: None,
+        sigs: vec![],
+        name: Some("Cache".into()),
+        prompts: BTreeMap::from([
+            (Seq(1), "Shared".into()),
+            (Seq(6), "Try\nSQLite".into()),
+            (Seq(12), "Run tests".into()),
+        ]),
+    };
+    assert_eq!(branch.context(Seq(5), Seq(10)), "Try SQLite");
+    assert_eq!(
+        branch.context(Seq(5), branch.rev),
+        "Cache · Try SQLite → Run tests"
+    );
+    branch.prompts.insert(Seq(6), "Try memory".into());
+    assert_eq!(
+        branch.context(Seq(5), branch.rev),
+        "Cache · Try memory → Run tests"
+    );
 }
 
 pub(super) fn target(

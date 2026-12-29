@@ -339,7 +339,8 @@ impl Menu {
                 self.update_sessions(0, preferred);
                 return;
             }
-            Prompts | Fork | Tree { .. } => super::prompts::filter(&self.all_rows, &self.query),
+            Prompts | Fork => super::prompts::filter(&self.all_rows, &self.query),
+            Tree { .. } => super::navigation::filter_tree(&self.all_rows, &self.query),
             Models(browser) => {
                 let rows = browser.matching_rows(&self.all_rows, &self.query);
                 if self.query.trim().is_empty() {
@@ -384,7 +385,7 @@ impl Menu {
                 self.picker.invalidate_paint();
                 return;
             }
-            Models(_) | Scoped(_) | Prompts | Fork | Changes | Commands => None,
+            Models(_) | Scoped(_) | Prompts | Fork | Tree { .. } | Changes | Commands => None,
             Agents | ModelProvider | Providers | Sessions(_) | Login | Logout
                 if !self.query.trim().is_empty() =>
             {

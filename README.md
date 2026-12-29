@@ -161,7 +161,9 @@ through earlier results. You can keep typing or sending prompts. Press
 The lines around the draft change color with reasoning effort and turn amber
 for shell commands.
 
-Use `Tab` to complete slash commands and arguments such as `/model` and `/thinking`.
+Use `Tab` to complete slash commands, skill names and arguments such as `/model` and `/thinking`.
+Command and skill names accept letters in order: `/sm` suggests `/selected-models`.
+Only an exact command or skill name runs on `Enter`.
 Type `@` and part of a path, then press `Tab` or `Enter` to enter a directory or insert a file.
 While file suggestions are open, `Enter` never sends the draft, even during a search
 or when nothing matches. Press `Esc` first to send a literal reference.
@@ -538,9 +540,11 @@ The catalog is disposable. Ion checks changed files and nonempty WALs through
 SQLite and rechecks the selected session before use. If the latest known
 session is incompatible, `-c` reports it instead of opening an older one.
 
-The picker shows the 50 most recent sessions first. Choose **Load more sessions…** or search all sessions by name, first prompt preview, ID, or journal path.
+The picker shows the 50 most recent sessions first. Choose **Load more sessions…** or type to search names, IDs, paths and conversation text. Ion checks user and assistant messages in the background only while filtering. All terms must match the same session. Use quotes for a phrase, as in `parser "missing comma"`.
 `Tab` switches between this folder and all folders. `Ctrl+N` filters to named sessions.
 `Ctrl+S` sorts by recent activity or newest creation time. `Ctrl+P` shows the selected journal path.
+
+In `/tree`, `r` marks the revision. A branch tip shows its name when set and a prompt preview to distinguish it from siblings. Opening a tip resumes that branch. Choosing a prompt forks before it and restores the full prompt for editing.
 
 **Model on cold resume.** A settled session uses its last explicit selection or model
 turn, whichever came later. Shell commands don't change it. Ion resolves the route

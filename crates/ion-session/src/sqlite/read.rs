@@ -373,6 +373,53 @@ impl SqliteHistory {
         Ok(Some(preview))
     }
 
+    /// Test visible conversation text at a listed cut without waiting on a
+    /// busy journal. The predicate can accumulate matches across messages.
+    pub fn any_message(
+        path: &Path,
+        id: &SessionId,
+        at: Seq,
+        cancelled: impl Fn() -> bool,
+        mut matches: impl FnMut(&str) -> bool,
+    ) -> Result<bool, JournalError> {
+        let history = Self::connect(path, None, Duration::ZERO)?;
+        let mut after = 0;
+        // Bound each snapshot even across long runs of tool records. Skip
+        // their payloads in SQLite and decode only one message at a time.
+        while after < at.0 && !cancelled() {
+            let tx = history.snapshot()?;
+            if session(&tx)? != *id || rev(&tx)? != at {
+                return Ok(false);
+            }
+            let end = (after + 256).min(at.0);
+            let mut stmt = tx.prepare_cached(
+                "SELECT seq, body FROM entries WHERE seq > ?1 AND seq <= ?2
+                 AND kind IN ('turn_started', 'steer_admitted', 'assistant_committed') ORDER BY seq",
+            ).map_err(sqlite)?;
+            let mut rows = stmt.query([int(after)?, int(end)?]).map_err(sqlite)?;
+            while let Some(row) = rows.next().map_err(sqlite)? {
+                if cancelled() {
+                    return Ok(false);
+                }
+                let message = match record(row)?.entry {
+                    Entry::TurnStarted {
+                        input,
+                        origin: crate::PromptOrigin::User,
+                        ..
+                    }
+                    | Entry::SteerAdmitted { input, .. } => input,
+                    Entry::AssistantCommitted { msg, .. } => msg,
+                    _ => continue,
+                };
+                if matches(&message.text()) {
+                    return Ok(true);
+                }
+            }
+            after = end;
+        }
+        Ok(false)
+    }
+
     pub fn artifact_slice(
         &self,
         id: &ArtifactId,

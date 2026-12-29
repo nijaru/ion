@@ -384,6 +384,49 @@ mod tests {
     }
 
     #[test]
+    fn conversation_scan_checks_the_listed_cut_and_skips_non_message_payloads() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("session.db");
+        let id = SessionId("search".into());
+        let db = SqliteJournal::open_new(&path, id.clone()).unwrap();
+        insert_result(&db, 1, "tool output");
+        let entry = Entry::SteerAdmitted {
+            turn: TurnId(1),
+            key: None,
+            wall_ms: crate::WallMs(1),
+            input: Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text("correction".into())],
+            },
+        };
+        db.db
+            .execute(
+                "INSERT INTO entries (seq, kind, turn, req_key, input_hash, body)
+             VALUES (300, ?1, 1, NULL, NULL, ?2)",
+                params![entry.kind(), serde_json::to_vec(&entry).unwrap()],
+            )
+            .unwrap();
+        let scan = |id: &SessionId, at, cancel| {
+            SqliteHistory::any_message(
+                &path,
+                id,
+                Seq(at),
+                || cancel,
+                |text| {
+                    assert_eq!(text, "correction");
+                    true
+                },
+            )
+            .unwrap()
+        };
+        assert!(scan(&id, 300, false));
+        assert!(!scan(&id, 300, true));
+        assert!(!scan(&SessionId("different".into()), 300, false));
+        assert!(!scan(&id, 301, false));
+        assert!(db.head().is_ok());
+    }
+
+    #[test]
     fn case_insensitive_ascii_and_message_content_are_searchable() {
         let temp = Temp(tempfile::tempdir().unwrap());
         let path = temp.0.path().join("session.db");

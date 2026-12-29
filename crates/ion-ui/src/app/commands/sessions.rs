@@ -1,5 +1,11 @@
 use super::{Choice, Menu, MenuScreen, PickerRow, TuiApp};
 use crate::SessionTarget;
+use ion_agent::CancellationToken;
+use ion_session::SqliteHistory;
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 pub(crate) const PAGE: usize = 50;
 
@@ -20,7 +26,7 @@ pub(in crate::app) struct SessionBrowser {
 
 impl SessionBrowser {
     pub(super) fn loading(&self) -> bool {
-        self.window.loading
+        self.window.loading || self.window.searching()
     }
 
     pub(super) fn title(&self) -> &'static str {
@@ -39,6 +45,10 @@ pub(super) struct Window {
     limit: usize,
     remaining: bool,
     matches: Vec<usize>,
+    // Only row indices survive a search batch, never conversation bodies.
+    pending: VecDeque<usize>,
+    generation: u64,
+    changed: Instant,
     // After Load more, focus the first newly revealed match, unless the user moves first.
     next: Option<usize>,
 }
@@ -51,6 +61,9 @@ impl Default for Window {
             limit: PAGE,
             remaining: false,
             matches: Vec::new(),
+            pending: VecDeque::new(),
+            generation: 0,
+            changed: Instant::now(),
             next: None,
         }
     }
@@ -60,6 +73,9 @@ impl Window {
     pub(super) fn reset_query(&mut self) {
         self.limit = PAGE;
         self.matches.clear();
+        self.pending.clear();
+        self.generation += 1;
+        self.changed = Instant::now();
         self.next = None;
     }
 
@@ -75,9 +91,25 @@ impl Window {
         self.limit = self.limit.saturating_add(PAGE);
     }
 
+    fn request_page(&mut self, explicit: bool) {
+        // Pause automatic preview reads when a page of misses is queued.
+        // A filter edit or Load more can always request a fresh page.
+        self.loading |= self.remaining
+            && (self.newest
+                || self.matches.len() < self.limit && (explicit || self.pending.len() < PAGE));
+    }
+
+    fn searching(&self) -> bool {
+        // Later activity-ordered hits cannot change an already full page.
+        self.pending.front().is_some_and(|&i| {
+            self.newest || self.matches.len() < self.limit || i < self.matches[self.limit - 1]
+        })
+    }
+
     pub(super) fn has_more_row(&self) -> bool {
         self.matches.len() > self.limit
-            || self.remaining && (self.matches.len() == self.limit || self.next.is_some())
+            || (self.remaining || !self.pending.is_empty())
+                && (self.matches.len() == self.limit || self.next.is_some())
     }
 }
 
@@ -98,12 +130,81 @@ fn search_terms(query: &str) -> Vec<&str> {
 
 fn normalize(text: &str, phrases: bool) -> String {
     if phrases {
-        text.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
+        let mut out = String::new();
+        for word in text.split_whitespace() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        out.to_lowercase()
     } else {
         text.to_lowercase()
+    }
+}
+
+fn missing<'a>(
+    terms: &'a [&'a str],
+    phrases: bool,
+    label: &str,
+    target: &SessionTarget,
+) -> impl Iterator<Item = &'a str> {
+    let fields = [
+        label,
+        &target.id.0,
+        &target.path.to_string_lossy(),
+        target.workspace.as_deref().unwrap_or_default(),
+    ]
+    .map(|field| normalize(field, phrases));
+    terms
+        .iter()
+        .copied()
+        .filter(move |term| !fields.iter().any(|f| f.contains(term)))
+}
+
+pub(in crate::app) struct Search {
+    changed: Instant,
+    query: String,
+    rows: Vec<(usize, SessionTarget, String)>,
+}
+
+impl Search {
+    pub(in crate::app) async fn run(self) -> (usize, Vec<usize>) {
+        // Coalesce typing bursts, but don't delay subsequent batches.
+        tokio::time::sleep_until((self.changed + Duration::from_millis(100)).into()).await;
+        let cancel = CancellationToken::new();
+        let _guard = cancel.clone().drop_guard();
+        let count = self.rows.len();
+        let hits = tokio::task::spawn_blocking(move || {
+            let phrases = self.query.contains('"');
+            let query = normalize(&self.query, phrases);
+            let terms = search_terms(&query);
+            let mut hits = Vec::new();
+            for (i, target, label) in self.rows {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let mut left: Vec<_> = missing(&terms, phrases, &label, &target).collect();
+                let found = SqliteHistory::any_message(
+                    &target.path,
+                    &target.id,
+                    target.rev,
+                    || cancel.is_cancelled(),
+                    |text| {
+                        let text = normalize(text, phrases);
+                        left.retain(|term| !text.contains(term));
+                        left.is_empty()
+                    },
+                );
+                if matches!(found, Ok(true)) {
+                    hits.push(i);
+                }
+            }
+            hits
+        })
+        .await
+        .unwrap_or_default();
+        (count, hits)
     }
 }
 
@@ -123,37 +224,37 @@ impl Menu {
             if browser.named_only && !target.named {
                 continue;
             }
-            if terms.is_empty() {
-                w.matches.push(i);
-                continue;
-            }
-            let fields = [
-                row.label.as_str(),
-                &target.id.0,
-                &target.path.to_string_lossy(),
-                target.workspace.as_deref().unwrap_or_default(),
-            ]
-            .map(|field| normalize(field, phrases));
-            if terms
-                .iter()
-                .all(|term| fields.iter().any(|f| f.contains(term)))
+            if terms.is_empty()
+                || missing(&terms, phrases, &row.label, target)
+                    .next()
+                    .is_none()
             {
                 w.matches.push(i);
+            } else {
+                w.pending.push_back(i);
             }
         }
+        w.request_page(start == 0);
+        self.show_sessions(preferred);
+    }
+
+    fn show_sessions(&mut self, preferred: Option<Choice>) {
+        let MenuScreen::Sessions(browser) = &mut self.screen else {
+            return;
+        };
+        let w = &mut browser.window;
         // Host pages arrive in activity order; creation order needs the whole index.
         if w.newest && w.remaining {
-            w.loading = true;
             self.picker.replace(Vec::new());
             return;
         }
-        if w.newest && start < self.all_rows.len() {
+        if w.newest {
             w.matches.sort_by_key(|&i| match &self.all_rows[i].id {
-                Choice::Session(s) => std::cmp::Reverse(s.creation_key()),
+                Choice::Session(s) => (std::cmp::Reverse(s.creation_key()), i),
                 _ => unreachable!(),
             });
         }
-        w.loading |= w.remaining && w.matches.len() < w.limit;
+        let loading = w.loading || w.searching();
         let mut rows: Vec<_> = w
             .matches
             .iter()
@@ -166,14 +267,14 @@ impl Menu {
         let next = w
             .next
             .and_then(|i| {
-                if w.loading {
+                if loading {
                     rows.get(i)
                 } else {
                     rows.get(i).or(rows.last())
                 }
             })
             .map(|r| r.id.clone());
-        if next.is_some() || !w.loading {
+        if next.is_some() || !loading {
             w.next = None;
         }
         if w.has_more_row() {
@@ -196,7 +297,8 @@ impl Menu {
             return;
         };
         browser.window.expand();
-        self.update_sessions(self.all_rows.len(), Some(Choice::MoreSessions));
+        browser.window.request_page(true);
+        self.show_sessions(Some(Choice::MoreSessions));
     }
 }
 
@@ -252,8 +354,75 @@ impl TuiApp {
             return None;
         };
         browser
-            .loading()
+            .window
+            .loading
             .then_some((menu.token, browser.all_folders))
+    }
+
+    pub(in crate::app) fn session_search_key(&self) -> Option<(u64, u64)> {
+        let menu = self.session.menu.as_ref()?;
+        let MenuScreen::Sessions(browser) = &menu.screen else {
+            return None;
+        };
+        let w = &browser.window;
+        w.searching().then_some((menu.token, w.generation))
+    }
+
+    pub(in crate::app) fn session_search(&self) -> Option<Search> {
+        let menu = self.session.menu.as_ref()?;
+        let MenuScreen::Sessions(browser) = &menu.screen else {
+            return None;
+        };
+        let w = &browser.window;
+        let rows = w
+            .pending
+            .iter()
+            .take(16)
+            .map(|&i| {
+                let row = &menu.all_rows[i];
+                let Choice::Session(target) = &row.id else {
+                    unreachable!()
+                };
+                (i, target.clone(), row.label.clone())
+            })
+            .collect();
+        Some(Search {
+            changed: w.changed,
+            query: menu.query.clone(),
+            rows,
+        })
+    }
+
+    pub(in crate::app) fn searched_sessions(
+        &mut self,
+        key: (u64, u64),
+        count: usize,
+        hits: Vec<usize>,
+    ) {
+        if self.session_search_key() != Some(key) {
+            return;
+        }
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
+        let MenuScreen::Sessions(browser) = &mut menu.screen else {
+            return;
+        };
+        let w = &mut browser.window;
+        w.pending.drain(..count);
+        let changed = !hits.is_empty();
+        w.matches.extend(hits);
+        if changed && !w.newest {
+            w.matches.sort_unstable();
+        }
+        w.request_page(false);
+        if !changed && w.searching() {
+            // No row changed. Keep the current selection's paint receipt.
+            return;
+        }
+        let preferred = menu.picker.selected().map(|r| r.id.clone());
+        menu.show_sessions(preferred);
+        self.session.scheduler.immediate();
     }
 
     pub(in crate::app) fn sessions_loaded(
@@ -268,7 +437,7 @@ impl TuiApp {
         let MenuScreen::Sessions(browser) = &mut menu.screen else {
             return;
         };
-        if menu.token != token || !browser.loading() {
+        if menu.token != token || !browser.window.loading {
             return;
         }
         match result {

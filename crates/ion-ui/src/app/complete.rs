@@ -397,19 +397,20 @@ impl Complete {
     fn rebuild(&mut self, selected: Option<&str>) {
         self.selected = 0;
         self.choices = match &self.token {
-            Some(Token::Skill(name)) => self
-                .skills()
-                .iter()
-                .enumerate()
-                .filter(|(_, skill)| skill.name.starts_with(name))
-                .map(|(i, _)| Choice::Skill(i))
-                .collect(),
+            Some(Token::Skill(name)) => ranked_names(
+                name,
+                self.skills()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, skill)| (skill.name.as_str(), Choice::Skill(i))),
+            ),
             Some(Token::Argument(command, query)) => self.args.filter(command, query),
-            Some(Token::Slash(prefix)) => Command::ALL
-                .iter()
-                .filter(|cmd| cmd.name.starts_with(prefix))
-                .map(Choice::Command)
-                .collect(),
+            Some(Token::Slash(query)) => ranked_names(
+                &query[1..],
+                Command::ALL
+                    .iter()
+                    .map(|cmd| (&cmd.name[1..], Choice::Command(cmd))),
+            ),
             Some(Token::File { query, .. }) => {
                 let query = query.strip_prefix("./").unwrap_or(query);
                 let (base, leaf) = query.split_at(query.rfind('/').map_or(0, |i| i + 1));
@@ -584,6 +585,42 @@ fn reference(path: &str) -> String {
     text
 }
 
+// Rank the bare name, not the shared slash. Keep declaration order for
+// equal prefixes and prefer initials like `sm` over a gap inside `resume`.
+fn ranked_names<'a>(query: &str, names: impl Iterator<Item = (&'a str, Choice)>) -> Vec<Choice> {
+    let query = query.to_lowercase();
+    let mut hits: Vec<_> = names
+        .filter_map(|(name, choice)| {
+            let name = name.to_lowercase();
+            let rank = if name == query {
+                (0, 0)
+            } else if name.starts_with(&query) {
+                (1, 0)
+            } else if name
+                .split(['-', '_'])
+                .filter_map(|word| word.chars().next())
+                .eq(query.chars())
+            {
+                (2, 0)
+            } else if let Some(at) = name.find(&query) {
+                (3, at)
+            } else {
+                (4, gap(&name, &query)?)
+            };
+            Some((rank, choice))
+        })
+        .collect();
+    hits.sort_by_key(|&(rank, _)| rank);
+    hits.into_iter().map(|(_, choice)| choice).collect()
+}
+
+fn gap(text: &str, query: &str) -> Option<usize> {
+    let mut chars = text.chars();
+    query
+        .chars()
+        .try_fold(0, |n, c| Some(n + chars.position(|p| p == c)?))
+}
+
 fn score(path: &str, query: &str) -> Option<(u8, usize, usize)> {
     let len = path.len();
     let path = path.trim_end_matches('/').to_lowercase();
@@ -610,16 +647,10 @@ fn score(path: &str, query: &str) -> Option<(u8, usize, usize)> {
     if let Some(at) = path.find(query) {
         return Some((5, depth, at));
     }
-    let gap = |text: &str| {
-        let mut chars = text.chars();
-        query
-            .chars()
-            .try_fold(0, |n, c| Some(n + chars.position(|p| p == c)?))
-    };
-    if let Some(n) = gap(base) {
+    if let Some(n) = gap(base, query) {
         return Some((6, n, depth));
     }
-    Some((7, gap(&path)?, depth))
+    Some((7, gap(&path, query)?, depth))
 }
 
 #[cfg(test)]

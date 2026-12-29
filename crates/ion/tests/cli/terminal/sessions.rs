@@ -1329,6 +1329,62 @@ async fn resume_active_row_is_a_no_op_but_same_id_backup_switches() {
 }
 
 #[tokio::test]
+async fn resume_finds_later_user_and_assistant_text_in_the_selected_scope() {
+    let cli = Cli::new();
+    let dir = save(&cli, vec![route("test", "127.0.0.1:1")]).sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let other = cli.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let clock = SystemClock::default;
+    seeded(
+        cli.path(),
+        &dir,
+        "local",
+        "Opening",
+        "quartz green and blue",
+        clock(),
+    )
+    .await;
+    seeded(&other, &dir, "remote", "Opening", "First answer", clock()).await;
+    let path = seeded(
+        &other,
+        &dir,
+        "remote",
+        "Locate QUARTZ",
+        "Found green\n  blue",
+        clock(),
+    )
+    .await;
+    let mut writer = SqliteJournal::open_existing(&path).unwrap();
+    writer.set_name(Some("Migration")).unwrap();
+
+    let mut tty = Pty::open(&mut cli.cmd([] as [&str; 0]));
+    tty.ready().await;
+    tty.send("/resume\r").await;
+    tty.until_visible("Sessions · folder (1/1)").await;
+    let query = "quartz \"GREEN blue\"";
+    tty.send(query).await;
+    tty.until_frame("phrase must be contiguous", |s| {
+        s.contains(query) && s.contains("No matches")
+    })
+    .await;
+    tty.send("\t\x0e").await;
+    tty.until_frame("named conversation in another folder", |s| {
+        s.contains(query)
+            && s.contains("Sessions · all · named (1/1)")
+            && s.contains("Migration")
+            && s.contains("Opening")
+    })
+    .await;
+    // Searching did not require the writer lease. Release it for the switch.
+    drop(writer);
+    tty.send("\r").await;
+    tty.until_visible("Locate QUARTZ").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
     use ion_session::{FakeClock, InstantMs};
 
@@ -1363,7 +1419,7 @@ async fn resume_search_reaches_a_session_older_than_the_fifty_newest() {
 
     let mut tty = Pty::open(&mut cli.cmd(["-r"]));
     tty.ready().await;
-    let query = "ALPHA older.db \"older-fifty marker\"";
+    let query = "ALPHA older.db \"older-fifty marker\" settled";
     tty.send(query).await;
     // A partial query can already match. Confirm only after the full filter and
     // the older session's identity have appeared in the same completed frame.
@@ -1984,7 +2040,7 @@ async fn fork_clone_and_tree_switch_branches() {
     tty.until_visible("Session tree").await;
     tty.send("BRANCH TIP").await;
     tty.until_frame("BRANCH TIP", |s| {
-        s.contains("BRANCH TIP") && s.contains("(branch tip)")
+        s.contains("BRANCH TIP") && s.contains("(branch tip) · tangent → three")
     })
     .await;
     let before_tip = db_count(&home.sessions());
@@ -2020,4 +2076,21 @@ async fn fork_clone_and_tree_switch_branches() {
         .collect();
     // Source + fork + clone + tree-back fork; tip navigation reused one.
     assert_eq!(forks.len(), 3, "{forks:?}");
+
+    let mut narrow = Pty::sized(
+        &mut cli.cmd(["--session", db.to_str().unwrap()]),
+        None,
+        40,
+        24,
+    );
+    narrow.ready().await;
+    narrow.until_visible("second-answer").await;
+    narrow.send("/tree\r").await;
+    narrow
+        .until_frame("divergence before the clipped ID", |s| {
+            s.contains("Session tree") && s.contains("(branch tip) · tangent")
+        })
+        .await;
+    narrow.send("\x1b[27u/quit\r").await;
+    narrow.done().await;
 }

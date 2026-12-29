@@ -316,6 +316,42 @@ fn resume_combines_fields_and_keeps_quoted_phrases_together() {
 }
 
 #[test]
+fn conversation_search_is_lazy_and_retires_stale_rows_before_confirmation() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    let first = row(1, "First".into());
+    let second = row(2, "Second".into());
+    app.sessions_loaded(token, Ok(vec![first.clone(), second.clone()]), false);
+    assert!(app.session_search_key().is_none());
+    burst(&mut app, b"  \"\"");
+    assert!(app.session_search_key().is_none());
+    key(&mut app, Key::Ctrl('u'));
+    burst(&mut app, b"/logs"); // wholly satisfied by metadata
+    assert!(app.session_search_key().is_none());
+    burst(&mut app, b" needle");
+    let old = app.session_search_key().unwrap();
+    key(&mut app, Key::Ctrl('u'));
+    assert!(app.session_search_key().is_none());
+    burst(&mut app, b"second");
+    let current = app.session_search_key().unwrap();
+    app.searched_sessions(old, 2, vec![0, 1]);
+    assert_eq!(app.session.menu.as_ref().unwrap().picker.len(), 1);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    app.searched_sessions(current, 1, vec![0]);
+    let picker = &app.session.menu.as_ref().unwrap().picker;
+    assert_eq!(picker.position(), Some((2, 2)));
+    assert_eq!(picker.rows()[0].label, first.label);
+    assert!(app.session_search_key().is_none());
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), None);
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), Some(Action::Switch(second.id)));
+}
+
+#[test]
 fn named_filter_follows_the_query_across_pages_and_scopes() {
     let mut app = TuiApp::new(80, 24);
     app.start_sessions();

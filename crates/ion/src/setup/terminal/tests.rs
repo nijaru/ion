@@ -44,9 +44,13 @@ async fn tree_does_not_restore_a_prompt_before_an_intervening_model_change() {
     assert_eq!(prompts[0].id.through, selected);
     assert_eq!(prompts[0].id.text, "after switch");
     assert!(
-        rows.iter()
-            .any(|r| r.id.through == Seq(0) && r.label.ends_with("(revision 0)"))
+        prompts[0]
+            .label
+            .starts_with(&format!("r{} · after switch · ", selected.0))
     );
+    assert!(rows.iter().any(|r| r.id.through == Seq(0)
+        && r.id.text.is_empty()
+        && r.label.starts_with("r0 · Start · ")));
 }
 
 #[tokio::test]

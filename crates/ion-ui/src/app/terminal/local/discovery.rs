@@ -22,6 +22,7 @@ pub(super) struct Jobs<'a> {
     files: Job<'a, ion_harness::FileMatches>,
     models: Job<'a, Catalog, Models>,
     sessions: Job<'a, Result<Page, String>>,
+    search: Job<'a, (usize, Vec<usize>), (u64, u64)>,
     rest: Option<(u64, SessionRows)>,
     tree: Job<'a, Result<Vec<PickerRow<TreeTarget>>, String>>,
 }
@@ -81,6 +82,9 @@ impl<'a> Jobs<'a> {
                 .map(|s| s.cwd.clone());
             sessions::page(host, cwd, self.rest.take().map(|(_, rows)| rows))
         });
+        self.search.sync(app.session_search_key().as_ref(), |_| {
+            Some(app.session_search()?.run())
+        });
         self.tree.sync(app.tree_request().as_ref(), |&id| {
             let Some(source) = session.history_binding() else {
                 app.tree_loaded(id, Err("Session tree requires a saved session".into()));
@@ -117,6 +121,9 @@ impl<'a> Jobs<'a> {
                     menu.active = Some(crate::app::commands::Choice::Session(current.id.clone()));
                 }
                 app.sessions_loaded(id, page, self.rest.is_some());
+            }
+            (key, (count, hits)) = self.search.wait() => {
+                app.searched_sessions(key, count, hits);
             }
             (id, points) = self.tree.wait() => {
                 app.tree_loaded(id, points);

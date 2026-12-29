@@ -155,6 +155,35 @@ fn tab_completes_indented_commands_arguments_and_skill_names_in_place() {
     assert_eq!(app.next_action(), None);
 }
 
+#[test]
+fn fuzzy_skill_suggestions_require_tab_and_exact_names_rank_first() {
+    let host = Host::default();
+    let mut app = app();
+    draft(&mut app, "/skill:rvw");
+    let (id, _) = app.session.complete.skill_scan(false).unwrap();
+    app.skills_loaded(
+        id,
+        Ok(["preview", "review", "review-more"]
+            .map(|name| SkillCommand {
+                name: name.into(),
+                path: name.into(),
+            })
+            .into()),
+    );
+    assert_eq!(app.session.complete.len(), 3);
+    key(&mut app, Key::Enter);
+    Jobs::default().sync(&mut app, true, &host);
+    assert_eq!(app.ui.composer.text(), "/skill:rvw");
+    assert!(app.ui.status.as_deref().unwrap().contains("Unknown skill"));
+    assert_eq!(host.reads.get(), 0);
+    assert_eq!(app.next_action(), None);
+    for query in ["rvw", "rev", "review"] {
+        draft(&mut app, &format!("/skill:{query}"));
+        key(&mut app, Key::Tab);
+        assert_eq!(app.ui.composer.text(), "/skill:review ");
+    }
+}
+
 #[tokio::test]
 async fn enter_uses_the_typed_name_and_keeps_failed_drafts() {
     let host = Host::default();

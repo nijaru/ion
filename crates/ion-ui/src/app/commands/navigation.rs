@@ -21,9 +21,14 @@ impl Target {
         let prefix = match self {
             Self::Fork(_) => String::new(),
             Self::Steer(_) => "Steer (before turn) · ".into(),
-            Self::Tree(t) => format!("{} · ", t.session.short()),
+            Self::Tree(t) => format!("r{} · ", t.through.0),
         };
-        super::prompts::preview(prefix, self.text().trim(), start)
+        let mut label = super::prompts::preview(prefix, self.text().trim(), start);
+        if let Self::Tree(t) = self {
+            label.push_str(" · ");
+            label.push_str(t.session.short());
+        }
+        label
     }
 
     pub(in crate::app) fn enter_label(&self) -> &'static str {
@@ -40,6 +45,16 @@ impl Target {
             Self::Tree(t) => Action::Tree(t),
         }
     }
+}
+
+pub(super) fn filter_tree(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<Choice>> {
+    let mut rows = super::prompts::filter(rows, query);
+    if !query.trim().is_empty() {
+        // A tip can echo the prompt used to reach it. Keep the editable cut
+        // first when searching for that prompt, but leave browsing in activity order.
+        rows.sort_by_key(|row| matches!(&row.id, Choice::Navigate(t) if t.text().is_empty()));
+    }
+    rows
 }
 
 impl TuiApp {
