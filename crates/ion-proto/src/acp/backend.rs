@@ -255,6 +255,10 @@ impl AgentSession for Peer {
         &self.session.id
     }
 
+    fn is_alive(&self) -> bool {
+        !self.client.is_closed()
+    }
+
     fn configure<'a>(
         &'a mut self,
         model: &'a ModelRef,
@@ -342,7 +346,7 @@ impl AgentSession for Peer {
                 .bridge
                 .as_ref()
                 .map(|b| b.activate(events.clone(), cancel.clone()));
-            let mut tool_kinds = std::collections::HashMap::new();
+            let mut tool_state = std::collections::HashMap::new();
             let run = self.client.prompt_async(frame, cancel.clone(), |update| {
                 if let SessionUpdate::Other { kind, raw } = &update
                     && kind == "config_option_update"
@@ -359,7 +363,7 @@ impl AgentSession for Peer {
                     guard.report(update);
                     None
                 } else {
-                    event(update, &mut tool_kinds)
+                    event(update, &mut tool_state)
                 };
                 async {
                     if let Some(event) = event
@@ -374,10 +378,10 @@ impl AgentSession for Peer {
                 () = review(&mut self.reviews, prompt.review) => unreachable!(),
             };
             if let Some(guard) = active {
-                let (reports, limited) = guard.unmatched();
+                let (reports, limited) = guard.unmatched().await;
                 for report in reports
                     .into_iter()
-                    .filter_map(|u| event(u, &mut tool_kinds))
+                    .filter_map(|u| event(u, &mut tool_state))
                 {
                     if events.send(report).await.is_err() {
                         break;
@@ -476,34 +480,68 @@ async fn review(rx: &mut mpsc::Receiver<PermissionRequest>, host: AgentReview) {
     std::future::pending().await
 }
 
+#[derive(Default)]
+struct PartialTool {
+    kind: Option<String>,
+    command: Option<String>,
+    path: Option<String>,
+    title: Option<String>,
+}
+
 fn event(
     update: SessionUpdate,
-    kinds: &mut std::collections::HashMap<String, String>,
+    state: &mut std::collections::HashMap<String, PartialTool>,
 ) -> Option<AgentEvent> {
     match update {
         SessionUpdate::AgentMessageChunk(text) => Some(AgentEvent::Text(text)),
         SessionUpdate::AgentThoughtChunk(text) => Some(AgentEvent::Reasoning(text)),
         _ => {
             let ev = update.tool()?;
-            if let Some(kind) = ev.kind
-                && kinds.len() < 4096
-            {
-                kinds.insert(ev.id.to_owned(), kind.to_owned());
-            }
-            let effective_kind = ev.kind.or_else(|| kinds.get(ev.id).map(String::as_str));
-            let input = ev.input.map(|args| args.get("arguments").unwrap_or(args));
-            let facts = match (effective_kind, input) {
-                (Some("execute"), Some(args)) if args["command"].is_string() => {
-                    Some(ToolFacts::Command(args["command"].as_str()?.into()))
+            let raw_input = ev.input.map(|args| args.get("arguments").unwrap_or(args));
+            let ev_cmd = raw_input.and_then(|a| a["command"].as_str());
+            let ev_path = raw_input.and_then(|a| a["path"].as_str());
+            let terminal = matches!(ev.phase, ToolPhase::Completed | ToolPhase::Failed);
+            let cached = if terminal {
+                state.remove(ev.id)
+            } else if state.len() < 4096 || state.contains_key(ev.id) {
+                let entry = state.entry(ev.id.to_owned()).or_default();
+                if let Some(kind) = ev.kind {
+                    entry.kind = Some(kind.to_owned());
                 }
-                (Some("edit" | "write"), Some(args)) if args["path"].is_string() => {
-                    Some(ToolFacts::Change(vec![args["path"].as_str()?.into()]))
+                if let Some(cmd) = ev_cmd {
+                    entry.command = Some(cmd.chars().take(1024).collect());
                 }
-                (Some("read"), Some(args)) if args["path"].is_string() => Some(ToolFacts::Read {
-                    paths: vec![args["path"].as_str()?.into()],
-                    label: ev.title.map(str::to_owned),
+                if let Some(path) = ev_path {
+                    entry.path = Some(path.chars().take(1024).collect());
+                }
+                if let Some(title) = ev.title {
+                    entry.title = Some(title.chars().take(256).collect());
+                }
+                None
+            } else {
+                None
+            };
+            let entry_ref = cached.as_ref().or_else(|| state.get(ev.id));
+            let effective_kind = ev
+                .kind
+                .or_else(|| entry_ref.and_then(|c| c.kind.as_deref()));
+            let effective_cmd = ev_cmd.or_else(|| entry_ref.and_then(|c| c.command.as_deref()));
+            let effective_path = ev_path.or_else(|| entry_ref.and_then(|c| c.path.as_deref()));
+            let effective_title = ev
+                .title
+                .or_else(|| entry_ref.and_then(|c| c.title.as_deref()));
+            let facts = match effective_kind {
+                Some("execute") if effective_cmd.is_some() => {
+                    Some(ToolFacts::Command(effective_cmd?.into()))
+                }
+                Some("edit" | "write") if effective_path.is_some() => {
+                    Some(ToolFacts::Change(vec![effective_path?.into()]))
+                }
+                Some("read") if effective_path.is_some() => Some(ToolFacts::Read {
+                    paths: vec![effective_path?.into()],
+                    label: effective_title.map(str::to_owned),
                 }),
-                _ => ev.title.map(|t| ToolFacts::Label(t.into())),
+                _ => effective_title.map(|t| ToolFacts::Label(t.into())),
             };
             let output = match &update {
                 SessionUpdate::ToolCallUpdate {

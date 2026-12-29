@@ -105,6 +105,13 @@ impl SessionActor {
             out => {
                 if let Mode::Manual { tx: Some(tx), .. } = mode {
                     reply(tx, out.map(|_| CompactOutcome::NothingToCompact))?;
+                } else if let Mode::Manual { tx: None, .. } = mode {
+                    if let Err(err) = out {
+                        if err.writer_fatal() {
+                            return Err(err);
+                        }
+                        self.publish(Notice::CompactionFailed(err.to_string()));
+                    }
                 } else {
                     out?;
                 }

@@ -58,7 +58,7 @@ impl SessionActor {
                 && b.peer_id == backend.peer_id()
                 && b.workspace.as_deref() == profile.cwd().to_str()
         });
-        if saved.is_none() {
+        if saved.is_none() || self.peer.as_ref().is_some_and(|p| !p.is_alive()) {
             self.close_peer().await;
         }
         let peer = self.peer.take();
@@ -504,22 +504,41 @@ async fn observe(
             return Err(err);
         }
     }
-    for (id, (occ, tool, facts, output)) in tools {
-        record(
-            &port,
-            turn,
-            attempt,
-            AgentUpdate::Tool {
-                occ: Some(occ),
-                id,
-                tool,
-                facts,
-                output,
-                execution: None,
-                status: Some(ToolStatus::Unknown),
-            },
-        )
-        .await?;
+    for (id, (occ, tool, facts, mut output)) in tools {
+        // Bound synthetic Unknown records against the remaining observation
+        // budget so unfinished peer tools cannot double the 8 MiB cap.
+        let mut update = AgentUpdate::Tool {
+            occ: Some(occ),
+            id,
+            tool,
+            facts,
+            output: String::new(),
+            execution: None,
+            status: Some(ToolStatus::Unknown),
+        };
+        let base_bytes = ion_ai::json_len(&update).unwrap_or(usize::MAX);
+        if let Some(room) = remaining.checked_sub(base_bytes) {
+            if output.len() > room {
+                output.truncate(output.floor_char_boundary(room));
+            }
+            loop {
+                if let AgentUpdate::Tool {
+                    output: ref mut out,
+                    ..
+                } = update
+                {
+                    *out = output.clone();
+                }
+                let bytes = ion_ai::json_len(&update).unwrap_or(usize::MAX);
+                if bytes <= remaining || output.is_empty() {
+                    remaining = remaining.saturating_sub(bytes);
+                    break;
+                }
+                let half = output.floor_char_boundary(output.len() / 2);
+                output.truncate(half);
+            }
+        }
+        record(&port, turn, attempt, update).await?;
     }
     Ok(Some(parts))
 }

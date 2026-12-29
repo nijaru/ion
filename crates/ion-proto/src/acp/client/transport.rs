@@ -158,6 +158,10 @@ impl Shared {
         )
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        self.done.is_cancelled() || self.lock().failure.is_some()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.registry
             .lock()

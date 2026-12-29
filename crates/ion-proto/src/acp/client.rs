@@ -142,6 +142,10 @@ impl AcpClient {
         )
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        self.shared.is_closed()
+    }
+
     pub(super) fn prepare_prompt(
         &self,
         session_id: &str,

@@ -34,6 +34,15 @@ struct Turn {
     calls: Mutex<Calls>,
     events: mpsc::Sender<AgentEvent>,
     cancel: CancellationToken,
+    inflight: watch::Sender<usize>,
+}
+
+struct InflightGuard<'a>(&'a watch::Sender<usize>);
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 impl Bridge {
@@ -75,10 +84,12 @@ impl Bridge {
     }
 
     pub fn activate(&self, events: mpsc::Sender<AgentEvent>, cancel: CancellationToken) -> Guard {
+        let (inflight, _) = watch::channel(0usize);
         let turn = Arc::new(Turn {
             events,
             cancel,
             calls: Mutex::default(),
+            inflight,
         });
         self.active.send_replace(Arc::downgrade(&turn));
         Guard {
@@ -108,7 +119,12 @@ impl Guard {
         }
     }
 
-    pub fn unmatched(mut self) -> (Vec<SessionUpdate>, bool) {
+    pub async fn unmatched(mut self) -> (Vec<SessionUpdate>, bool) {
+        // Cancel any still-running local calls and wait for admitted HTTP
+        // handlers to record their outcomes before reconciling peer echoes.
+        self.turn.cancel.cancel();
+        let mut inflight = self.turn.inflight.subscribe();
+        let _ = inflight.wait_for(|&n| n == 0).await;
         let calls = std::mem::take(&mut *self.turn.calls.lock().unwrap_or_else(|e| e.into_inner()));
         (self.reports.unmatched(&calls), self.limited)
     }
@@ -186,6 +202,8 @@ impl Server {
                     return Some(fault(&id, -32000, "No active turn"));
                 };
                 let input = reports::key(&args);
+                turn.inflight.send_modify(|n| *n += 1);
+                let _inflight = InflightGuard(&turn.inflight);
                 let (reply, response) = oneshot::channel();
                 let call = AgentEvent::Invoke {
                     tool: name.into(),

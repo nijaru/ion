@@ -97,6 +97,9 @@ pub trait AgentBackend: Send + Sync {
 
 pub trait AgentSession: Send + Sync {
     fn id(&self) -> &str;
+    fn is_alive(&self) -> bool {
+        true
+    }
     fn configure<'a>(
         &'a mut self,
         model: &'a ModelRef,

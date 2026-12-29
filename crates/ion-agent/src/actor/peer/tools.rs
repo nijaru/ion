@@ -47,7 +47,13 @@ impl Workspace {
             let args =
                 match execution::authorize(&self.profile, &self.session, proposal, &token).await {
                     Ok(args) => args,
-                    Err(err) => return Ok(Err(err.to_string())),
+                    Err(err) => {
+                        let mut msg = err.to_string();
+                        if msg.len() > VIEW_LIMIT {
+                            msg.truncate(msg.floor_char_boundary(VIEW_LIMIT));
+                        }
+                        return Ok(Err(msg));
+                    }
                 };
             let facts = self.profile.tools.facts(&tool, &args);
             let update = |status, output, execution| AgentUpdate::Tool {
