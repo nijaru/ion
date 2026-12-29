@@ -307,6 +307,18 @@ fn repeated_enter_on_a_template_prefix_only_completes() {
 }
 
 #[test]
+fn split_read_repeated_enter_on_template_prefix_only_completes() {
+    for key in ["\r", "\x1b[13;3u"] {
+        let mut app = template_app();
+        feed(&mut app, b"/rvw");
+        feed(&mut app, key.as_bytes());
+        feed(&mut app, key.as_bytes());
+        assert_eq!(app.next_action(), None);
+        assert_eq!(app.ui.composer.text(), "/review ");
+    }
+}
+
+#[test]
 fn workspace_change_retires_painted_template_choices() {
     let mut app = template_app();
     feed(&mut app, b"/prompts\r");

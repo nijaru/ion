@@ -62,6 +62,13 @@ impl Host<'_> {
         session: &Session,
         settings: ion_harness::config::SearchSettings,
     ) -> Result<(), String> {
+        use ion_ui::{ToolSetting, TuiHost};
+        if self.tool_locked(ToolSetting::WebSearch) {
+            return Err(format!(
+                "{} is fixed by launch options",
+                ToolSetting::WebSearch.label()
+            ));
+        }
         let before = self.scope.borrow().current().cfg.search.clone();
         let mut cfg = self.load_config().map_err(|err| err.to_string())?;
         if cfg.search != before {

@@ -822,6 +822,7 @@ fn search_disclosure_and_shortcuts_follow_the_highlight_at_desktop_and_phone_siz
     for (w, h) in [(100, 32), (48, 20)] {
         let mut app = TuiApp::new(w, h);
         app.set_mode(Mode::Fullscreen);
+        app.ui.editable_tools.push(crate::ToolSetting::WebSearch);
         app.ui.search_settings = Some(ion_harness::SearchStatus::default());
         app.ui.composer.insert("/settings");
         app.submit_command(false);

@@ -471,7 +471,9 @@ impl TuiApp {
                         .as_ref()
                         .is_some_and(|m| !m.recalls_prompt()))
                 || (surface == Surface::Draft
-                    && (self.ui.composer.browsing() || self.session.complete.file_open()))
+                    && (self.ui.composer.browsing()
+                        || self.session.complete.file_open()
+                        || self.session.complete.template_prefix_open()))
             {
                 self.ui.repeat_guard = Some((key, now));
             }

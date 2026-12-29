@@ -402,6 +402,11 @@ impl Complete {
         matches!(self.token, Some(Token::File { .. })) && self.len() > 0
     }
 
+    pub(super) fn template_prefix_open(&self) -> bool {
+        matches!(self.choices.get(self.selected), Some(Choice::Template(_)))
+            && matches!(&self.token, Some(Token::Slash(name)) if self.template(name).is_none())
+    }
+
     pub(super) fn selected_file(&self) -> Option<&str> {
         match self.choices.get(self.selected)? {
             Choice::File(i) => self.paths().get(*i).map(String::as_str),

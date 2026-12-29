@@ -245,10 +245,10 @@ impl TuiApp {
     }
 
     fn pending_batch(&self, batch: &[Item]) -> bool {
-        // A replay page can end between siblings even when the turn is idle.
-        (self.session.active.is_some()
-            || self.session.transcript.rev() < self.session.replay_through)
-            && self.session.next_item + batch.len() == self.session.transcript.items().len()
+        // Hold an unfinished trailing group until every declared sibling has
+        // landed, even if an interrupt acknowledgement arrived before the
+        // remaining committed tool results were drained from the observer.
+        self.session.next_item + batch.len() == self.session.transcript.items().len()
             && self.session.transcript.has_pending_tools()
     }
 

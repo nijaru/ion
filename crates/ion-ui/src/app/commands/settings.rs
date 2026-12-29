@@ -143,7 +143,9 @@ impl Setting {
 
     pub(in crate::app) fn lock_reason(self, app: &TuiApp) -> Option<&'static str> {
         match self {
-            Tool(_) | Ui(AutoCompact | Hints) if app.session.snapshot.peer().is_some() => {
+            Tool(_) | Self::SearchProviders | Ui(AutoCompact | Hints)
+                if app.session.snapshot.peer().is_some() =>
+            {
                 Some("Managed by ACP peer")
             }
             Ui(AutoCompact) if app.ui.auto_compact_locked => {
@@ -151,6 +153,9 @@ impl Setting {
             }
             Ui(Hints) if app.ui.hints_override.is_some() => {
                 Some("Compaction hints locked by command-line flags")
+            }
+            Self::SearchProviders if !app.ui.editable_tools.contains(&WebSearch) => {
+                Some("Web search is fixed by launch options")
             }
             Tool(tool) if !app.ui.editable_tools.contains(&tool) => Some(match tool {
                 FileSearch => "File search tools fixed by launch options",
