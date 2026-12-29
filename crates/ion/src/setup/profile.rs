@@ -166,15 +166,21 @@ impl Setup {
         Arc::new(SubagentTool::with_routes(self.routes(false)))
     }
 
+    pub(super) fn web(&self) -> ion_harness::WebTools {
+        ion_harness::WebTools::new(&self.cfg.search)
+    }
+
     pub(super) fn harness(
         &self,
         mcp: Option<&Arc<McpManager>>,
+        web: &ion_harness::WebTools,
     ) -> Result<CodingHarness, RuntimeError> {
         let defaults = self.cfg.default_tools.join(",");
         CodingHarness::prepare(
             self.opts
                 .tool_selection((!self.cfg.default_tools.is_empty()).then_some(defaults.as_str())),
             self.env.clone(),
+            web,
             SubagentTool::with_routes(self.routes(false)),
             self.opts
                 .inbox
@@ -188,8 +194,9 @@ impl Setup {
         &self,
         cwd: PathBuf,
         mcp: Option<&Arc<McpManager>>,
+        web: &ion_harness::WebTools,
     ) -> Result<(Runtime, WorkspaceResources), RuntimeError> {
-        self.bind_workspace(cwd, self.harness(mcp)?)
+        self.bind_workspace(cwd, self.harness(mcp, web)?)
     }
 
     pub(super) fn bind_workspace(
@@ -403,7 +410,7 @@ mod tests {
         .unwrap();
         let (setup, _) =
             Setup::load(home, &cli, crate::setup::startup::Mode::Headless, None).unwrap();
-        let (rt, _) = setup.runtime(cwd.clone(), None).unwrap();
+        let (rt, _) = setup.runtime(cwd.clone(), None, &setup.web()).unwrap();
         let p = rt.profile();
         let names: Vec<_> = p.tools.specs().map(|tool| tool.name.as_str()).collect();
         assert_eq!(names, ["codemode", "compact", "find", "grep", "read"]);

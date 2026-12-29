@@ -28,6 +28,7 @@ enum Activation {
     Adjacent(ion_session::ItemId),
     Respond,
     Setting(Option<bool>),
+    Search(Key),
     Favorite(ListEdit),
     Scope(ScopeEdit),
     SaveScope,
@@ -72,6 +73,24 @@ impl Menu {
             }
             (Settings, THINKING) => Binding::ToggleThinking,
             (Settings, _) if choice.is_none() => Binding::Input(key),
+            (Settings, _)
+                if matches!(
+                    choice,
+                    Some(Choice::Setting(super::Setting::SearchProviders))
+                ) =>
+            {
+                if toggle || key == ON {
+                    Confirm(Setting(None))
+                } else {
+                    Binding::Input(key)
+                }
+            }
+            (SearchProviders(_), SAVE) => Confirm(Search(key)),
+            (SearchProviders(_), _)
+                if choice.is_some() && (toggle || matches!(key, MOVE_UP | MOVE_DOWN)) =>
+            {
+                Confirm(Search(key))
+            }
             (Settings, OFF) => Confirm(Setting(Some(false))),
             (Settings, ON) => Confirm(Setting(Some(true))),
             (Settings, _) if toggle => Confirm(Setting(None)),
@@ -208,6 +227,29 @@ impl Menu {
                 CycleEffort => "cycle",
                 Adjacent(_) if key == Key::Left => "bash before",
                 Adjacent(_) => "bash after",
+                Search(SAVE) => "save",
+                Search(MOVE_UP | MOVE_DOWN) => "reorder",
+                Search(_) => {
+                    let MenuScreen::SearchProviders(draft) = &self.screen else {
+                        return None;
+                    };
+                    let Choice::SearchRoute(route) = self.available_choice()? else {
+                        return None;
+                    };
+                    if draft.contains(route) {
+                        "remove"
+                    } else {
+                        "add"
+                    }
+                }
+                Setting(None)
+                    if matches!(
+                        self.available_choice(),
+                        Some(Choice::Setting(super::Setting::SearchProviders))
+                    ) =>
+                {
+                    "edit"
+                }
                 Setting(Some(false)) => "off",
                 Setting(Some(true)) => "on",
                 Setting(None) | Scope(ScopeEdit::Model(ListEdit::Toggle)) => "toggle",
@@ -277,6 +319,7 @@ impl TuiApp {
             && matches!(
                 menu.screen,
                 MenuScreen::Settings
+                    | MenuScreen::SearchProviders(_)
                     | MenuScreen::Models(_)
                     | MenuScreen::Scoped(_)
                     | MenuScreen::Thinking
@@ -350,6 +393,9 @@ impl TuiApp {
         };
         // Saving the draft is a batch barrier, not an action on the cursor.
         // It remains possible even when the current search has no matches.
+        if let Activation::Search(key) = activation {
+            return self.edit_search(key);
+        }
         if matches!(activation, Activation::SaveScope) {
             self.session.actions.extend(menu.save_scope());
             return;
@@ -539,7 +585,7 @@ impl TuiApp {
                 self.dismiss_complete();
                 return;
             }
-            Choice::Shortcut(_) | Choice::Setting(_) => return,
+            Choice::Shortcut(_) | Choice::Setting(_) | Choice::SearchRoute(_) => return,
         };
         // Keep the line in its own editor until admission, never the prompt.
         if !action.sends_line() {

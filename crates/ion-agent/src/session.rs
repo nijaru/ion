@@ -274,6 +274,12 @@ impl Session {
         self.reconfigure(Reconfigure::Reload(profile)).await
     }
 
+    /// Replace an enabled tool's implementation and declaration atomically.
+    /// Does not enable a tool excluded by launch policy or user preferences.
+    pub async fn rebind_tool(&self, tool: Arc<dyn Tool>) -> Result<(), RuntimeError> {
+        self.reconfigure(Reconfigure::Rebind(tool)).await
+    }
+
     /// Change a tool at an idle boundary without reloading workspace files or other registrations.
     pub async fn set_tool_enabled(
         &self,

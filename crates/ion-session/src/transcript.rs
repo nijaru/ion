@@ -34,6 +34,8 @@ pub enum ItemKind {
         target: Option<String>,
         status: ToolStatus,
         preview: String,
+        /// Original result when a display summary replaced it in the preview.
+        summarized: Option<Box<str>>,
         artifact: Option<ArtifactRef>,
         images: Vec<ImageInfo>,
         children: Vec<ChildTool>,
@@ -416,6 +418,7 @@ impl Transcript {
                         target: facts.as_ref().and_then(|f| f.target(cwd)),
                         status: *status,
                         preview: output.clone(),
+                        summarized: None,
                         evidence: Default::default(),
                         artifact: None,
                         images: vec![],
@@ -487,6 +490,7 @@ impl Transcript {
                     operator,
                     target,
                     status: *status,
+                    summarized: evidence.preview().map(|_| Box::from(model_view.as_str())),
                     preview: match evidence.preview() {
                         Some(text) => text.to_owned(),
                         None if facts.is_none() => {
@@ -579,6 +583,7 @@ impl Transcript {
                         target: call.target.clone(),
                         status: *status,
                         preview: call.preview.clone(),
+                        summarized: None,
                         artifact: artifact.clone(),
                         images: vec![],
                         children: vec![],
@@ -621,6 +626,7 @@ impl Transcript {
                         session.short()
                     )),
                     status: *status,
+                    summarized: None,
                     preview: match report {
                         Some(info) => info.preview.clone(),
                         None => legacy::preview(legacy::REPORT_TOOL, view),

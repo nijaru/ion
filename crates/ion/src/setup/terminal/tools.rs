@@ -34,6 +34,40 @@ impl Host<'_> {
             .map_err(|err| format!("could not refresh subagent routes: {err}; use /reload"))
     }
 
+    pub(super) async fn change_search(
+        &self,
+        session: &Session,
+        settings: ion_harness::config::SearchSettings,
+    ) -> Result<(), String> {
+        let before = self.scope.borrow().current().cfg.search.clone();
+        let mut cfg = self.load_config().map_err(|err| err.to_string())?;
+        if cfg.search != before {
+            return Err("Search providers changed on disk; use /reload".into());
+        }
+        cfg.search = settings.clone();
+        self.scope.borrow().observe(&cfg, None);
+        let web = self.scope.borrow().current().web.with_search(&settings);
+        session
+            .rebind_tool(web.search())
+            .await
+            .map_err(|err| err.to_string())?;
+        self.scope.borrow_mut().set_search(settings.clone(), web);
+        self.setup
+            .home
+            .update_config::<_, ConfigError>(|cfg| {
+                if cfg.search != before {
+                    return Err(ConfigError::Route(
+                        "search.providers changed on disk; use /reload".into(),
+                    ));
+                }
+                cfg.search = settings;
+                Ok(())
+            })
+            .map_err(|err| {
+                format!("Search providers changed for this session but could not be saved: {err}")
+            })
+    }
+
     pub(super) async fn change_tool(
         &self,
         session: &Session,
@@ -47,8 +81,12 @@ impl Host<'_> {
         let setup = self.accepted_setup();
         let tools: Vec<Arc<dyn ion_agent::Tool>> = match setting {
             ToolSetting::Subagents => vec![setup.subagent()],
-            _ => ion_harness::builtin_tools(&setup.env, setting.names())
-                .ok_or_else(|| format!("{} is unavailable in this build", setting.label()))?,
+            _ => ion_harness::builtin_tools(
+                &setup.env,
+                &self.scope.borrow().current().web,
+                setting.names(),
+            )
+            .ok_or_else(|| format!("{} is unavailable in this build", setting.label()))?,
         };
         session
             .set_tools_enabled(tools, enabled)
@@ -125,9 +163,10 @@ impl Host<'_> {
             .borrow()
             .prepare((*setup.cfg).clone(), None, Some(definitions));
         let mcp = next.mcp();
+        let web = next.web.clone();
         let out = async {
             let ((rt, workspace), setup) = tokio::task::spawn_blocking(move || {
-                let rt = setup.runtime(settings.cwd, mcp.as_ref())?;
+                let rt = setup.runtime(settings.cwd, mcp.as_ref(), &web)?;
                 Ok::<_, RuntimeError>((rt, setup))
             })
             .await
@@ -176,15 +215,22 @@ impl Host<'_> {
         let subagents = session.catalog().active().spec("subagent").is_some();
         setup.cfg = next.cfg.clone();
         if next.env.same_binding(&self.scope.borrow().current().env) {
-            let update = if subagents {
-                Some(ToolUpdate::Overlay(ToolCatalog::new([setup.subagent()])?))
-            } else {
+            let mut overlay = Vec::new();
+            if subagents {
+                overlay.push(setup.subagent())
+            }
+            if session.catalog().active().spec("web_search").is_some() {
+                overlay.push(next.web.search())
+            }
+            let update = if overlay.is_empty() {
                 None
+            } else {
+                Some(ToolUpdate::Overlay(ToolCatalog::new(overlay)?))
             };
             return Ok((update, next));
         }
         setup.env = next.env.clone();
-        let update = setup.harness(next.mcp().as_ref())?.into_update();
+        let update = setup.harness(next.mcp().as_ref(), &next.web)?.into_update();
         Ok((Some(update), next))
     }
 

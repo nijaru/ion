@@ -153,6 +153,10 @@ impl Scope {
         self.port.capture_limit
     }
 
+    pub(crate) fn session(&self) -> &SessionId {
+        &self.session
+    }
+
     pub(crate) fn catalog(&self) -> &CatalogHandle {
         &self.catalog
     }

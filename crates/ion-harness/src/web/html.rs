@@ -3,14 +3,24 @@ use std::rc::Rc;
 use html2text::{Element, Handle, RcDom};
 use url::Url;
 
-use super::{MAX_BODY, ToolError, failed};
+use super::{ToolError, failed, fetch::MAX_BODY};
 
-pub(super) fn extract(bytes: &[u8], url: &Url) -> Result<String, ToolError> {
-    let renderer = html2text::config::plain().no_link_wrapping();
+pub(super) fn extract(
+    bytes: &[u8],
+    url: &Url,
+    readable: bool,
+    plain: bool,
+) -> Result<String, ToolError> {
+    let renderer = if plain {
+        html2text::config::plain_no_decorate()
+    } else {
+        html2text::config::plain()
+    }
+    .no_link_wrapping();
     let dom = renderer
         .parse_html(bytes)
         .map_err(|_| failed("Unreadable HTML"))?;
-    let main = clean(&dom, url);
+    let main = clean(&dom, url, readable);
     let render = |doc: &RcDom| {
         renderer
             .dom_to_render_tree(doc)
@@ -32,7 +42,7 @@ pub(super) fn extract(bytes: &[u8], url: &Url) -> Result<String, ToolError> {
     Ok(text)
 }
 
-fn clean(dom: &RcDom, url: &Url) -> Option<Handle> {
+fn clean(dom: &RcDom, url: &Url, readable: bool) -> Option<Handle> {
     let mut main = None;
     let mut base = None;
     let mut links = Vec::new();
@@ -55,8 +65,8 @@ fn clean(dom: &RcDom, url: &Url) -> Option<Handle> {
             let tag = name.local.as_ref();
             if matches!(
                 tag,
-                "nav" | "script" | "style" | "noscript" | "template" | "iframe" | "title"
-            ) || role == Some("navigation")
+                "script" | "style" | "noscript" | "template" | "iframe" | "title"
+            ) || (readable && (tag == "nav" || role == Some("navigation")))
                 || attr("hidden").is_some()
                 || attr("aria-hidden").is_some_and(|v| v.eq_ignore_ascii_case("true"))
             {
@@ -70,7 +80,7 @@ fn clean(dom: &RcDom, url: &Url) -> Option<Handle> {
             if tag == "a" {
                 links.push(child.clone());
             }
-            if main.is_none() && (tag == "main" || role == Some("main")) {
+            if readable && main.is_none() && (tag == "main" || role == Some("main")) {
                 main = Some(child.clone());
             }
             if tag == "table" {

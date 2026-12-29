@@ -345,6 +345,7 @@ async fn apply(
         }
         Action::Reload => {
             let reload = host.reload(session).await?;
+            app.attach_tools(session, host);
             let mut prefs = host.ui_prefs();
             let settings = session.settings().await.map_err(notice)?;
             prefs.auto_compact = settings.auto_compact;
@@ -361,6 +362,12 @@ async fn apply(
             history.map_err(|err| format!("Reloaded; {err}"))?;
             app.session.warning = None;
             app.ui.status = Some("Reloaded configuration and resources".into());
+        }
+        Action::SetSearch(settings) => {
+            let result = host.set_search(session, settings).await;
+            app.ui.search_settings = host.search_settings();
+            result?;
+            app.ui.status = Some("Search providers saved".into());
         }
         Action::SetTool(tool, enabled) => {
             host.set_tool(session, tool, enabled).await?;

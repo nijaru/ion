@@ -22,10 +22,13 @@ mod acp;
 mod credential;
 mod metadata;
 mod routes;
+mod search;
 pub use acp::{ANTIGRAVITY, AcpPreference, AcpProvider};
 pub use credential::{CatalogCredentials, Credential, Credentials};
 pub use metadata::{CatalogModel, catalog_models, default_model};
 pub use routes::{Connection, ConnectionKey, SavedModel};
+pub(crate) use search::search_key;
+pub use search::{SearchProvider, SearchRoute, SearchSettings};
 
 crate::object::config_object!(
     Config,
@@ -117,6 +120,7 @@ pub struct Config {
     pub acp_preferences: Vec<AcpPreference>,
     pub enabled_models: Vec<String>,
     pub default_tools: Vec<String>,
+    pub search: SearchSettings,
     pub access: crate::Access,
     pub compaction: CompactionSettings,
     #[serde(default)]

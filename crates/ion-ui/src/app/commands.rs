@@ -243,6 +243,7 @@ pub(super) enum Choice {
     StopJob(uuid::Uuid),
     Recall(std::sync::Arc<prompts::Recall>),
     Setting(Setting),
+    SearchRoute(ion_harness::config::SearchRoute),
 }
 
 pub(super) enum MenuScreen {
@@ -253,6 +254,7 @@ pub(super) enum MenuScreen {
     ModelProvider,
     Speed,
     Scoped(scoped::ScopedBrowser),
+    SearchProviders(Vec<ion_harness::config::SearchRoute>),
     Thinking,
     Settings,
     Providers,

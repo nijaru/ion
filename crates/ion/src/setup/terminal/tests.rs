@@ -115,6 +115,78 @@ async fn inferred_custom_model_can_summarize_on_launch_and_reopen() {
 }
 
 #[tokio::test]
+async fn search_authority_follows_accepted_settings_through_toggle_switch_and_reload() {
+    use ion_harness::config::{SearchProvider, SearchRoute, SearchSettings};
+    use ion_ui::ToolSetting::WebSearch;
+    let dir = tempfile::tempdir().unwrap();
+    let home = IonHome::new(dir.path().join("ion"));
+    let route = Route::new("local", "first", "http://127.0.0.1:8000/v1");
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.select_route(route.clone());
+        cfg.update_route(Route {
+            model: "second".into(),
+            ..route.clone()
+        });
+        Ok(())
+    })
+    .unwrap();
+    let cli = Cli::try_parse_from(["ion"]).unwrap();
+    let (setup, _) = Setup::load(
+        home.clone(),
+        &cli,
+        super::super::startup::Mode::Terminal,
+        None,
+    )
+    .unwrap();
+    let scope = setup.tool_scope();
+    let (session, workspace) = setup
+        .open_scoped(
+            Open {
+                cwd: Some(dir.path().to_owned()),
+                target: Target::Memory,
+            },
+            &scope,
+        )
+        .await
+        .unwrap();
+    let host = Host::new(&setup, scope, &cli, workspace);
+    let identity = || {
+        session
+            .catalog()
+            .active()
+            .authority(model_ref(&route))
+            .tool("web_search")
+            .cloned()
+    };
+    let native = identity().unwrap();
+    let fire = SearchSettings::new(vec![SearchRoute::new(SearchProvider::Firecrawl)]).unwrap();
+    host.set_search(&session, fire.clone()).await.unwrap();
+    let direct = identity().unwrap();
+    assert_ne!(native, direct);
+    host.set_tool(&session, WebSearch, false).await.unwrap();
+    host.set_search(&session, SearchSettings::default())
+        .await
+        .unwrap();
+    assert!(identity().is_none());
+    host.set_search(&session, fire).await.unwrap();
+    host.set_tool(&session, WebSearch, true).await.unwrap();
+    assert_eq!(identity(), Some(direct.clone()));
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.search = SearchSettings::default();
+        Ok(())
+    })
+    .unwrap();
+    host.switch_model(&session, "local/second", Default::default())
+        .await
+        .unwrap();
+    assert_eq!(identity(), Some(direct));
+    host.reload(&session).await.unwrap();
+    assert_eq!(identity(), Some(native));
+    session.close().await.unwrap();
+    host.close_resources().await.unwrap();
+}
+
+#[tokio::test]
 async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
     let dir = tempfile::tempdir().unwrap();
     let home = IonHome::new(dir.path().join("ion"));

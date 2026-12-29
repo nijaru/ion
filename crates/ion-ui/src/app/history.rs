@@ -273,6 +273,15 @@ impl TuiApp {
                     text.push_str(part);
                 }
             }
+            Some(ItemKind::Tool {
+                summarized: Some(full),
+                ..
+            }) => {
+                if full.len() > CLIPBOARD_LIMIT {
+                    return self.feedback("Item exceeds 64 KiB clipboard limit");
+                }
+                text.push_str(full);
+            }
             Some(
                 ItemKind::Peer { text: s, .. }
                 | ItemKind::Operator(s)

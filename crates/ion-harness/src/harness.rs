@@ -6,7 +6,7 @@ use crate::{
     ChildEnv, SubagentTool, ToolSelection,
     mcp::McpManager,
     prompt::{WorkspacePrompt, WorkspaceResources},
-    select_tools,
+    selection::select_with_web,
 };
 
 /// The stock coding capabilities for one launch. Resolve selection before creating
@@ -22,6 +22,7 @@ impl CodingHarness {
     pub fn prepare(
         selection: ToolSelection<'_>,
         env: ChildEnv,
+        web: &crate::WebTools,
         subagent: SubagentTool,
         human: Option<ion_agent::Human>,
         mcp: Option<Arc<McpManager>>,
@@ -34,7 +35,7 @@ impl CodingHarness {
         if let Some(human) = human {
             optional.push(Arc::new(crate::AskTool(human)));
         }
-        let mut tools = select_tools(env, selection, optional)?;
+        let mut tools = select_with_web(env, selection, optional, web)?;
         let mcp = mcp.filter(|_| external);
         if let Some(manager) = &mcp {
             tools.push(manager.search_tool());

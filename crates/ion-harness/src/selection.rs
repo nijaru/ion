@@ -107,6 +107,15 @@ pub fn select_tools(
     opts: ToolSelection<'_>,
     optional: Vec<Arc<dyn Tool>>,
 ) -> Result<Vec<Arc<dyn Tool>>, ToolError> {
+    select_with_web(env, opts, optional, &crate::WebTools::default())
+}
+
+pub(crate) fn select_with_web(
+    env: ChildEnv,
+    opts: ToolSelection<'_>,
+    optional: Vec<Arc<dyn Tool>>,
+    web: &crate::WebTools,
+) -> Result<Vec<Arc<dyn Tool>>, ToolError> {
     // Only consult the supplied registry for names outside the builtins.
     let optional = std::cell::LazyCell::new(|| {
         optional
@@ -118,7 +127,7 @@ pub fn select_tools(
     resolve(opts, |name| external(name).is_some())?
         .into_iter()
         .map(|name| match builtin(name) {
-            Some(build) => Ok(build(&env)),
+            Some(build) => Ok(build(&env, web)),
             None => external(name).cloned().ok_or_else(|| unavailable(name)),
         })
         .collect()

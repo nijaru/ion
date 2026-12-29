@@ -553,6 +553,7 @@ mod tests {
             target: None,
             status: ToolStatus::Ok,
             preview: String::new(),
+            summarized: None,
             artifact: None,
             images: vec![],
             children: Default::default(),

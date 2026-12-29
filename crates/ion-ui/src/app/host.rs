@@ -482,6 +482,18 @@ pub trait TuiHost: Sized {
         false
     }
 
+    fn search_settings(&self) -> Option<ion_harness::config::SearchSettings> {
+        None
+    }
+
+    async fn set_search(
+        &self,
+        _session: &Session,
+        _settings: ion_harness::config::SearchSettings,
+    ) -> Result<(), String> {
+        Err("Search settings are unavailable".into())
+    }
+
     fn tool_locked(&self, _tool: ToolSetting) -> bool {
         true
     }

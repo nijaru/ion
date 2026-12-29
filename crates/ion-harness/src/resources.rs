@@ -15,6 +15,7 @@ pub struct ToolScope {
 pub struct Resources {
     pub cfg: Arc<Config>,
     pub env: ChildEnv,
+    pub web: crate::WebTools,
     summary: Arc<Config>,
     definitions: McpConfig,
     mcp: Option<Arc<McpManager>>,
@@ -32,10 +33,12 @@ impl Resources {
 }
 
 impl ToolScope {
-    pub fn new(cfg: Arc<Config>, env: ChildEnv, definitions: McpConfig) -> Self {
+    pub fn new(cfg: Arc<Config>, mut env: ChildEnv, definitions: McpConfig) -> Self {
+        env.deny(credential_names(&cfg, None));
         let mcp = manager(&definitions, &env);
         Self {
             current: Resources {
+                web: crate::WebTools::new(&cfg.search),
                 summary: cfg.clone(),
                 cfg,
                 env,
@@ -67,6 +70,11 @@ impl ToolScope {
         Arc::make_mut(&mut self.current.cfg).set_optional_tools(names, enabled);
     }
 
+    pub fn set_search(&mut self, settings: crate::config::SearchSettings, web: crate::WebTools) {
+        Arc::make_mut(&mut self.current.cfg).search = settings;
+        self.current.web = web;
+    }
+
     pub fn saved_preferences(&mut self, route: &Route) {
         if let Some(mut accepted) = self.current.route(&route.provider, &route.model, false) {
             accepted.default_effort = route.default_effort;
@@ -88,6 +96,8 @@ impl ToolScope {
         // Neither the tool selection nor the live summarizer changes on model selection.
         cfg.default_tools
             .clone_from(&self.current.cfg.default_tools);
+        self.observe(&cfg, route);
+        cfg.search.clone_from(&self.current.cfg.search);
         let mut next = self.prepare(cfg, route, None);
         next.summary = self.current.summary.clone();
         next
@@ -106,6 +116,11 @@ impl ToolScope {
         }
         self.observe(&cfg, None);
         let env = self.current.env.latest();
+        let web = if definitions.is_some() {
+            crate::WebTools::new(&cfg.search)
+        } else {
+            self.current.web.with_search(&cfg.search)
+        };
         let replace = definitions.is_some() || !env.same_binding(&self.current.env);
         let definitions = definitions.unwrap_or_else(|| self.current.definitions.clone());
         let mcp = if replace {
@@ -115,6 +130,7 @@ impl ToolScope {
         };
         let cfg = Arc::new(cfg);
         Resources {
+            web,
             summary: cfg.clone(),
             cfg,
             env,
@@ -151,6 +167,12 @@ pub fn credential_names<'a>(
         .iter()
         .filter_map(|p| p.api_key_env.clone())
         .chain(route.and_then(|r| r.api_key_env.clone()))
+        .chain(
+            cfg.search
+                .providers()
+                .iter()
+                .filter_map(|r| r.credential().map(str::to_owned)),
+        )
 }
 
 #[cfg(test)]

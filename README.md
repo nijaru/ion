@@ -610,15 +610,45 @@ For tool arguments, limits and examples, see the [model tool reference](docs/mod
 Web tools require full access. Turn either off in `/settings` or use
 `ion --exclude-tools web_search,web_fetch` to disable both for one launch.
 
-- `web_search` sends the query to [Firecrawl](https://docs.firecrawl.dev/rate-limits)
-  without an API key and returns up to five source URLs and snippets. Daily IP
-  limits apply. Ion never switches services or uses a paid key on failure.
-- `web_fetch` reads a public HTTP(S) URL directly on its standard port, without
-  cookies, credentials or proxy settings. It follows up to four redirects,
-  reports the final URL and converts HTML to text. It prefers the main content,
-  omits hidden elements and navigation, and resolves relative links against
-  the document base or final URL. Responses are limited to
-  1 MiB and requests to 20 seconds.
+`web_search` uses only the ordered routes in `search.providers`. The default
+is `["native"]`. Native search adapters aren't available yet. Choose a direct
+provider under **Search providers** in `/settings` (`Enter` adds or removes,
+`Alt+↑/↓` reorders, `Ctrl+S` saves), or edit `~/.ion/config.json` and `/reload`:
+
+```json
+{
+  "search": {
+    "providers": ["parallel/fast", {"provider": "exa/lite", "credential": "EXA_WORK_API_KEY"}, "firecrawl"]
+  }
+}
+```
+
+Each fallback may receive the query and incur charges. Ion skips missing keys,
+unsupported filters and cooldowns. It tries one route at a time within 60 seconds,
+advancing only on a known refusal without usage or a transient keyless outage.
+Empty results, timeouts and uncertain charges stop the search.
+
+| Direct route | Environment variable |
+| --- | --- |
+| `firecrawl` | None (keyless, IP limits apply) |
+| `parallel/turbo`, `parallel/fast`, `parallel/basic`, `parallel/advanced` | `PARALLEL_API_KEY` |
+| `exa/lite`, `exa/auto` | `EXA_API_KEY` |
+| `brave` | `BRAVE_API_KEY` |
+| `deepseek` | `DEEPSEEK_API_KEY` |
+| `x` (explicit X post searches only) | `X_API_BEARER_TOKEN` |
+
+Use environment variable names, never keys, in `credential`. Keep the provider
+prefix and suffix, as in `EXA_WORK_API_KEY`. Ion excludes these variables from
+child processes. Search never fetches result pages automatically.
+
+`web_fetch` reads a public HTTP(S) URL directly on its standard port, without
+cookies, credentials or proxy settings. It follows up to four redirects, reports
+the final URL and prefers site-provided Markdown. For HTML it prefers main
+content, omits hidden elements and navigation, and resolves relative links
+against the document base or final URL. Responses are limited to 5 MiB and
+requests to 30 seconds. Paging and `find` can reuse a session-local extraction
+for up to 15 minutes (eight snapshots, 16 MiB total). Reloading or switching
+sessions clears the snapshots. Returned pages remain in conversation history.
 
 Use only public queries and URLs. Disabling these tools does not restrict network
 access through an unsandboxed shell.

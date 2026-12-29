@@ -64,11 +64,12 @@ pub struct ListRow<'a> {
 
 pub struct SettingsRow<'a> {
     pub label: &'a str,
-    pub value: SettingValue,
+    pub value: SettingValue<'a>,
     pub selected: bool,
 }
 
-pub enum SettingValue {
+pub enum SettingValue<'a> {
+    Text(&'a str),
     Custom { locked: bool },
     Toggle { on: bool, locked: bool },
 }
@@ -138,6 +139,10 @@ pub fn paint_settings(
                     frame.put_str(start, y, if on { "[on]" } else { "[off]" }, BOLD);
                 }
                 locked
+            }
+            SettingValue::Text(value) => {
+                frame.put_str(start, y, &clip(value, room.saturating_sub(col)), BOLD);
+                false
             }
             SettingValue::Custom { locked } => {
                 frame.put_str(start, y, if both { "[custom]" } else { "[mix]" }, BOLD);

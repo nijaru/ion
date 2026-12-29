@@ -2066,6 +2066,19 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
     let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
     let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
     tty.ready().await;
+    // A staged edit cannot affect disclosure until the owner accepts it.
+    tty.send("/settings\rsearch providers\r").await;
+    tty.until_visible("Each fallback may receive").await;
+    tty.until_visible("1. Native").await;
+    tty.send("firecrawl\r").await;
+    tty.until_visible("2. Firecrawl · keyless").await;
+    tty.send("\x1b[1;3A").await;
+    tty.until_visible("1. Firecrawl").await;
+    assert_eq!(home.load().unwrap().search.chain(), "Native");
+    tty.send("\x15native\r\x13").await;
+    tty.until_visible("Search providers saved").await;
+    assert_eq!(home.load().unwrap().search.chain(), "Firecrawl");
+    tty.send("\x1b[27u\x1b[27u").await;
     for (setting, search, fetch, answer) in [
         ("Web search", false, true, "direct only"),
         ("Web fetch", false, false, "offline tools"),
@@ -2094,7 +2107,7 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
                     tool["function"]["description"]
                         .as_str()
                         .unwrap()
-                        .contains("Firecrawl")
+                        .contains("configured routes")
                 );
             }
         }
@@ -2102,6 +2115,7 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
         tty.until_idle(answer).await;
     }
     assert_eq!(home.load().unwrap().default_tools, ["-web_fetch"]);
+    assert_eq!(home.load().unwrap().search.chain(), "Firecrawl");
     tty.send("/quit\r").await;
     tty.done().await;
 }

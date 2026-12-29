@@ -1,0 +1,24 @@
+use super::{Hit, Plan, Request, date, domain_fields, pieces, text};
+use serde_json::{Value, json};
+
+pub(super) fn plan(r: &Request, product: &str) -> Plan {
+    let mut body = json!({"query":r.query[0],"type":product,"numResults":r.max_results,"contents":{"highlights":true}});
+    if let Some(from) = &r.date_range.from {
+        body["startPublishedDate"] = json!(date(from, false))
+    }
+    if let Some(to) = &r.date_range.to {
+        body["endPublishedDate"] = json!(date(to, true))
+    }
+    domain_fields(&mut body, r);
+    r.ranking(&mut body);
+    Plan::Post("https://api.exa.ai/search", body)
+}
+pub(super) fn hit(row: &Value) -> Hit {
+    let excerpt = pieces(&row["highlights"]).or_else(|| text(&row["text"]));
+    let mut hit = Hit::new(row, excerpt, text(&row["publishedDate"]));
+    if hit.excerpt.is_none() {
+        hit.excerpt = text(&row["summary"]);
+        hit.summary = true;
+    }
+    hit
+}

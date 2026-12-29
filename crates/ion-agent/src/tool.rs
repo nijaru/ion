@@ -245,6 +245,11 @@ impl ToolContext {
         self.scope.as_ref().map(crate::actor::Scope::catalog)
     }
 
+    /// The executing session, including when a child inherits a tool instance.
+    pub fn session_id(&self) -> Option<&ion_session::SessionId> {
+        self.scope.as_ref().map(crate::actor::Scope::session)
+    }
+
     pub fn active_model(&self) -> Option<&ModelRef> {
         self.scope.as_ref().map(|s| &s.profile().model)
     }

@@ -22,6 +22,8 @@ ion-agent.workspace = true
 ion-session.workspace = true
 ion-ai.workspace = true
 html2text = "0.17.4"
+httpdate = "1.0.3"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 reqwest.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde-saphyr.workspace = true

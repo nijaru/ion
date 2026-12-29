@@ -131,6 +131,17 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         Agents if choice.is_some() => &[select, &hint(Key::Right), exit],
         ControlInput => &[select, exit],
         Question(_) | Review(_) => &["↑↓ choose", select, scroll, exit],
+        SearchProviders(_) => &[select, reorder, save, exit],
+        Settings
+            if matches!(
+                choice,
+                Some(Choice::Setting(
+                    crate::app::commands::Setting::SearchProviders
+                ))
+            ) =>
+        {
+            &["↑↓ move", select, exit]
+        }
         Settings if selected.is_none() => &[cancel, exit],
         Settings if choice.is_none() => &["↑↓ move", "Locked", exit],
         Settings => &["↑↓ move", &hint(OFF), &hint(ON), select, exit],
@@ -212,7 +223,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         Models(_) if conflict => &["ion use", esc],
         Thinking | Speed if choice.is_some() => &[select, save.trim_end_matches(" default"), esc],
         Models(_) => &[&hint(PROVIDERS), esc],
-        Scoped(_) => &[select, save, esc],
+        Scoped(_) | SearchProviders(_) => &[select, save, esc],
         Question(_) | Review(_) => &[select, esc],
         Settings if selected.is_some() && choice.is_none() => &["Locked", esc],
         Help | SessionInfo if choice.is_some() => &[esc],
@@ -232,7 +243,7 @@ pub(super) fn rows(menu: &Menu, w: u16, h: u16, meta: crate::ModelMeta) -> Vec<R
         Models(_) if conflict => &["ion use", esc],
         Thinking | Speed if choice.is_some() => &[&bare(ACCEPT), &bare(SAVE), esc],
         Models(_) => &[&bare(PROVIDERS), esc],
-        Scoped(_) => &[&bare(SAVE), esc],
+        Scoped(_) | SearchProviders(_) => &[&bare(SAVE), esc],
         _ => &[&bare(ACCEPT), esc],
     };
     let lines = line_limit(&menu.screen, w, h);

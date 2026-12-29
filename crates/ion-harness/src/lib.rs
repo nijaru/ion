@@ -36,7 +36,7 @@ pub mod subagent;
 mod web;
 pub mod worktree;
 mod write;
-pub use web::WebTool;
+pub use web::WebTools;
 
 use std::path::{Path, PathBuf};
 

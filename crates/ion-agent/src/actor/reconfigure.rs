@@ -131,6 +131,19 @@ impl SessionActor {
                 self.owner.requests = Default::default();
                 self.hint = Default::default();
             }
+            Reconfigure::Rebind(tool) => {
+                self.require_idle_root("tool changes require an idle root session")
+                    .await?;
+                let mut next = self.prepare_tools();
+                let name = tool.spec().name;
+                if next.tools.spec(&name).is_some() {
+                    next.tools = next
+                        .tools
+                        .without_tools(vec![tool.clone()])
+                        .with_tools(vec![tool], &self.profile.policy)?;
+                    self.install(next);
+                }
+            }
             Reconfigure::Tools { tools, enabled } => {
                 self.require_idle_root("tool changes require an idle root session")
                     .await?;

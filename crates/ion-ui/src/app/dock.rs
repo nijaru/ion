@@ -349,7 +349,14 @@ impl TuiApp {
                 };
             let empty = menu.empty_text();
             if matches!(menu.screen, MenuScreen::Settings) {
-                menu.paint_settings(frame, list.clone(), ready, prefs, &self.ui.catalog.active());
+                menu.paint_settings(
+                    frame,
+                    list.clone(),
+                    ready,
+                    prefs,
+                    &self.ui.catalog.active(),
+                    self.ui.search_settings.as_ref(),
+                );
             } else if matches!(menu.screen, MenuScreen::Providers) {
                 menu.paint_providers(frame, list.clone(), ready);
             } else if menu.screen.model_list().is_some() {

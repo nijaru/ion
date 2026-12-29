@@ -121,6 +121,7 @@ pub enum Action {
     SaveThinking(Option<Effort>),
     SaveUiPrefs(UiPrefs),
     SetTool(ToolSetting, bool),
+    SetSearch(ion_harness::config::SearchSettings),
     StopJob(uuid::Uuid),
     Interact {
         id: uuid::Uuid,
@@ -179,6 +180,7 @@ struct UiState {
 
     catalog: ion_agent::CatalogHandle,
     editable_tools: Vec<ToolSetting>,
+    search_settings: Option<ion_harness::config::SearchSettings>,
     auto_compact_locked: bool,
 }
 
@@ -269,6 +271,7 @@ impl UiState {
             hints_override: None,
             catalog: Default::default(),
             editable_tools: Vec::new(),
+            search_settings: None,
             auto_compact_locked: false,
         };
         ui.wrap_draft();

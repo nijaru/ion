@@ -238,7 +238,12 @@ pub(super) fn environment(cfg: &config::Stdio, env: &ChildEnv) -> Vec<(String, O
         std::env::var_os(key).map(|val| (key.clone(), val))
     });
     inherited
-        .chain(cfg.env.iter().map(|(key, val)| (key.clone(), val.into())))
+        .chain(
+            cfg.env
+                .iter()
+                .filter(|(key, _)| !crate::config::search_key(&key.to_ascii_uppercase()))
+                .map(|(key, val)| (key.clone(), val.into())),
+        )
         .collect()
 }
 
@@ -251,6 +256,20 @@ pub(super) fn environment(cfg: &config::Stdio, env: &ChildEnv) -> Vec<(String, O
 ))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_environment_cannot_restore_search_keys() {
+        let cfg = serde_json::from_value(serde_json::json!({
+            "command":"unused",
+            "env_allow":["PARALLEL_API_KEY", "X_WORK_API_BEARER_TOKEN"],
+            "env":{"EXA_TEAM_API_KEY":"fixture", "brave_api_key":"fixture", "LANG":"C"}
+        }))
+        .unwrap();
+        assert_eq!(
+            environment(&cfg, &ChildEnv::default()),
+            [("LANG".into(), "C".into())]
+        );
+    }
 
     #[tokio::test]
     async fn close_terminates_a_helper_holding_stdout_after_the_server_exits() {

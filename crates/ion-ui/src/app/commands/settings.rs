@@ -1,4 +1,5 @@
 use ion_agent::{Session, ToolCatalog};
+use ion_harness::config::{SearchProvider, SearchRoute, SearchSettings};
 
 use super::{Choice, Menu, MenuScreen};
 use crate::display::{margin, width};
@@ -8,6 +9,7 @@ use crate::{Action, PickerRow, ToolSetting, TuiApp, TuiHost, UiPrefs};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::app) enum Setting {
     Tool(ToolSetting),
+    SearchProviders,
     Ui(Preference),
 }
 
@@ -38,6 +40,7 @@ impl Setting {
                 Tool(Subagents),
                 Tool(FileSearch),
                 Tool(WebSearch),
+                Self::SearchProviders,
                 Tool(WebFetch),
             ],
         ),
@@ -102,11 +105,15 @@ impl Setting {
                 "Compaction hints",
                 "Tell the model how much context remains. Applies next launch.",
             ),
+            Self::SearchProviders => (
+                "Search providers",
+                "Choose and order routes. Each fallback may receive your query.",
+            ),
             Tool(tool) => (
                 tool.label(),
                 match tool {
                     FileSearch => "Add grep, find and ls to search files without a shell",
-                    WebSearch => "Search the web with Firecrawl",
+                    WebSearch => "Search public sources using configured providers",
                     WebFetch => "Read pages directly from public websites",
                     CodeExec => "Use Python to combine tool calls",
                     Subagents => "Let the agent delegate tasks",
@@ -117,6 +124,7 @@ impl Setting {
 
     pub(in crate::app) fn enabled(self, mut prefs: UiPrefs, catalog: &ToolCatalog) -> Option<bool> {
         match self {
+            Self::SearchProviders => None,
             Tool(tool) => tool.enabled(catalog),
             Ui(Hints) => Some(prefs.hints_override.unwrap_or(prefs.compaction_hints)),
             Ui(pref) => Some(*pref.flag(&mut prefs)),
@@ -191,7 +199,9 @@ impl Menu {
         ready: bool,
         prefs: UiPrefs,
         catalog: &ToolCatalog,
+        search: Option<&SearchSettings>,
     ) {
+        let chain = search.map(SearchSettings::chain).unwrap_or_default();
         let w = frame.size().0;
         let pad = margin(w);
         let empty = self.empty_text();
@@ -216,6 +226,9 @@ impl Menu {
                         let locked = !row.available;
                         let value = match setting.enabled(prefs, catalog) {
                             Some(on) => SettingValue::Toggle { on, locked },
+                            None if setting == Setting::SearchProviders => {
+                                SettingValue::Text(&chain)
+                            }
                             None => SettingValue::Custom { locked },
                         };
                         SettingsRow {
@@ -234,6 +247,7 @@ impl Menu {
 impl TuiApp {
     pub(in crate::app) fn attach_tools(&mut self, session: &Session, host: &impl TuiHost) {
         self.ui.catalog = session.catalog().clone();
+        self.ui.search_settings = host.search_settings();
         self.ui.editable_tools = Setting::all()
             .filter_map(|setting| match setting {
                 Tool(tool) if !host.tool_locked(tool) => Some(tool),
@@ -244,6 +258,10 @@ impl TuiApp {
 
     pub(super) fn settings_menu(&mut self) {
         let rows = Setting::all()
+            .filter(|setting| {
+                *setting != Setting::SearchProviders
+                    || (self.ui.search_settings.is_some() && self.session.snapshot.peer().is_none())
+            })
             .filter(|setting| {
                 self.session.snapshot.peer().is_none()
                     || !matches!(setting, Ui(Tokens | CacheHit | Ttft | Tps))
@@ -280,6 +298,19 @@ impl TuiApp {
                 }
                 return;
             }
+            Setting::SearchProviders => {
+                if self.busy() {
+                    self.ui.status =
+                        Some("Change search providers when the session is idle".into());
+                    return;
+                }
+                if let Some(search) = &self.ui.search_settings {
+                    let draft = search.providers().to_vec();
+                    let rows = route_rows(&draft, search);
+                    self.push_menu(MenuScreen::SearchProviders(draft), rows, None);
+                }
+                return;
+            }
             Ui(pref) => pref,
         };
         *pref.flag(&mut prefs) = enabled;
@@ -301,4 +332,87 @@ impl TuiApp {
             .retain(|a| !matches!(a, Action::SaveUiPrefs(_)));
         self.session.actions.push_back(Action::SaveUiPrefs(prefs));
     }
+
+    pub(super) fn edit_search(&mut self, key: crate::Key) {
+        use crate::app::keys::{MOVE_DOWN, MOVE_UP, SAVE};
+        let Some(menu) = &mut self.session.menu else {
+            return;
+        };
+        let MenuScreen::SearchProviders(draft) = &mut menu.screen else {
+            return;
+        };
+        let Some(saved) = &self.ui.search_settings else {
+            return;
+        };
+        if key == SAVE {
+            match SearchSettings::new(draft.clone()) {
+                Err(err) => menu.warning = Some(err.into()),
+                Ok(settings) => {
+                    if &settings != saved {
+                        self.session.actions.push_back(Action::SetSearch(settings))
+                    }
+                    self.return_menu();
+                }
+            }
+            return;
+        }
+        let Some(Choice::SearchRoute(route)) = menu.available_choice().cloned() else {
+            return;
+        };
+        let MenuScreen::SearchProviders(draft) = &mut menu.screen else {
+            return;
+        };
+        match (key, draft.iter().position(|r| r == &route)) {
+            (MOVE_UP, Some(i)) if i > 0 => draft.swap(i, i - 1),
+            (MOVE_DOWN, Some(i)) if i + 1 < draft.len() => draft.swap(i, i + 1),
+            (MOVE_UP | MOVE_DOWN, _) => return,
+            (_, Some(i)) => {
+                draft.remove(i);
+            }
+            (_, None) => draft.push(route.clone()),
+        }
+        menu.all_rows = route_rows(draft, saved);
+        menu.filter(Some(Choice::SearchRoute(route)));
+    }
+}
+
+fn route_rows(draft: &[SearchRoute], saved: &SearchSettings) -> Vec<PickerRow<Choice>> {
+    let mut options = draft.to_vec();
+    for route in saved
+        .providers()
+        .iter()
+        .cloned()
+        .chain(SearchProvider::ALL.iter().copied().map(SearchRoute::new))
+    {
+        if !options.contains(&route) {
+            options.push(route)
+        }
+    }
+    options
+        .into_iter()
+        .enumerate()
+        .map(|(i, route)| {
+            let n = if i < draft.len() {
+                format!("{}.", i + 1)
+            } else {
+                "+".into()
+            };
+            let provider = route.provider();
+            let mut label = format!(
+                "{n} {} · {} · {}",
+                provider.label(),
+                provider.billing(),
+                route.availability()
+            );
+            if let Some(name) = route.credential() {
+                label.push_str(" · ");
+                label.push_str(name)
+            }
+            PickerRow {
+                id: Choice::SearchRoute(route),
+                label,
+                available: true,
+            }
+        })
+        .collect()
 }

@@ -3,10 +3,10 @@ use std::sync::Arc;
 use ion_agent::{CompactTool, Tool};
 
 use crate::{
-    BashTool, ChildEnv, EditTool, FindTool, GrepTool, LsTool, ReadTool, WebTool, WriteTool,
+    BashTool, ChildEnv, EditTool, FindTool, GrepTool, LsTool, ReadTool, WebTools, WriteTool,
 };
 
-type BuildTool = fn(&ChildEnv) -> Arc<dyn Tool>;
+type BuildTool = fn(&ChildEnv, &WebTools) -> Arc<dyn Tool>;
 
 // Presets share constructors, not tool instances or generated schemas.
 #[derive(Clone, Copy)]
@@ -19,17 +19,17 @@ const fn tool(name: &'static str, build: BuildTool) -> Builtin {
     Builtin { name, build }
 }
 
-const READ: Builtin = tool("read", |_| Arc::new(ReadTool::default()));
-const WRITE: Builtin = tool("write", |_| Arc::new(WriteTool::default()));
-const EDIT: Builtin = tool("edit", |_| Arc::new(EditTool::default()));
-const BASH: Builtin = tool("bash", |env| {
+const READ: Builtin = tool("read", |_, _| Arc::new(ReadTool::default()));
+const WRITE: Builtin = tool("write", |_, _| Arc::new(WriteTool::default()));
+const EDIT: Builtin = tool("edit", |_, _| Arc::new(EditTool::default()));
+const BASH: Builtin = tool("bash", |env, _| {
     Arc::new(BashTool::with_env(Default::default(), env.clone()))
 });
-const GREP: Builtin = tool("grep", |_| Arc::new(GrepTool::default()));
-const FIND: Builtin = tool("find", |_| Arc::new(FindTool::default()));
-const LS: Builtin = tool("ls", |_| Arc::new(LsTool::default()));
+const GREP: Builtin = tool("grep", |_, _| Arc::new(GrepTool::default()));
+const FIND: Builtin = tool("find", |_, _| Arc::new(FindTool::default()));
+const LS: Builtin = tool("ls", |_, _| Arc::new(LsTool::default()));
 #[cfg(feature = "code-mode")]
-const CODE: Builtin = tool("codemode", |_| {
+const CODE: Builtin = tool("codemode", |_, _| {
     Arc::new(crate::code_mode::CodeExecTool::default())
 });
 
@@ -38,13 +38,13 @@ const STOCK: &[Builtin] = &[
     WRITE,
     EDIT,
     BASH,
-    tool("web_search", |_| Arc::new(WebTool::Search)),
-    tool("web_fetch", |_| Arc::new(WebTool::Fetch)),
-    tool("compact", |_| Arc::new(CompactTool)),
+    tool("web_search", |_, web| web.search()),
+    tool("web_fetch", |_, web| web.fetch()),
+    tool("compact", |_, _| Arc::new(CompactTool)),
 ];
 const SEARCH: &[Builtin] = &[GREP, FIND, LS];
 const EXTRA: &[Builtin] = &[
-    tool("message", |_| Arc::new(crate::MessageTool)),
+    tool("message", |_, _| Arc::new(crate::MessageTool)),
     #[cfg(feature = "code-mode")]
     CODE,
 ];
@@ -86,15 +86,16 @@ pub(super) fn builtin(name: &str) -> Option<BuildTool> {
         .map(|b| b.build)
 }
 
-pub fn builtin_tools(env: &ChildEnv, names: &[&str]) -> Option<Vec<Arc<dyn Tool>>> {
+pub fn builtin_tools(env: &ChildEnv, web: &WebTools, names: &[&str]) -> Option<Vec<Arc<dyn Tool>>> {
     names
         .iter()
-        .map(|name| builtin(name).map(|build| build(env)))
+        .map(|name| builtin(name).map(|build| build(env, web)))
         .collect()
 }
 
 fn build(preset: &[Builtin], env: &ChildEnv) -> Vec<Arc<dyn Tool>> {
-    preset.iter().map(|b| (b.build)(env)).collect()
+    let web = WebTools::default();
+    preset.iter().map(|b| (b.build)(env, &web)).collect()
 }
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
@@ -105,7 +106,7 @@ pub fn tools_with_env(env: ChildEnv) -> Vec<Arc<dyn Tool>> {
     #[cfg(feature = "code-mode")]
     {
         let mut tools = base_tools_with_env(env);
-        tools.push((CODE.build)(&ChildEnv::default()));
+        tools.push((CODE.build)(&ChildEnv::default(), &WebTools::default()));
         tools
     }
     #[cfg(not(feature = "code-mode"))]
@@ -143,7 +144,12 @@ mod tests {
         let mut names = std::collections::HashSet::new();
         for tool in STOCK.iter().chain(SEARCH).chain(EXTRA) {
             assert!(names.insert(tool.name));
-            assert_eq!((tool.build)(&ChildEnv::default()).spec().name, tool.name);
+            assert_eq!(
+                (tool.build)(&ChildEnv::default(), &WebTools::default())
+                    .spec()
+                    .name,
+                tool.name
+            );
         }
     }
 }

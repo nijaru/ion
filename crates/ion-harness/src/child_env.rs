@@ -78,7 +78,9 @@ impl ChildEnv {
             return false;
         };
         let name = name.to_ascii_uppercase();
-        if self.seen().contains(&name) {
+        // Even a rejected config can name an account before it reaches
+        // ToolScope::observe. MCP allow-lists must not bypass this boundary.
+        if crate::config::search_key(&name) || self.seen().contains(&name) {
             return false;
         }
         if self.allow.iter().any(|key| key.eq_ignore_ascii_case(&name)) {

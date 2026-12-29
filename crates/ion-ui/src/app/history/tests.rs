@@ -17,7 +17,11 @@ fn tool(app: &mut TuiApp, seq: u64, name: &str, output: String) {
     app.notice(Notice::Committed(Record {
         seq: Seq(seq),
         entry: Entry::ToolResult {
-            evidence: Default::default(),
+            evidence: if name == "web_fetch" {
+                ion_session::ToolEvidence::summary("819 bytes".into())
+            } else {
+                Default::default()
+            },
             turn: TurnId(1),
             occ: OccurrenceId {
                 seq: Seq(0),

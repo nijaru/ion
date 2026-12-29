@@ -21,7 +21,7 @@ fn shell_followups_show_the_action_without_echoing_input() {
 
 #[test]
 fn web_results_stay_concise_in_the_conversation() {
-    let items = [
+    let mut items = [
         item(
             1,
             kind(
@@ -39,6 +39,15 @@ fn web_results_stay_concise_in_the_conversation() {
             ),
         ),
     ];
+    for (item, summary) in items.iter_mut().zip([
+        "2 results · parallel/fast · 310ms",
+        "200 OK · Markdown · more available",
+    ]) {
+        let ion_session::ItemKind::Tool { evidence, .. } = &mut item.kind else {
+            unreachable!()
+        };
+        *evidence = ion_session::ToolEvidence::summary(summary.into());
+    }
     let mut view = Viewport::default();
     for expanded in [false, true] {
         view.set_geometry(80, expanded, false, ToolDisplay::default());
@@ -49,7 +58,7 @@ fn web_results_stay_concise_in_the_conversation() {
             "{text}"
         );
         assert!(
-            text.contains("2 results") && text.contains("more available"),
+            text.contains("2 results · parallel/fast") && text.contains("more available"),
             "{text}"
         );
         if expanded {

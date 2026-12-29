@@ -105,6 +105,7 @@ impl MenuScreen {
     pub(in crate::app) fn detail(&self, room: u16) -> Option<&str> {
         match self {
             Manage(detail) => Some(detail),
+            SearchProviders(_) => Some("Each fallback may receive the query and incur charges."),
             Agents => Some("Ion uses built-in tools · ACP peers run their own tools"),
             ManageAgent(_) => Some("External ACP agent · peer tools"),
             Handoff(h) => Some(h.detail(room)),
@@ -207,6 +208,7 @@ impl Menu {
             Thinking => "Thinking",
             Speed => "Speed",
             Settings => "Settings",
+            SearchProviders(_) => "Search providers",
             Providers => "Providers",
             Manage(_) => return self.provider_id().unwrap_or_default(),
             Login => "Sign in to a provider",

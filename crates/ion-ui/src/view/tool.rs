@@ -98,6 +98,7 @@ pub(super) fn render_into(
         tool,
         status,
         preview,
+        summarized,
         evidence,
         operator,
         artifact,
@@ -128,7 +129,17 @@ pub(super) fn render_into(
             status_style(*status),
         ),
     };
-    let summary = web_summary(detail, tool, *status, preview);
+    let web = matches!(tool.as_str(), "web_search" | "web_fetch");
+    let preview = if detail == Detail::History {
+        summarized.as_deref().unwrap_or(preview)
+    } else {
+        preview.as_str()
+    };
+    let summary = if web && detail != Detail::History && *status == ToolStatus::Ok {
+        evidence.preview()
+    } else {
+        None
+    };
     let partial = artifact.as_ref().is_some_and(|a| !a.complete);
     let partial_label = branch.is_none()
         && (partial
@@ -166,7 +177,7 @@ pub(super) fn render_into(
             head.push(&format!(" · {failed} failed"), ERR);
         }
     }
-    let text = captured.map_or(preview.as_str(), |p| &p.text);
+    let text = captured.map_or(preview, |p| &p.text);
     let show_change = matches!(tool.as_str(), "edit" | "write")
         && *status == ToolStatus::Ok
         && !matches!(
@@ -227,7 +238,7 @@ pub(super) fn render_into(
     }
     if let Some(summary) = summary {
         if detail.expanded() {
-            output_line(out, true, &summary, DIM, &rail, w, 1);
+            output_line(out, true, summary, DIM, &rail, w, 1);
         }
     } else if detail.expanded() {
         let prose = prose_output(tool, *status);
@@ -483,13 +494,10 @@ fn nested(
             } else {
                 Style::default()
             };
-            if let Some(summary) = web_summary(detail, &call.tool, call.status, &call.preview) {
-                output_line(out, true, &summary, DIM, &rail, w, 0);
-            } else {
-                let prose = prose_output(&call.tool, call.status);
-                for line in call.preview.lines() {
-                    output_line(out, prose, line, style, &rail, w, 0);
-                }
+            // Nested previews already prefer committed summary evidence.
+            let prose = prose_output(&call.tool, call.status);
+            for line in call.preview.lines() {
+                output_line(out, prose, line, style, &rail, w, 0);
             }
         }
     }
@@ -499,14 +507,6 @@ fn nested(
         let row = Row::plain(format!("{base}└ … +{more} more nested {call}{keys}"), DIM);
         out.push(row.clipped(w), 0);
     }
-}
-
-fn web_summary(detail: Detail, tool: &str, status: ToolStatus, preview: &str) -> Option<String> {
-    if detail == Detail::History || status != ToolStatus::Ok || preview.trim() == "[output omitted]"
-    {
-        return None;
-    }
-    ion_harness::WebTool::summary(tool, preview)
 }
 
 // Attachment labels have one synthetic source position, even when wrapped.
@@ -1082,6 +1082,7 @@ mod tests {
             target: Some("example.patch".into()),
             status: ToolStatus::Ok,
             preview: "Wrote file.".into(),
+            summarized: None,
             artifact: None,
             images: vec![],
             children: vec![],
@@ -1126,6 +1127,7 @@ mod tests {
                 target: Some("src/lib.rs".into()),
                 status: ToolStatus::Ok,
                 preview: diff,
+                summarized: None,
                 artifact: None,
                 images: Vec::new(),
                 children: Vec::new(),

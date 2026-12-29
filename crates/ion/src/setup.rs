@@ -245,7 +245,7 @@ fn acp_factory(
             }
         })?;
         let mcp = setup.mcp();
-        let (runtime, _) = setup.runtime(cwd, mcp.as_ref())?;
+        let (runtime, _) = setup.runtime(cwd, mcp.as_ref(), &setup.web())?;
         Ok((runtime, move || async move {
             if let Some(mcp) = mcp {
                 mcp.close().await.map_err(RuntimeError::from)?;
@@ -301,7 +301,9 @@ impl Setup {
         scope: &ToolScope,
     ) -> Result<(Session, WorkspaceResources)> {
         let mcp = scope.current().mcp();
-        let result = self.open(open, mcp.as_ref()).await;
+        let result = self
+            .open_with(open, mcp.as_ref(), scope.current().web.clone())
+            .await;
         if result.is_err()
             && let Some(mcp) = mcp
         {
@@ -314,6 +316,15 @@ impl Setup {
         &self,
         open: Open,
         mcp: Option<&Arc<McpManager>>,
+    ) -> Result<(Session, WorkspaceResources)> {
+        self.open_with(open, mcp, self.web()).await
+    }
+
+    async fn open_with(
+        &self,
+        open: Open,
+        mcp: Option<&Arc<McpManager>>,
+        web: ion_harness::WebTools,
     ) -> Result<(Session, WorkspaceResources)> {
         let setup = self.clone();
         let mcp = mcp.cloned();
@@ -330,7 +341,7 @@ impl Setup {
             let managed = matches!(target, Target::New(_) | Target::Memory)
                 && setup.opts.worktree_enabled(&setup.cfg.worktree);
             if !managed {
-                return Ok((setup.runtime(cwd, mcp.as_ref())?, target, None));
+                return Ok((setup.runtime(cwd, mcp.as_ref(), &web)?, target, None));
             }
             if let Target::New(Some(path)) = &target {
                 if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -346,7 +357,7 @@ impl Setup {
                     Err(err) => return Err(err.into()),
                 }
             }
-            let harness = setup.harness(mcp.as_ref())?;
+            let harness = setup.harness(mcp.as_ref(), &web)?;
             let wt = setup.enter_worktree(&cwd)?;
             let path = wt.path().to_owned();
             let (rt, mut docs) = setup

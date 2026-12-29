@@ -331,6 +331,18 @@ impl TuiHost for Host<'_> {
         self.cli.tuning.no_compaction
     }
 
+    fn search_settings(&self) -> Option<ion_harness::config::SearchSettings> {
+        Some(self.scope.borrow().current().cfg.search.clone())
+    }
+
+    async fn set_search(
+        &self,
+        session: &Session,
+        settings: ion_harness::config::SearchSettings,
+    ) -> Result<(), String> {
+        self.change_search(session, settings).await
+    }
+
     fn tool_locked(&self, tool: ion_ui::ToolSetting) -> bool {
         let selection = self.setup.opts.tool_selection(None);
         tool.names().iter().any(|name| selection.locks(name))

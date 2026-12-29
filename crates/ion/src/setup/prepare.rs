@@ -108,6 +108,7 @@ impl Selection {
         if let Some(route) = route {
             cfg.update_route(route.clone());
         }
+        // Bind model and search exclusions before any peer or tool can launch.
         env.deny(credential_names(&cfg, None));
         let (backend, mut meta) = match &self.source {
             Source::Native(client, _) => (

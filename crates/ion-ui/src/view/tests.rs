@@ -213,6 +213,7 @@ fn kind(name: &str, status: ToolStatus, text: &str) -> ItemKind {
         target: Some("src/**main**.rs".into()),
         status,
         preview: text.into(),
+        summarized: None,
         artifact: None,
         images: vec![],
         children: Default::default(),

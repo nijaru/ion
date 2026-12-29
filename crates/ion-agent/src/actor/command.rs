@@ -22,6 +22,7 @@ pub(crate) enum Reconfigure {
         tools: Option<crate::ToolUpdate>,
     },
     Reload(Arc<RuntimeProfile>),
+    Rebind(Arc<dyn crate::Tool>),
     Tools {
         tools: Vec<Arc<dyn crate::Tool>>,
         enabled: bool,

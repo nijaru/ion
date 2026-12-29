@@ -163,6 +163,7 @@ fn compact_tool_projection_leads_with_diagnostic_and_preserves_status() {
                 target: None,
                 status,
                 preview: preview.into(),
+                summarized: None,
                 artifact: None,
                 images: vec![],
                 children: Default::default(),
