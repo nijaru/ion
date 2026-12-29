@@ -469,10 +469,13 @@ impl TuiApp {
             }
             Choice::Model(id) => {
                 let effort = models::resolve(&menu.all_rows, &menu.query).effort;
+                let expected_peer = menu.selected_peer();
                 if select == Selection::Options {
+                    self.session.expected_model_owner = Some((id.clone(), expected_peer));
                     self.model_options(id, effort);
                     return;
                 }
+                self.session.expected_model_owner = Some((id.clone(), expected_peer));
                 Action::Model {
                     id,
                     effort: effort.map(Some),

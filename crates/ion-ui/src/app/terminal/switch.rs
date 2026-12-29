@@ -82,13 +82,14 @@ fn failed_switch_keeps_rejected_paste_protection() {
 }
 
 impl TuiApp {
-    pub(super) fn switch_draft(&mut self, current: &Session, next: &Session) {
+    pub(super) fn switch_draft(&mut self, current: &Session, next: &Session, keep_commands: bool) {
         self.save_switch_draft();
         let mut editor = std::mem::take(&mut self.ui.composer);
         if let Some(binding) = current.history_binding() {
-            // Keep edits, undo and refused input, never the workspace recall list.
-            // Session ID alone would let a copy of the journal inherit the draft.
-            editor.park_history();
+            // Keep edits, undo and refused input, never the workspace recall list
+            // when persistent input history is active. When persistence is off,
+            // retain accepted command/template recall in memory for this session.
+            editor.park_history(keep_commands);
             if editor.has_draft() || editor.history().next().is_some() {
                 self.ui.drafts.insert(binding, editor);
             }

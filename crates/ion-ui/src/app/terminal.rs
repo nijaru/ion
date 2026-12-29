@@ -200,6 +200,7 @@ pub async fn run_terminal_with_host(
             &mut events,
         )
         .await;
+        let had_recall = app.session.recall.is_some();
         if let Some(store) = app.session.recall.take() {
             store.finish().await;
         }
@@ -210,7 +211,7 @@ pub async fn run_terminal_with_host(
             // No journal to park against. Keep unsent text editable, never queued.
             app.save_switch_draft();
         } else if !startup {
-            app.switch_draft(&current.session, &target.session);
+            app.switch_draft(&current.session, &target.session, !had_recall);
         }
         // The destination is already open. A failed open never costs us
         // the old writer; a successful one releases it before accepting input.

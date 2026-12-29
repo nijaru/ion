@@ -505,30 +505,42 @@ async fn select_model(
     options: crate::ModelOptions,
     agent: Option<&str>,
 ) -> Result<(), String> {
-    if options.save != crate::ModelSave::Temporary {
+    let expected_peer = app
+        .session
+        .expected_model_owner
+        .take()
+        .and_then(|(expected_id, peer)| (expected_id == id).then_some(peer));
+    if options.save != crate::ModelSave::Temporary || expected_peer.is_some() {
         let owner = host.model_owner(id)?;
-        let active = app
-            .session
-            .snapshot
-            .settings
-            .as_ref()
-            .and_then(|s| s.peer_id.as_ref());
-        if active == owner.as_ref() {
-            if let Some(agent) = agent {
-                app.ui.status = Some(format!("Already using {agent}"));
+        if let Some(expected_peer) = expected_peer
+            && owner.is_some() != expected_peer
+        {
+            return Err("Model ownership changed on disk; reopen /model".into());
+        }
+        if options.save != crate::ModelSave::Temporary {
+            let active = app
+                .session
+                .snapshot
+                .settings
+                .as_ref()
+                .and_then(|s| s.peer_id.as_ref());
+            if active == owner.as_ref() {
+                if let Some(agent) = agent {
+                    app.ui.status = Some(format!("Already using {agent}"));
+                    return Ok(());
+                }
+            } else if let Some(excerpt) = session.handoff_excerpt().await.map_err(notice)? {
+                app.offer_handoff(
+                    crate::Destination {
+                        id: id.into(),
+                        owner,
+                        options,
+                    },
+                    excerpt,
+                    None,
+                );
                 return Ok(());
             }
-        } else if let Some(excerpt) = session.handoff_excerpt().await.map_err(notice)? {
-            app.offer_handoff(
-                crate::Destination {
-                    id: id.into(),
-                    owner,
-                    options,
-                },
-                excerpt,
-                None,
-            );
-            return Ok(());
         }
     }
     let selected = host.switch_model(session, id, options).await?;

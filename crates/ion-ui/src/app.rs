@@ -213,6 +213,7 @@ struct SessionState {
     task_pending: bool,
     operator: bool,
     settled: Option<TurnId>,
+    expected_model_owner: Option<(String, bool)>,
     pending: turns::Pending,
     stop: turns::Stop,
     compacting: bool,
@@ -627,7 +628,20 @@ impl TuiApp {
             );
             self.clear_live();
         }
-        if let Entry::ToolResult { occ, .. } = rec.entry {
+        let committed_occ = match &rec.entry {
+            Entry::ToolResult { occ, .. } => Some(*occ),
+            Entry::AgentProgress {
+                update:
+                    ion_session::AgentUpdate::Tool {
+                        occ: Some(occ),
+                        status: Some(_),
+                        ..
+                    },
+                ..
+            } => Some(*occ),
+            _ => None,
+        };
+        if let Some(occ) = committed_occ {
             // This revision can also flush accepted steers. Only its primary
             // item replaces the live occurrence, even before the next frame.
             if let Some(result) = self.session.transcript.items().get(n) {
@@ -653,7 +667,8 @@ impl TuiApp {
                 if !replaying
                     && self.session.active == Some(*turn)
                     && !self.session.passive
-                    && !self.stopping() =>
+                    && !self.stopping()
+                    && !self.session.pending.starting() =>
             {
                 self.session.stop = turns::Stop::Observed;
                 self.restore_on_stop();

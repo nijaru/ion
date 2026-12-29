@@ -286,14 +286,18 @@ impl TuiApp {
             let batch = tool_batch(items, self.session.next_item);
             let end = self.session.next_item + batch.len();
             let mut waiting = false;
-            // A large batch must not evict its own previews while loading.
+            // A large batch must not evict its own previews while loading;
+            // bound in-flight reads so cached items don't starve items 33..128.
             let detail = Detail::Branch { last: false, diffs };
-            for req in batch
-                .iter()
-                .filter_map(|item| detail.request(item))
-                .take(32)
-            {
-                waiting |= self.session.viewport.artifacts.request(req);
+            let mut in_flight = 0usize;
+            for req in batch.iter().filter_map(|item| detail.request(item)) {
+                if self.session.viewport.artifacts.request(req) {
+                    waiting = true;
+                    in_flight += 1;
+                    if in_flight == 32 {
+                        break;
+                    }
+                }
             }
             if self.pending_batch(batch) || waiting {
                 return false;

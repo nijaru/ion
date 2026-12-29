@@ -210,7 +210,7 @@ fn parking_retains_refusals_until_accepted_or_cleared() {
     c.remember_refused("!two".into(), true).unwrap();
     c.replay_input("!two".into(), true);
     c.key(Key::Up);
-    c.park_history();
+    c.park_history(false);
     assert_eq!(c.history().count(), 2);
     assert_eq!(c.text(), "!two");
     assert!(c.literal());
@@ -218,11 +218,14 @@ fn parking_retains_refusals_until_accepted_or_cleared() {
     assert_eq!(c.text(), "!one");
     assert!(!c.literal());
     c.remember("!one".into()).unwrap();
-    c.park_history();
+    c.park_history(false);
     assert_eq!(c.history().count(), 1);
     assert_eq!(c.history().next().unwrap().text(), "!two");
+    c.remember("/review arg".into()).unwrap();
+    c.park_history(true);
+    assert_eq!(c.history().count(), 2);
     c.clear_history();
-    c.park_history();
+    c.park_history(false);
     assert_eq!(c.history().count(), 0);
 }
 

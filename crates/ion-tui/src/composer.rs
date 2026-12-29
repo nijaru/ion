@@ -623,10 +623,13 @@ impl Composer {
         self.reindex_preview();
     }
 
-    /// Drop reloadable recall when parking the composer, without losing unsent work.
-    pub fn park_history(&mut self) {
-        self.history
-            .retain(|(_, source)| *source == Origin::Refused);
+    /// Drop reloadable recall when parking the composer, without losing unsent
+    /// work or accepted command/template invocations when persistence is off.
+    pub fn park_history(&mut self, keep_commands: bool) {
+        self.history.retain(|(entry, source)| {
+            *source == Origin::Refused
+                || (keep_commands && !entry.literal && entry.text.trim_start().starts_with('/'))
+        });
         self.reindex_preview();
     }
 
