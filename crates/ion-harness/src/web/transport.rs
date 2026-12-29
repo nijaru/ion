@@ -62,9 +62,19 @@ fn decode(content_type: &str, bytes: Vec<u8>) -> Result<Content, ToolError> {
     if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
         return Err(unsupported("Legacy Office document"));
     }
-    if bytes.trim_ascii_start().starts_with(b"%PDF-")
-        || matches!(mime, "application/pdf" | "application/x-pdf")
-    {
+    let trimmed = bytes.trim_ascii_start();
+    let pdf_sig = if mime.starts_with("text/") {
+        trimmed.strip_prefix(b"%PDF-").is_some_and(|rest| {
+            rest.len() >= 4
+                && rest[0].is_ascii_digit()
+                && rest[1] == b'.'
+                && rest[2].is_ascii_digit()
+                && matches!(rest[3], b'\r' | b'\n')
+        })
+    } else {
+        trimmed.starts_with(b"%PDF-")
+    };
+    if pdf_sig || matches!(mime, "application/pdf" | "application/x-pdf") {
         return Ok(Content::Document(Source::Pdf(bytes)));
     }
     let declared = matches!(

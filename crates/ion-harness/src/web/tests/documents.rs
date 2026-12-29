@@ -668,3 +668,210 @@ async fn unknown_archives_legacy_office_and_unsafe_xml_are_not_text() {
         .contains("Office XML")
     );
 }
+
+#[tokio::test]
+async fn pdf_comments_between_operand_and_operator_do_not_truncate_page() {
+    let bytes = pdf_streams(
+        &[String::from(
+            "BT /F2 12 Tf (First) Tj (Second) % comment\nTj (Third) Tj ET",
+        )],
+        None,
+    );
+    let out = download(&Fetch::default(), json!({"url":URL}), BINARY, bytes)
+        .await
+        .unwrap();
+    assert!(
+        out.model_view.contains("FirstSecondThird"),
+        "{}",
+        out.model_view
+    );
+}
+
+#[tokio::test]
+async fn pdf_identity_font_without_tounicode_warns_instead_of_fabricating_text() {
+    let mut doc = Document::with_version("1.4");
+    let pages = doc.new_object_id();
+    let cid = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "CIDFontType2",
+        "BaseFont" => "IdentityOnly",
+    });
+    let f1 = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type0",
+        "BaseFont" => "IdentityOnly",
+        "Encoding" => "Identity-H",
+        "DescendantFonts" => vec![cid.into()],
+    });
+    let f2 = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => f1, "F2" => f2 },
+    });
+    let content = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 12 Tf <00410042> Tj /F2 12 Tf (Readable) Tj ET".to_vec(),
+    ));
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages,
+        "Contents" => content,
+        "Resources" => resources,
+    });
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+
+    let out = download(&Fetch::default(), json!({"url":URL}), BINARY, bytes)
+        .await
+        .unwrap();
+    assert!(out.model_view.contains("Readable"), "{}", out.model_view);
+    assert!(!out.model_view.contains("AB"), "{}", out.model_view);
+    assert!(
+        out.model_view.contains("unmapped composite font"),
+        "{}",
+        out.model_view
+    );
+}
+
+#[tokio::test]
+async fn docx_alternate_content_and_xml_comments_extract_cleanly() {
+    let bytes = office(&[(
+        "word/document.xml",
+        "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main' \
+         xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'>\
+         <w:body>\
+         <w:p><w:r><w:t>Revenue: 1<!-- note -->000</w:t></w:r></w:p>\
+         <mc:AlternateContent>\
+           <mc:Choice Requires='wps'><w:p><w:r><w:t>CHOICE_ONLY</w:t></w:r></w:p></mc:Choice>\
+           <mc:Fallback><w:p><w:r><w:t>FALLBACK_ONLY</w:t></w:r></w:p></mc:Fallback>\
+         </mc:AlternateContent>\
+         </w:body></w:document>",
+    )]);
+    let out = download(&Fetch::default(), json!({"url":URL}), DOCX, bytes)
+        .await
+        .unwrap();
+    assert!(
+        out.model_view.contains("Revenue: 1000"),
+        "{}",
+        out.model_view
+    );
+    assert!(
+        out.model_view.contains("FALLBACK_ONLY"),
+        "{}",
+        out.model_view
+    );
+    assert!(
+        !out.model_view.contains("CHOICE_ONLY"),
+        "{}",
+        out.model_view
+    );
+}
+
+#[tokio::test]
+async fn xlsx_sanitizes_cell_separators_skips_chartsheets_and_accepts_custom_targets() {
+    let bytes = office(&[
+        (
+            "xl/workbook.xml",
+            "<workbook xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'>\
+             <sheets>\
+               <sheet name='Revenue' sheetId='1' r:id='r1'/>\
+               <sheet name='Chart' sheetId='2' r:id='r2'/>\
+             </sheets></workbook>",
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            "<Relationships>\
+               <Relationship Id='r1' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet' Target='worksheets/revenue.xml'/>\
+               <Relationship Id='r2' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet' Target='chartsheets/chart1.xml'/>\
+             </Relationships>",
+        ),
+        (
+            "xl/worksheets/revenue.xml",
+            "<worksheet><sheetData>\
+               <row r='1'>\
+                 <c r='A1' t='inlineStr'><is><t>North&#10;Division&#9;West</t></is></c>\
+                 <c r='B1'><v>1<!-- sep -->200</v></c>\
+               </row>\
+             </sheetData></worksheet>",
+        ),
+        ("xl/chartsheets/chart1.xml", "<chartsheet/>"),
+    ]);
+    let out = download(&Fetch::default(), json!({"url":URL}), XLSX, bytes)
+        .await
+        .unwrap();
+    assert!(
+        out.model_view.contains("North Division West\t1200"),
+        "{}",
+        out.model_view
+    );
+    assert!(
+        out.model_view.contains("non-worksheet tabs"),
+        "{}",
+        out.model_view
+    );
+}
+
+#[tokio::test]
+async fn pptx_accepts_custom_slide_relationship_targets() {
+    let bytes = office(&[
+        (
+            "ppt/presentation.xml",
+            "<p:presentation xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main' \
+             xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'>\
+             <p:sldIdLst><p:sldId id='256' r:id='r1'/></p:sldIdLst></p:presentation>",
+        ),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            "<Relationships>\
+               <Relationship Id='r1' Target='slides/summary.xml'/>\
+             </Relationships>",
+        ),
+        (
+            "ppt/slides/summary.xml",
+            "<p:sld xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main' \
+             xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'>\
+             <a:p><a:r><a:t>Summary slide</a:t></a:r></a:p></p:sld>",
+        ),
+    ]);
+    let out = download(
+        &Fetch::default(),
+        json!({"url":URL}),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        bytes,
+    )
+    .await
+    .unwrap();
+    assert!(
+        out.model_view.contains("Summary slide"),
+        "{}",
+        out.model_view
+    );
+}
+
+#[tokio::test]
+async fn plain_text_mentioning_pdf_header_is_not_misclassified_as_pdf() {
+    let body = b"%PDF- is the required header prefix for a PDF document.\n".to_vec();
+    let out = download(&Fetch::default(), json!({"url":URL}), "text/plain", body)
+        .await
+        .unwrap();
+    assert!(
+        out.model_view
+            .contains("%PDF- is the required header prefix"),
+        "{}",
+        out.model_view
+    );
+}

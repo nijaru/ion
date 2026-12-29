@@ -86,9 +86,10 @@ fn page(
     let bytes = doc
         .get_page_content_with_limit(id, MAX_STREAM)
         .map_err(invalid)?;
+    let bytes = strip_comments(&bytes);
     check_cancel(cancel)?;
     let fonts = doc.get_page_fonts(id).map_err(invalid)?;
-    let mut encodings = BTreeMap::new();
+    let mut encodings: BTreeMap<&[u8], Option<Encoding<'_>>> = BTreeMap::new();
     let mut current = None;
     let mut saved = Vec::new();
     let mut line_break = false;
@@ -119,10 +120,20 @@ fn page(
                     if encodings.len() == 64 {
                         return Err(failed("PDF page exceeds the font limit"));
                     }
+                    // Identity-H/V composite fonts without a usable ToUnicode
+                    // map cannot be decoded reliably; lopdf silently falls back
+                    // to StandardEncoding, which fabricates Latin characters.
                     let encoding = font
                         .get_font_encoding_with_limit(doc, 512 << 10)
                         .map_err(invalid)?;
-                    encodings.insert(name.as_slice(), encoding);
+                    let entry = if is_identity_encoding(font, doc)
+                        && matches!(encoding, Encoding::SimpleEncoding(b"StandardEncoding"))
+                    {
+                        None
+                    } else {
+                        Some(encoding)
+                    };
+                    encodings.insert(name.as_slice(), entry);
                 }
             }
             "T*" | "ET" | "Tm" => line_break = true,
@@ -130,8 +141,12 @@ fn page(
                 line_break |= op.operands.get(1).and_then(|o| o.as_float().ok()) != Some(0.0);
             }
             "Tj" | "TJ" | "'" | "\"" => {
-                let Some(encoding) = current.and_then(|name| encodings.get(name)) else {
+                let Some(entry) = current.and_then(|name| encodings.get(name)) else {
                     out.notice("Some PDF text was skipped because its font could not be resolved");
+                    continue;
+                };
+                let Some(encoding) = entry else {
+                    out.notice("Some PDF text uses an unmapped composite font and was skipped");
                     continue;
                 };
                 if (line_break || matches!(op.operator.as_str(), "'" | "\""))
@@ -172,6 +187,105 @@ fn page(
     Ok(())
 }
 
+fn is_identity_encoding(font: &lopdf::Dictionary, doc: &Document) -> bool {
+    font.get_deref(b"Encoding", doc)
+        .ok()
+        .and_then(|o| o.as_name().ok())
+        .is_some_and(|name| matches!(name, b"Identity-H" | b"Identity-V"))
+}
+
+// lopdf's streaming content parser stops at comments between an operand and its
+// operator, treating the error as EOF. Strip comments outside string literals
+// and inline image data (BI ... ID ... EI).
+fn strip_comments(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if !bytes.contains(&b'%') {
+        return std::borrow::Cow::Borrowed(bytes);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut parens = 0usize;
+    let mut in_hex = false;
+    let mut in_inline_image_dict = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if parens > 0 {
+            out.push(b);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                out.push(bytes[i]);
+            } else if b == b'(' {
+                parens += 1;
+            } else if b == b')' {
+                parens -= 1;
+            }
+            i += 1;
+        } else if in_hex {
+            out.push(b);
+            if b == b'>' {
+                in_hex = false;
+            }
+            i += 1;
+        } else if b == b'%' {
+            // Skip until CR or LF, emitting a space so adjacent tokens stay separated.
+            out.push(b' ');
+            while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+        } else if b == b'<' && bytes.get(i + 1) == Some(&b'<') {
+            out.push(b'<');
+            out.push(b'<');
+            i += 2;
+        } else if b == b'>' && bytes.get(i + 1) == Some(&b'>') {
+            out.push(b'>');
+            out.push(b'>');
+            i += 2;
+        } else if !in_inline_image_dict
+            && b == b'B'
+            && bytes.get(i + 1) == Some(&b'I')
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+            && bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace)
+        {
+            in_inline_image_dict = true;
+            out.push(b'B');
+            out.push(b'I');
+            i += 2;
+        } else if in_inline_image_dict
+            && b == b'I'
+            && bytes.get(i + 1) == Some(&b'D')
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+            && bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace)
+        {
+            // Copy raw inline-image bytes verbatim until whitespace + EI + whitespace/EOF.
+            in_inline_image_dict = false;
+            out.extend_from_slice(&bytes[i..i + 3]);
+            i += 3;
+            while i < bytes.len() {
+                if bytes[i] == b'E'
+                    && bytes.get(i + 1) == Some(&b'I')
+                    && bytes[i - 1].is_ascii_whitespace()
+                    && bytes.get(i + 2).is_none_or(u8::is_ascii_whitespace)
+                {
+                    out.push(b'E');
+                    out.push(b'I');
+                    i += 2;
+                    break;
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+        } else {
+            if b == b'(' {
+                parens = 1;
+            } else if b == b'<' {
+                in_hex = true;
+            }
+            out.push(b);
+            i += 1;
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 fn show(
     encoding: &Encoding<'_>,
     bytes: &[u8],
@@ -182,9 +296,10 @@ fn show(
     // decode buffer even for a very long string in a single Tj operation.
     for chunk in bytes.chunks(4096) {
         check_cancel(cancel)?;
-        let text = encoding
-            .bytes_to_string(chunk)
-            .map_err(|_| failed("Unsupported PDF font encoding"))?;
+        let Ok(text) = encoding.bytes_to_string(chunk) else {
+            out.notice("Some PDF text used an unsupported font encoding and was skipped");
+            return Ok(());
+        };
         out.push(&text);
         if out.stopped() {
             break;

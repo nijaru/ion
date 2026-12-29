@@ -103,7 +103,7 @@ impl<'a> Package<'a> {
         &mut self,
         path: &str,
         dir: &str,
-    ) -> Result<BTreeMap<String, String>, ToolError> {
+    ) -> Result<BTreeMap<String, (String, String)>, ToolError> {
         let data = self.read(path)?;
         let mut rels = BTreeMap::new();
         for rel in xml(&data)?
@@ -117,11 +117,13 @@ impl<'a> Package<'a> {
             }
             let id = rel.attribute("Id").ok_or_else(malformed)?;
             let target = rel.attribute("Target").ok_or_else(malformed)?;
-            let path = match target.strip_prefix('/') {
-                Some(absolute) => absolute.to_owned(),
-                None => format!("{dir}/{}", target.strip_prefix("./").unwrap_or(target)),
+            let kind = rel.attribute("Type").unwrap_or_default().to_owned();
+            let Some(resolved) = resolve_target(dir, target) else {
+                continue;
             };
-            if self.entries.contains_key(&path) && rels.insert(id.to_owned(), path).is_some() {
+            if self.entries.contains_key(&resolved)
+                && rels.insert(id.to_owned(), (resolved, kind)).is_some()
+            {
                 return Err(malformed());
             }
         }
@@ -196,22 +198,39 @@ pub(super) fn extract(
     let mut title = String::new();
     if package.entries.contains_key("docProps/core.xml") {
         let data = package.read("docProps/core.xml")?;
-        if let Some(text) = xml(&data)?
-            .descendants()
-            .find(|n| n.has_tag_name("title"))
-            .and_then(|n| n.text())
-        {
-            title.push_str(text);
+        if let Some(node) = xml(&data)?.descendants().find(|n| n.has_tag_name("title")) {
+            title.push_str(&text_content(node));
         }
     }
     Ok(out.finish(Method::Office, &title))
 }
 
-fn presentation(package: &mut Package<'_>, out: &mut Output) -> Result<(), ToolError> {
-    let parts = package.numbered(SLIDE);
-    if parts.is_empty() {
-        return Err(unsupported("Unsupported ZIP or Office document"));
+fn resolve_target(dir: &str, target: &str) -> Option<String> {
+    let mut segments: Vec<&str> = if target.starts_with('/') {
+        Vec::new()
+    } else {
+        dir.split('/').filter(|s| !s.is_empty()).collect()
+    };
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                segments.pop()?;
+            }
+            seg => segments.push(seg),
+        }
     }
+    Some(segments.join("/"))
+}
+
+fn text_content(node: Node<'_, '_>) -> String {
+    node.children()
+        .filter(|n| n.is_text())
+        .filter_map(|n| n.text())
+        .collect()
+}
+
+fn presentation(package: &mut Package<'_>, out: &mut Output) -> Result<(), ToolError> {
     if package.entries.contains_key(DECK) {
         let data = package.read(DECK)?;
         let doc = xml(&data)?;
@@ -226,12 +245,18 @@ fn presentation(package: &mut Package<'_>, out: &mut Output) -> Result<(), ToolE
             .filter(|n| n.has_tag_name("sldId"))
             .enumerate()
             .map(|(i, slide)| {
-                let target = relation(slide).and_then(|id| rels.get(id))?;
-                let (_, path) = parts.iter().find(|(_, path)| path == target)?;
-                Some((i as u32 + 1, path.as_str()))
+                let (target, kind) = relation(slide).and_then(|id| rels.get(id))?;
+                if !(kind.ends_with("/slide") || target.starts_with("ppt/slides/")) {
+                    return None;
+                }
+                Some((i as u32 + 1, target.as_str()))
             });
         slides_in_order(package, out, slides)
     } else {
+        let parts = package.numbered(SLIDE);
+        if parts.is_empty() {
+            return Err(unsupported("Unsupported ZIP or Office document"));
+        }
         out.notice("Missing presentation order; using slide part numbers");
         slides_in_order(
             package,
@@ -290,8 +315,43 @@ fn paragraphs(
     match tag {
         "t" => {
             let start = out.text.len();
-            out.push(node.text().unwrap_or_default());
+            for child in node.children().filter(|n| n.is_text()) {
+                if let Some(text) = child.text() {
+                    out.push(text);
+                }
+            }
             visible = has_text(&out.text[start..]);
+        }
+        // OOXML markup compatibility: prefer Fallback when it yields visible
+        // text, otherwise fall back to Choice so image-only fallbacks don't
+        // hide extractable text.
+        "AlternateContent" => {
+            let fallback = node
+                .children()
+                .find(|n| n.is_element() && n.has_tag_name("Fallback"));
+            let choice = node
+                .children()
+                .find(|n| n.is_element() && n.has_tag_name("Choice"));
+            if let Some(branch) = fallback {
+                let start = out.text.len();
+                for child in branch.children().filter(Node::is_element) {
+                    visible |= paragraphs(child, out, cancel, depth + 1)?;
+                    if out.stopped() {
+                        return Ok(visible);
+                    }
+                }
+                if !visible {
+                    out.text.truncate(start);
+                }
+            }
+            if !visible && let Some(branch) = choice {
+                for child in branch.children().filter(Node::is_element) {
+                    visible |= paragraphs(child, out, cancel, depth + 1)?;
+                    if out.stopped() {
+                        return Ok(visible);
+                    }
+                }
+            }
         }
         // Tab stops in paragraph properties are not tab characters in runs.
         "tabs" | "pPrChange" => {}
@@ -342,11 +402,18 @@ fn has_text(text: &str) -> bool {
 }
 
 fn rich_text(node: Node<'_, '_>) -> String {
-    node.descendants()
+    let mut out = String::new();
+    for n in node.descendants() {
         // Phonetic annotations (rPh) also contain t elements but aren't values.
-        .filter(|n| n.has_tag_name("t") && !n.parent().is_some_and(|p| p.has_tag_name("rPh")))
-        .filter_map(|n| n.text())
-        .collect()
+        if n.has_tag_name("t") && !n.parent().is_some_and(|p| p.has_tag_name("rPh")) {
+            for child in n.children().filter(|c| c.is_text()) {
+                if let Some(text) = child.text() {
+                    out.push_str(text);
+                }
+            }
+        }
+    }
+    out
 }
 
 fn workbook(package: &mut Package<'_>, out: &mut Output) -> Result<(), ToolError> {
@@ -384,15 +451,28 @@ fn workbook(package: &mut Package<'_>, out: &mut Output) -> Result<(), ToolError
             out.stop("Workbook truncated at the 50 sheet limit");
             break;
         }
-        let (_, path) = match (&rels, relation(sheet)) {
+        let path = match (&rels, relation(sheet)) {
             (Some(rels), Some(id)) => {
-                let target = rels.get(id).ok_or_else(malformed)?;
-                parts.iter().find(|(_, path)| path == target)
+                let (target, kind) = rels.get(id).ok_or_else(malformed)?;
+                if kind.ends_with("/chartsheet")
+                    || kind.ends_with("/dialogsheet")
+                    || target.starts_with("xl/chartsheets/")
+                    || target.starts_with("xl/dialogsheets/")
+                {
+                    out.notice("Some non-worksheet tabs (charts or dialogs) were skipped");
+                    continue;
+                }
+                if !(kind.ends_with("/worksheet") || target.starts_with("xl/worksheets/")) {
+                    return Err(malformed());
+                }
+                target.as_str()
             }
-            (None, None) => parts.get(i),
-            _ => None,
-        }
-        .ok_or_else(malformed)?;
+            (None, None) => parts
+                .get(i)
+                .map(|(_, p)| p.as_str())
+                .ok_or_else(malformed)?,
+            _ => return Err(malformed()),
+        };
         let name = compact(sheet.attribute("name").unwrap_or_default(), 256);
         if !out.heading(&format!("Sheet: {name}")) {
             break;
@@ -465,11 +545,34 @@ fn column_number(address: &str) -> Result<usize, ToolError> {
     Ok(n)
 }
 
+fn push_cell_value(out: &mut Output, value: &str) {
+    // Keep one spreadsheet row per line and preserve TSV column boundaries.
+    if !value.contains(['\r', '\n', '\t']) {
+        out.push(value);
+        return;
+    }
+    let mut cleaned = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                cleaned.push(' ');
+            }
+            '\n' | '\t' => cleaned.push(' '),
+            _ => cleaned.push(c),
+        }
+    }
+    out.push(&cleaned);
+}
+
 fn write_cell(cell: Node<'_, '_>, strings: &[String], out: &mut Output) -> Result<(), ToolError> {
     let value = cell
         .children()
         .find(|n| n.has_tag_name("v"))
-        .and_then(|n| n.text())
+        .map(text_content)
         .unwrap_or_default();
     if value.is_empty() && cell.children().any(|n| n.has_tag_name("f")) {
         out.notice("Some formulas have no cached value; their cells are blank in this extraction");
@@ -483,10 +586,10 @@ fn write_cell(cell: Node<'_, '_>, strings: &[String], out: &mut Output) -> Resul
                 .ok()
                 .and_then(|i| strings.get(i))
                 .ok_or_else(malformed)?;
-            out.push(string);
+            push_cell_value(out, string);
         }
-        Some("inlineStr") => out.push(&rich_text(cell)),
-        _ => out.push(value),
+        Some("inlineStr") => push_cell_value(out, &rich_text(cell)),
+        _ => push_cell_value(out, &value),
     }
     Ok(())
 }
