@@ -197,6 +197,246 @@ async fn literal_find_uses_source_offsets_merges_nearby_hits_and_ignores_fenced_
     let args = json!({"url":URL,"find":" ","limit":1});
     assert!(page(&tool, args).await.is_err());
 }
+#[tokio::test]
+async fn html_provenance_and_warnings_survive_paging_and_find() {
+    for (html, warning) in [
+        (
+            "<title>Just a moment...</title><main>Waiting for Cloudflare</main>",
+            "access wall",
+        ),
+        (
+            "<title>Site</title><main><h1>Access denied</h1>Details</main>",
+            "access wall",
+        ),
+        (
+            "<title>Site</title><main>Verify that you are human</main>",
+            "access wall",
+        ),
+        (
+            "<title>Site</title><article>Sign in to continue</article>",
+            "access wall",
+        ),
+        (
+            "<title>Site</title><p>Please enable JavaScript to continue.</p>",
+            "JavaScript",
+        ),
+        (
+            "<title>Site</title><p>First</p><p>Last</p>",
+            "cleaned page body",
+        ),
+    ] {
+        let tool = Fetch::default();
+        let first = fetch(
+            &tool,
+            json!({"url":URL,"limit":2}),
+            "text/html",
+            html.into(),
+            2048,
+        )
+        .await
+        .unwrap();
+        let mut args = cursor(&first);
+        let second = page(&tool, args.clone()).await.unwrap();
+        args["offset"] = json!(0);
+        args["find"] = json!("i");
+        let found = page(&tool, args).await.unwrap();
+        assert!(found.model_view.contains("Matching passages"));
+        let metadata = first
+            .model_view
+            .lines()
+            .filter(|s| {
+                [
+                    "Title:",
+                    "Fetched:",
+                    "Bytes read:",
+                    "Status:",
+                    "Content type:",
+                    "Warning:",
+                ]
+                .iter()
+                .any(|key| s.starts_with(key))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(metadata.len(), 6, "{}", first.model_view);
+        for out in [&first, &second, &found] {
+            assert!(metadata.iter().all(|line| out.model_view.contains(line)));
+            assert!(out.model_view.contains(warning), "{}", out.model_view);
+            assert!(out.evidence.preview().unwrap().contains(warning));
+        }
+    }
+}
+
+#[tokio::test]
+async fn title_is_bounded_and_a_javascript_mention_is_not_a_shell() {
+    let body = format!(
+        "<title>\x1b[1mAPI\x1b[0m\r\n {} </title><main hidden>NOISE</main>\
+         <article>NOISE</article><main>Please enable JavaScript for search. {}</main>",
+        "🦀".repeat(500),
+        "Instructions. ".repeat(100)
+    );
+    let out = fetch(
+        &Fetch::default(),
+        json!({"url":URL}),
+        "text/html",
+        body,
+        4096,
+    )
+    .await
+    .unwrap();
+    let title = out
+        .model_view
+        .lines()
+        .find_map(|s| s.strip_prefix("Title: "))
+        .unwrap();
+    assert!(title.starts_with("API 🦀") && title.len() <= 500);
+    assert!(!out.model_view.contains("NOISE") && !out.model_view.contains("Warning:"));
+    assert!(!out.evidence.preview().unwrap().contains("API"));
+}
+
+#[tokio::test]
+async fn readable_html_selects_cleaned_content_and_markdown_resolves_images() {
+    let body = r#"<title>API &amp; SDK</title><base href="/v2/"><nav>NOISE</nav>
+        <main><h1>Start</h1><script>NOISE</script><span hidden>NOISE</span>
+        <img alt="Guide" src="intro.png"><a href="go#usage">Read</a></main><aside>NOISE</aside>"#;
+    for (format, expected) in [
+        ("html", "<h1>Start</h1>"),
+        ("markdown", "![Guide](https://example.org/v2/intro.png)"),
+    ] {
+        let out = fetch(
+            &Fetch::default(),
+            json!({"url":URL,"format":format}),
+            "text/html",
+            body.into(),
+            4096,
+        )
+        .await
+        .unwrap();
+        let view = out.model_view;
+        assert!(
+            view.contains("Title: API & SDK") && view.contains(expected),
+            "{view}"
+        );
+        assert!(!view.contains("NOISE"));
+        assert!(view.contains("https://example.org/v2/go#usage"));
+        assert!(view.contains("https://example.org/v2/intro.png"));
+    }
+    let fragment = "<p>First</p><style>NOISE</style><template>NOISE</template><p>Last</p><footer>NOISE</footer>";
+    for format in ["text", "html", "markdown"] {
+        let out = fetch(
+            &Fetch::default(),
+            json!({"url":URL,"format":format}),
+            "text/html",
+            fragment.into(),
+            4096,
+        )
+        .await
+        .unwrap();
+        let view = out.model_view;
+        assert!(
+            view.contains("Extraction: html-body")
+                && view.contains("First")
+                && view.contains("Last")
+                && !view.contains("NOISE"),
+            "{view}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pre_comments_never_label_sections_or_passages() {
+    let tool = Fetch::default();
+    let html = "<main><h1>Usage</h1><pre><code class='language-sh'># comment\n``&#x1b;[0m`\n# fake\nrun</code></pre><h2>Next</h2></main>";
+    let first = fetch(
+        &tool,
+        json!({"url":URL,"limit":1}),
+        "text/html",
+        html.into(),
+        4096,
+    )
+    .await
+    .unwrap();
+    assert!(first.model_view.contains("@0 # Usage") && first.model_view.contains("## Next"));
+    assert!(!first.model_view.contains("comment") && !first.model_view.contains("fake"));
+    let mut args = cursor(&first);
+    args["offset"] = json!(0);
+    args["limit"] = json!(500);
+    args["find"] = json!("run");
+    let hits = page(&tool, args).await.unwrap().model_view;
+    assert!(hits.contains("[@0 # Usage]"), "{hits}");
+    assert!(
+        hits.contains("````sh\n# comment\n```\n# fake\nrun\n````"),
+        "{hits}"
+    );
+}
+
+#[tokio::test]
+async fn sanitized_markdown_owns_all_utf8_offsets_even_when_text_requested() {
+    let tool = Fetch::default();
+    let raw = "\x1b[31m🦀\x1b[0m\r\n\x1b]0;noise\x07# Title\rhi\x00\tbye\x7f\u{85}";
+    let clean = "🦀\n# Title\nhi\tbye";
+    let first = fetch(
+        &tool,
+        json!({"url":URL,"format":"text","limit":2}),
+        "text/markdown",
+        raw.into(),
+        4096,
+    )
+    .await
+    .unwrap();
+    assert!(
+        first
+            .model_view
+            .contains("Format: Markdown · Extraction: markdown")
+    );
+    assert!(first.model_view.contains("@5 # Title"));
+    assert!(first.model_view.contains(&format!(
+        "Bytes read: {} · Total extracted bytes: {}",
+        raw.len(),
+        clean.len()
+    )));
+    let mut args = cursor(&first);
+    assert_eq!(args["offset"], 5);
+    args["limit"] = json!(100);
+    let rest = page(&tool, args.clone()).await.unwrap();
+    assert!(
+        rest.model_view.ends_with(&clean[5..]),
+        "{}",
+        rest.model_view
+    );
+    args["find"] = json!("hi");
+    args["limit"] = json!(2);
+    let hits = page(&tool, args).await.unwrap();
+    assert!(hits.model_view.ends_with("[@13 # Title]\nhi"));
+}
+
+#[tokio::test]
+async fn textual_application_types_are_plain_extractions_not_binary_media() {
+    for mime in [
+        "application/problem+json",
+        "application/atom+xml",
+        "application/javascript",
+        "text/javascript",
+        "application/graphql",
+        "image/svg+xml",
+        "application/octet-stream",
+    ] {
+        let out = fetch(
+            &Fetch::default(),
+            json!({"url":URL}),
+            mime,
+            "source".into(),
+            1024,
+        )
+        .await;
+        if matches!(mime, "image/svg+xml" | "application/octet-stream") {
+            assert!(out.is_err());
+        } else {
+            let view = out.unwrap().model_view;
+            assert!(view.contains("Extraction: plain-text") && view.ends_with("source"));
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn deadlines_schema_and_readability() {
     let tools = ToolCatalog::new([WebTools::default().fetch()]).unwrap();

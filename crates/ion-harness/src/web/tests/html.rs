@@ -1,5 +1,5 @@
 use super::super::{
-    fetch::{MAX_BODY, Request as Fetch},
+    fetch::{Format, MAX_BODY, Request as Fetch},
     transport::body,
 };
 use super::*;
@@ -131,25 +131,29 @@ async fn fetch_keeps_sibling_examples_and_resolves_links_after_redirects() {
   command</pre></article>
         <article><a href="../api">Reference</a>
         <table><thead><tr><th>Flag</th><th>Default</th></tr></thead>
-        <tbody><tr><th scope="row">jobs</th><td>4</td></tr></tbody>
-        <tfoot><tr><td>Total</td><td>4</td></tr></tfoot></table></article>
+        <tbody><tr><th scope="row">jobs</th><td>4</td></tr>
+        <tr><td><code>-j</code></td><td>4</td></tr></tbody>
+        <tfoot><tr><td>Total</td><td>4</td></tr></tfoot></table>
+        <pre class="language-ts"><code class="highlight">run()</code></pre></article>
         </main><footer>Page noise</footer>"#,
     )
     .await
     .unwrap();
     let text = out.model_view;
     for expected in [
-        "Install",
-        "run\n  command",
-        "Flag",
-        "Default",
-        "jobs",
-        "Total",
-        "https://docs.example.org/guide/api",
+        "Extraction: html-main",
+        "# Install",
+        "```\nrun\n  command\n```",
+        "| Flag | Default |\n| ---- | ------- |\n| jobs | 4 |\n| `-j` | 4 |\n| Total | 4 |",
+        "```ts\nrun()\n```",
+        "[Reference](https://docs.example.org/guide/api)",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");
     }
-    assert!(!text.contains("noise"), "{text}");
+    assert!(
+        !text.contains("noise") && !text.contains("Warning:"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -164,18 +168,57 @@ async fn fetch_omits_inactive_text() {
 
 #[tokio::test]
 async fn empty_main_falls_back_to_visible_siblings() {
-    let out = html("<main><script>load()</script></main><article>Offline instructions</article>")
+    let out = html("<main><script>load()</script></main><aside>noise</aside><article>Offline instructions</article>")
         .await
         .unwrap();
     assert!(
-        out.model_view.contains("Offline instructions"),
+        out.model_view.contains("Offline instructions")
+            && out.model_view.contains("Extraction: html-article")
+            && !out.model_view.contains("noise"),
         "{}",
         out.model_view
     );
 }
 
 #[tokio::test]
-async fn fetch_rejects_script_only_html() {
-    let shell = html("<title>Shell</title><body><script>load()</script></body>").await;
-    assert!(shell.is_err(), "{shell:?}");
+async fn fetch_rejects_script_only_html_except_explicit_raw() {
+    let shell = "<title>Shell</title><body><script>load()</script></body>";
+    for format in [Format::Html, Format::Text, Format::Markdown] {
+        for readable in [true, false] {
+            let mut r = input();
+            r.format = Some(format);
+            r.readable = Some(readable);
+            let result = fetch_with(r, 4096, async |_| {
+                Ok(http::Response::builder()
+                    .header("content-type", "text/html")
+                    .body(shell)
+                    .unwrap()
+                    .into())
+            })
+            .await;
+            if format == Format::Html && !readable {
+                let view = result.unwrap().model_view;
+                assert!(view.contains("Extraction: raw") && view.contains("Title: Shell"));
+                assert!(view.ends_with(shell));
+            } else {
+                assert!(result.is_err(), "{} {readable}: {result:?}", format.label());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn fetch_decodes_http_and_meta_charsets_before_html_conversion() {
+    for (mime, bytes) in [
+        ("text/plain; Charset = \"iso-8859-1\"", &b"caf\xe9"[..]),
+        ("text/html", b"<META charset='ISO-8859-1'><main>caf\xe9</main>"),
+        ("application/xhtml+xml", b"<meta http-equiv='Content-Type' content='text/html; charset=windows-1252'><main>caf\xe9</main>"),
+        ("text/html; charset=utf-8", "<meta charset=iso-8859-1><main>café</main>".as_bytes()),
+    ] {
+        let view = fetch_with(input(), 4096, async |_| {
+            Ok(http::Response::builder().header("content-type", mime).body(bytes).unwrap().into())
+        }).await.unwrap().model_view;
+        assert!(view.ends_with("café"), "{view}");
+        assert!(view.contains(&format!("Bytes read: {} · Total extracted bytes: 5", bytes.len())), "{view}");
+    }
 }

@@ -1,6 +1,7 @@
 use super::{ToolError, failed};
+use encoding_rs::{Encoding, UTF_8};
 use reqwest::{Client, Response, header};
-use std::net::IpAddr;
+use std::{net::IpAddr, sync::LazyLock};
 use url::Url;
 
 pub(super) fn client() -> reqwest::ClientBuilder {
@@ -24,6 +25,82 @@ pub(super) async fn body(mut response: Response, max: usize) -> Result<Vec<u8>, 
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+pub(super) enum TextKind {
+    Html,
+    Markdown,
+    Plain,
+}
+
+pub(super) struct TextResponse {
+    pub kind: TextKind,
+    pub content_type: String,
+    pub bytes_read: usize,
+    pub text: String,
+}
+
+pub(super) async fn text(response: Response, max: usize) -> Result<TextResponse, ToolError> {
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let mut parts = content_type.split(';');
+    let mime = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+    let kind = match mime.as_str() {
+        "text/html" | "application/xhtml+xml" => TextKind::Html,
+        "text/markdown" | "text/x-markdown" => TextKind::Markdown,
+        "application/json"
+        | "application/xml"
+        | "application/javascript"
+        | "application/x-javascript"
+        | "application/graphql" => TextKind::Plain,
+        m if m.starts_with("text/")
+            || (m.starts_with("application/") && (m.ends_with("+json") || m.ends_with("+xml"))) =>
+        {
+            TextKind::Plain
+        }
+        _ => {
+            return Err(failed(
+                "Unsupported content type; expected a textual response",
+            ));
+        }
+    };
+    let charset = parts.find_map(|part| {
+        let (key, value) = part.split_once('=')?;
+        key.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| value.trim().trim_matches(['"', '\'']).as_bytes())
+    });
+    let bytes = body(response, max).await?;
+    let charset = charset.or_else(|| match kind {
+        TextKind::Html => html_charset(&bytes),
+        _ => None,
+    });
+    let encoding = charset.and_then(Encoding::for_label).unwrap_or(UTF_8);
+    let text = encoding.decode(&bytes).0.into_owned();
+    Ok(TextResponse {
+        kind,
+        content_type,
+        bytes_read: bytes.len(),
+        text,
+    })
+}
+
+// Search only the ASCII-compatible prefix, before decoding the response. This
+// covers both <meta charset> and the older http-equiv content declaration.
+fn html_charset(bytes: &[u8]) -> Option<&[u8]> {
+    static META: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new(r#"(?i-u)<meta\s[^>]*?\bcharset\s*=\s*["']?([^"'\s/>;]+)"#)
+            .unwrap_or_else(|_| unreachable!())
+    });
+    Some(
+        META.captures(&bytes[..bytes.len().min(2048)])?
+            .get(1)?
+            .as_bytes(),
+    )
 }
 
 pub(super) fn public_url(raw: &str) -> Result<Url, ToolError> {
@@ -128,12 +205,12 @@ pub(super) async fn public_client(url: &Url) -> Result<Client, ToolError> {
         .map_err(|_| failed("Cannot initialize HTTP"))
 }
 
-pub(super) async fn get(url: &Url, raw_html: bool) -> Result<Response, ToolError> {
+pub(super) async fn get(url: &Url, prefer_html: bool) -> Result<Response, ToolError> {
     public_client(url).await?
         .get(url.clone())
         .header(
             header::ACCEPT,
-            if raw_html { "text/html, application/xhtml+xml;q=0.9" } else { "text/markdown, text/html;q=0.9, text/plain;q=0.8, application/json;q=0.7, application/xml;q=0.6, */*;q=0.1" },
+            if prefer_html { "text/html, application/xhtml+xml;q=0.9" } else { "text/markdown, text/html;q=0.9, text/plain;q=0.8, application/json;q=0.7, application/xml;q=0.6, */*;q=0.1" },
         )
         .send()
         .await

@@ -1,144 +1,178 @@
-use std::rc::Rc;
+use std::sync::LazyLock;
 
-use html2text::{Element, Handle, RcDom};
+use dom_query::{Document, NodeData, NodeRef, Selection};
+use regex::Regex;
 use url::Url;
 
-use super::{ToolError, failed, fetch::MAX_BODY};
+use super::{
+    ToolError, failed,
+    fetch::{Format, MAX_BODY},
+    public_url,
+    snapshot::{Extraction, Method, compact, needs_cleaning, sanitize},
+};
 
 pub(super) fn extract(
-    bytes: &[u8],
+    source: String,
     url: &Url,
     readable: bool,
-    plain: bool,
-) -> Result<String, ToolError> {
-    let renderer = if plain {
-        html2text::config::plain_no_decorate()
-    } else {
-        html2text::config::plain()
-    }
-    .no_link_wrapping();
-    let dom = renderer
-        .parse_html(bytes)
-        .map_err(|_| failed("Unreadable HTML"))?;
-    let main = clean(&dom, url, readable);
-    let render = |doc: &RcDom| {
-        renderer
-            .dom_to_render_tree(doc)
-            .and_then(|tree| renderer.render_to_string(tree, 120))
-    };
-    if let Some(document) = main
-        && let Ok(text) = render(&RcDom {
-            document,
-            ..Default::default()
-        })
-        && !text.trim().is_empty()
-    {
-        return Ok(text);
-    }
-    let text = render(&dom).map_err(|_| failed("Unreadable HTML"))?;
-    if text.trim().is_empty() {
-        return Err(failed("No readable content in HTML response"));
-    }
-    Ok(text)
-}
-
-fn clean(dom: &RcDom, url: &Url, readable: bool) -> Option<Handle> {
-    let mut main = None;
-    let mut base = None;
-    let mut links = Vec::new();
-    // Keep traversal off the call stack even for deeply nested markup.
-    let mut pending = vec![dom.document.clone()];
-    while let Some(node) = pending.pop() {
-        let mut children = node.children.borrow_mut();
-        children.retain(|child| {
-            let Element { name, attrs, .. } = &child.data else {
-                return true;
-            };
-            let attrs = attrs.borrow();
-            let attr = |key: &str| {
-                attrs
-                    .iter()
-                    .find(|a| &*a.name.local == key)
-                    .map(|a| a.value.as_ref())
-            };
-            let role = attr("role");
-            let tag = name.local.as_ref();
-            if matches!(
-                tag,
-                "script" | "style" | "noscript" | "template" | "iframe" | "title"
-            ) || (readable && (tag == "nav" || role == Some("navigation")))
-                || attr("hidden").is_some()
-                || attr("aria-hidden").is_some_and(|v| v.eq_ignore_ascii_case("true"))
-            {
-                return false;
-            }
-            if tag == "base" && base.is_none() {
-                base = attr("href")
-                    .and_then(|href| url.join(href).ok())
-                    .filter(|url| super::public_url(url.as_str()).is_ok());
-            }
-            if tag == "a" {
-                links.push(child.clone());
-            }
-            if readable && main.is_none() && (tag == "main" || role == Some("main")) {
-                main = Some(child.clone());
-            }
-            if tag == "table" {
-                keep_totals(child);
-            }
-            true
+    format: Format,
+) -> Result<Extraction, ToolError> {
+    let dom = Document::from(source.as_str());
+    let title = compact(&dom.select_single("title").text(), 500);
+    if !readable && format == Format::Html {
+        return Ok(Extraction {
+            method: Method::Raw,
+            title,
+            content: source,
+            warning: None,
         });
-        pending.extend(children.iter().rev().cloned());
     }
-    resolve_links(links, base.as_ref().unwrap_or(url));
-    main
+
+    let base = dom
+        .select_single("base[href]")
+        .attr("href")
+        .and_then(|href| url.join(&href).ok())
+        .filter(|url| public_url(url.as_str()).is_ok());
+    let (root, method) = select(&dom, readable)?;
+    let visible = root.formatted_text();
+    let warning = if readable {
+        warning(&title, &visible, method)
+    } else {
+        None
+    };
+    if format != Format::Text {
+        resolve_links(root, base.as_ref().unwrap_or(url));
+    }
+    let content = match format {
+        Format::Text => visible.to_string(),
+        Format::Html => root.inner_html().to_string(),
+        Format::Markdown => markdown(root),
+    };
+    Ok(Extraction {
+        method,
+        title,
+        content,
+        warning,
+    })
 }
 
-fn resolve_links(links: Vec<Handle>, base: &Url) {
+fn select(dom: &Document, readable: bool) -> Result<(NodeRef<'_>, Method), ToolError> {
+    dom.select(
+        "head, title, script, style, template, noscript, iframe, [hidden], [aria-hidden=true i]",
+    )
+    .remove();
+    if readable {
+        dom.select("nav, [role=navigation], body > footer").remove();
+    }
+    let empty = || failed("No readable content in HTML response");
+    let body = *dom.select_single("body").get(0).ok_or_else(empty)?;
+    // Carry candidates down to their first visible descendant. Empty app
+    // mounts don't count, and nested candidates never rescan a subtree.
+    let mut pending = vec![(body, None, None)];
+    let (mut first_main, mut first_article, mut visible) = (None, None, false);
+    while let Some((node, mut main, mut article)) = pending.pop() {
+        if node.is_comment() {
+            node.remove_from_parent();
+            continue;
+        }
+        if node.is_text() {
+            // Clean decoded text before choosing Markdown fences: stripping
+            // a control can join two runs of backticks.
+            node.update(|n| {
+                if let NodeData::Text { contents } = &mut n.data
+                    && contents.contains(needs_cleaning)
+                {
+                    *contents = sanitize(contents).into();
+                }
+            });
+        }
+        if readable && (node.has_name("main") || node.attr("role").as_deref() == Some("main")) {
+            main.get_or_insert(node);
+        }
+        if readable && node.has_name("article") {
+            article.get_or_insert(node);
+        }
+        if node.is_nonempty_text() || node.has_name("img") {
+            visible = true;
+            first_main = first_main.or(main);
+            first_article = first_article.or(article);
+        }
+        pending.extend(node.children_it(true).map(|child| (child, main, article)));
+    }
+    if let Some(main) = first_main {
+        Ok((main, Method::HtmlMain))
+    } else if let Some(article) = first_article {
+        Ok((article, Method::HtmlArticle))
+    } else if visible {
+        Ok((body, Method::HtmlBody))
+    } else {
+        Err(empty())
+    }
+}
+
+fn resolve_links(root: NodeRef<'_>, base: &Url) {
     // A long base repeated by thousands of short links must not multiply
     // the response budget. Leave the remaining references relative.
     let mut room = MAX_BODY;
-    for link in links {
-        if room == 0 {
-            break;
-        }
-        if let Element { attrs, .. } = &link.data
-            && let Some(href) = attrs
-                .borrow_mut()
-                .iter_mut()
-                .find(|a| &*a.name.local == "href")
-            && let Ok(target) = base.join(&href.value)
+    for link in Selection::from(root).select("a[href], img[src]").nodes() {
+        let key = if link.has_name("a") { "href" } else { "src" };
+        if let Some(value) = link.attr(key)
+            && let Ok(target) = base.join(&value)
             && matches!(target.scheme(), "http" | "https")
         {
             let Some(left) = room.checked_sub(target.as_str().len()) else {
                 break;
             };
             room = left;
-            href.value = target.as_str().into();
+            link.set_attr(key, target.as_str());
         }
     }
 }
 
-// html2text 0.17 renders only thead and tbody row groups. Treat tfoot as
-// another body so a table's totals stay attached to the correct columns.
-fn keep_totals(table: &Handle) {
-    let mut groups = table.children.borrow_mut();
-    for group in groups.iter_mut() {
-        if !matches!(&group.data, Element { name, .. } if &*name.local == "tfoot") {
-            continue;
+fn markdown(root: NodeRef<'_>) -> String {
+    for &pre in Selection::from(root).select("pre[class]").nodes() {
+        // dom_query reads language-* on code and data-lang on pre. Prefer
+        // the code hint when both elements supply a language.
+        let code = pre.children_it(false).find(|n| n.has_name("code"));
+        for node in code.into_iter().chain([pre]) {
+            if let Some(class) = node.attr("class")
+                && let Some(language) = class
+                    .split_ascii_whitespace()
+                    .find_map(|s| s.strip_prefix("language-"))
+            {
+                pre.set_attr("data-lang", language);
+                break;
+            }
         }
-        // Temporarily release the rows' weak parent links so the group can
-        // be renamed in place without rebuilding its subtree.
-        for child in group.children.borrow().iter() {
-            child.parent.take();
-        }
-        if let Some(node) = Rc::get_mut(group)
-            && let Element { name, .. } = &mut node.data
-        {
-            name.local = "tbody".into();
-        }
-        for child in group.children.borrow().iter() {
-            child.parent.set(Some(Rc::downgrade(group)));
-        }
+    }
+    root.md(None).to_string()
+}
+
+fn warning(title: &str, visible: &str, method: Method) -> Option<&'static str> {
+    static WALL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)^(?:#{1,6}\s*)?(?:403\s*[-:]?\s*)?(?:(?:access denied|forbidden|just a moment|attention required|",
+            r"verify (?:that )?you(?: are|['’]re) (?:a human|human|not a robot)|checking your browser|",
+            r"captcha|security verification|cloudflare (?:challenge|security check)|bot verification|",
+            r"(?:sign in|log in|login|subscribe) to (?:continue|read|view|access)|login required)\b|",
+            r"(?:sign in|log in|login)(?:$|\s*[-|:]|\n))"
+        ))
+        .unwrap_or_else(|_| unreachable!())
+    });
+    static SHELL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)(?:enable|turn on) javascript|javascript (?:is required|must be enabled)|requires javascript",
+        )
+        .unwrap_or_else(|_| unreachable!())
+    });
+    let text = visible.trim();
+    if WALL.is_match(title) || WALL.is_match(text) {
+        Some("Possible access wall or bot challenge; not source evidence.")
+    } else if text.chars().take(600).count() < 600 && SHELL.is_match(text) {
+        Some("Incomplete page; may require JavaScript.")
+    } else if method == Method::HtmlBody {
+        Some("No main article found; using cleaned page body as fallback.")
+    } else {
+        None
     }
 }

@@ -3,6 +3,7 @@ use super::{
     fetch::{Format, Request},
     invalid,
 };
+use chrono::{DateTime, Utc};
 use ion_session::SessionId;
 use reqwest::StatusCode;
 use std::{
@@ -17,14 +18,101 @@ use uuid::Uuid;
 const TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_BYTES: usize = 16 << 20;
 
+pub(super) fn needs_cleaning(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\t'))
+        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+// Strip entire terminal sequences (including OSC payloads), not just ESC.
+// Do this before retaining any text: every view addresses the same UTF-8 bytes.
+pub(super) fn sanitize(text: &str) -> String {
+    struct Clean(String);
+    impl vte::Perform for Clean {
+        fn print(&mut self, c: char) {
+            if !needs_cleaning(c) {
+                self.0.push(c);
+            }
+        }
+        fn execute(&mut self, byte: u8) {
+            if matches!(byte, b'\t' | b'\n' | b'\r') {
+                self.0.push(char::from(byte));
+            }
+        }
+    }
+    let mut clean = Clean(String::with_capacity(text.len()));
+    vte::Parser::new().advance(&mut clean, text.as_bytes());
+    if clean.0.contains('\r') {
+        clean.0.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        clean.0
+    }
+}
+
+pub(super) fn compact(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for word in sanitize(text).split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let room = max - out.len();
+        out.push_str(&word[..word.floor_char_boundary(room.min(word.len()))]);
+        if word.len() >= room {
+            break;
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Method {
+    PlainText,
+    Markdown,
+    HtmlMain,
+    HtmlArticle,
+    HtmlBody,
+    Raw,
+}
+
+impl Method {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PlainText => "plain-text",
+            Self::Markdown => "markdown",
+            Self::HtmlMain => "html-main",
+            Self::HtmlArticle => "html-article",
+            Self::HtmlBody => "html-body",
+            Self::Raw => "raw",
+        }
+    }
+}
+
+pub(super) struct Extraction {
+    pub method: Method,
+    pub title: String,
+    pub content: String,
+    // Keep only the most specific warning, never page-supplied diagnostic text.
+    pub warning: Option<&'static str>,
+}
+
 pub(super) struct Document {
     pub source: Url,
     pub url: Url,
     pub format: Format,
     pub readable: bool,
-    pub output: Format,
     pub status: StatusCode,
-    pub content: String,
+    pub fetched_at: DateTime<Utc>,
+    pub content_type: String,
+    pub bytes_read: usize,
+    pub extraction: Extraction,
+}
+impl Document {
+    pub fn output(&self) -> Format {
+        match self.extraction.method {
+            Method::PlainText => Format::Text,
+            Method::Markdown => Format::Markdown,
+            _ => self.format,
+        }
+    }
 }
 pub(super) struct Snapshot {
     pub id: Uuid,
@@ -46,8 +134,20 @@ impl SnapshotStore {
         mut doc: Document,
         owner: Option<&SessionId>,
     ) -> Result<Arc<Snapshot>, ToolError> {
-        doc.content.shrink_to_fit();
-        let bytes = doc.content.capacity()
+        let content = &mut doc.extraction.content;
+        if content.contains(needs_cleaning) {
+            *content = sanitize(content);
+        }
+        if content.trim().is_empty() {
+            return Err(failed("Empty web response"));
+        }
+        if content.len() > 8 << 20 {
+            return Err(failed("Extraction exceeds 8 MiB"));
+        }
+        content.shrink_to_fit();
+        let bytes = content.capacity()
+            + doc.extraction.title.capacity()
+            + doc.content_type.capacity()
             + doc.source.as_str().len()
             + doc.url.as_str().len()
             + size_of::<Snapshot>();

@@ -58,7 +58,12 @@ Copy the continuation JSON to read the same extraction: `offset` is a UTF-8
 byte offset, and `snapshot_id` is tied to the original `url`, `format` and
 `readable` settings. Omit `snapshot_id` for a fresh request. Use `find` for
 case-insensitive literal matches and nearby headings. Passage labels and the
-first-page Markdown outline use offsets into the original extraction.
+first-page Markdown outline use offsets into the retained UTF-8 text after
+terminal controls are stripped and line endings normalized to `\n`.
+
+For HTML, `format: "html"` returns the cleaned region by default. Add
+`readable: false` to inspect the source markup. Check the extraction warning
+before citing a page: even HTTP 200 can return a login or bot challenge.
 
 ## Code Mode
 

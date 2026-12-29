@@ -1,14 +1,15 @@
 use super::{
     failed, html, invalid, public_url,
-    snapshot::{Document, SnapshotStore},
-    transport, view,
+    snapshot::{Document, Extraction, Method, SnapshotStore, compact},
+    transport::{self, TextKind},
+    view,
 };
 use crate::{args, spec};
 use ion_agent::{Tool, ToolContext, ToolError, ToolFuture, ToolOutput, ToolSpec};
 use reqwest::{Response, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::{sync::Semaphore, time::Instant};
 use url::Url;
 
@@ -68,7 +69,7 @@ impl Tool for Fetch {
                 "limit":{"type":"integer","minimum":1,"maximum":32000,"default":8000,"description":"Maximum source characters"},
                 "find":{"type":"string","minLength":1,"maxLength":256,"description":"Find case-insensitive literal passages instead of a page"},
                 "format":{"type":"string","enum":["markdown","text","html"],"default":"markdown"},
-                "readable":{"type":"boolean","default":true}
+                "readable":{"type":"boolean","default":true,"description":"Prefer main content. For raw HTML, set format to html and readable to false."}
             }),
             &["url"],
         )
@@ -152,70 +153,44 @@ async fn download(
         if !status.is_success() {
             return Err(failed(format!("Fetch: {status}")));
         }
-        let mime = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let html = matches!(mime.as_str(), "text/html" | "application/xhtml+xml");
-        if !html
-            && !mime.starts_with("text/")
-            && !matches!(mime.as_str(), "application/json" | "application/xml")
-        {
-            return Err(failed(
-                "Unsupported content type; expected text, HTML or JSON",
-            ));
-        }
-        let bytes = transport::body(response, MAX_BODY).await?;
-        let (content, output) = if html && format != Format::Html {
-            // Both the effect guard and the concurrency permit follow the parser,
-            // even when the caller cancels or times out before the worker exits.
-            let permit = PARSERS
-                .acquire()
-                .await
-                .map_err(|_| failed("HTML conversion unavailable"))?;
-            let base = url.clone();
-            let content = ctx
-                .spawn_blocking(move || {
+        let response = transport::text(response, MAX_BODY).await?;
+        let fetched_at = SystemTime::now().into();
+        let extraction = match response.kind {
+            TextKind::Html => {
+                // Both the effect guard and the concurrency permit follow the parser,
+                // even when the caller cancels or times out before the worker exits.
+                let permit = PARSERS
+                    .acquire()
+                    .await
+                    .map_err(|_| failed("HTML conversion unavailable"))?;
+                let base = url.clone();
+                ctx.spawn_blocking(move || {
                     let _permit = permit;
-                    html::extract(&bytes, &base, readable, format == Format::Text)
+                    html::extract(response.text, &base, readable, format)
                 })
-                .await?;
-            (content, format)
-        } else {
-            let output = if html {
-                Format::Html
-            } else if matches!(mime.as_str(), "text/markdown" | "text/x-markdown")
-                && format == Format::Markdown
-            {
-                Format::Markdown
-            } else {
-                Format::Text
-            };
-            (
-                String::from_utf8(bytes).map_err(|_| failed("Expected UTF-8 text"))?,
-                output,
-            )
+                .await?
+            }
+            kind => Extraction {
+                method: if matches!(kind, TextKind::Markdown) {
+                    Method::Markdown
+                } else {
+                    Method::PlainText
+                },
+                title: String::new(),
+                content: response.text,
+                warning: None,
+            },
         };
-        if content.trim().is_empty() {
-            return Err(failed("Empty web response"));
-        }
-        if content.len() > 8 << 20 {
-            return Err(failed("Extraction exceeds 8 MiB"));
-        }
         return Ok(Document {
             source,
             url,
             format,
             readable,
-            output,
             status,
-            content,
+            fetched_at,
+            bytes_read: response.bytes_read,
+            content_type: compact(&response.content_type, 256),
+            extraction,
         });
     }
     Err(failed("Too many redirects"))

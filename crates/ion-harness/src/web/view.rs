@@ -5,6 +5,7 @@ use super::{
     invalid,
     snapshot::Snapshot,
 };
+use chrono::SecondsFormat;
 use ion_agent::{ToolError, ToolOutput};
 use ion_session::ToolEvidence;
 use serde::Serialize;
@@ -164,15 +165,36 @@ pub(super) fn render(
     start: Instant,
 ) -> Result<ToolOutput, ToolError> {
     let doc = &snapshot.doc;
-    let text = &doc.content;
+    let extraction = &doc.extraction;
+    let text = &extraction.content;
     let rest = text.get(r.offset..).ok_or_else(|| {
         invalid("Invalid UTF-8 offset; use the continuation offset from the previous fetch")
     })?;
-    let format = doc.output.label();
+    let output = doc.output();
+    let format = output.label();
     let mut header = format!(
-        "Source: {}\nFinal URL: {}\nSnapshot ID: {}\nStatus: {} · Format: {format}\nUntrusted web content · offset={} (UTF-8 bytes)",
-        doc.source, doc.url, snapshot.id, doc.status, r.offset
+        "Source: {}\nFinal URL: {}\nSnapshot ID: {}\nStatus: {} · Format: {format} · Extraction: {}\n\
+         Fetched: {}\nContent type: {}\nBytes read: {} · Total extracted bytes: {}\n\
+         Untrusted web content · offset={} (UTF-8 bytes)",
+        doc.source,
+        doc.url,
+        snapshot.id,
+        doc.status,
+        extraction.method.label(),
+        doc.fetched_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        doc.content_type,
+        doc.bytes_read,
+        text.len(),
+        r.offset
     );
+    if !extraction.title.is_empty() {
+        header.push_str("\nTitle: ");
+        header.push_str(&extraction.title);
+    }
+    if let Some(warning) = extraction.warning {
+        header.push_str("\nWarning: ");
+        header.push_str(warning);
+    }
     let continuation = |offset: usize| {
         let args = Continuation {
             url: doc.source.as_str(),
@@ -186,7 +208,7 @@ pub(super) fn render(
         format!("\nContinue with web_fetch: {json}")
     };
     let small = || failed("Insufficient output budget for web page and continuation");
-    let markdown = doc.output == Format::Markdown;
+    let markdown = output == Format::Markdown;
     let more = if let Some(find) = &r.find {
         let (body, next) = passages(text, r, find, markdown)?;
         if let Some(offset) = next {
@@ -227,11 +249,15 @@ pub(super) fn render(
         return Err(small());
     }
     let note = if more { " · more available" } else { "" };
-    let summary = format!(
+    let mut summary = format!(
         "{} · {format} · {}ms{note}",
         doc.status,
         start.elapsed().as_millis()
     );
+    if let Some(warning) = extraction.warning {
+        summary.push_str(" · Warning: ");
+        summary.push_str(warning);
+    }
     Ok(ToolOutput {
         model_view: header,
         evidence: ToolEvidence::summary(summary),
