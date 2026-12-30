@@ -134,7 +134,9 @@ No database transaction spans inference or tool execution. If a commit acknowled
 
 ### A crash during an edit
 
-Ion serializes each file publication across cooperating processes, from the final digest check through atomic replacement. On Unix the lock covers the open parent directory, so replacing a file cannot replace its lock. Multi-file edits still publish one file at a time. Digest and destination identity checks are optimistic against editors and other writers that ignore the lock.
+Ion serializes each file publication across cooperating processes, from the final digest check through atomic replacement. On Unix the lock covers the open parent directory, so replacing a file cannot replace its lock. Multi-file edits still publish one file at a time. Ion rechecks the staged destinations before publishing the group and again under each publication lock. Changes to permissions can invalidate a replacement even when the digest still matches. These checks are optimistic against writers that ignore the lock.
+
+If a stop interrupts a coordinated edit and the worker returns, Ion records which files it replaced. The saved diff covers only those files. Compaction preserves an interruption warning even if the summary omits the stop.
 
 Suppose Ion records an edit attempt, modifies a file and dies before recording the result. On recovery the outcome is **unknown**. Ion does not repeat the unsafe edit. Inspecting the file can show whether the expected text is present, but cannot establish who wrote it. A command that was already launched can also outlive its owner; preventing another journal write cannot recall that command.
 

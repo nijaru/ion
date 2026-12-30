@@ -1337,10 +1337,8 @@ async fn interrupted_repair_reopens_with_only_the_published_prefix() {
     }
 }
 
-async fn interrupted_edit(partial: bool) {
-    let sock = listen().await;
-    let cli = Cli::new();
-    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+async fn blocked_edit(cli: &Cli, sock: &TcpListener, partial: bool) -> (Pty, fs::File) {
+    save(cli, vec![route("local", sock.local_addr().unwrap())]);
     let dir = cli.path().join("docs");
     fs::create_dir(&dir).unwrap();
     let first = cli.path().join("main.txt");
@@ -1353,7 +1351,7 @@ async fn interrupted_edit(partial: bool) {
     let mut tty = Pty::open(&mut cli.cmd(["--session", "repair.db"]));
     tty.ready().await;
     tty.send("Fix both files\r").await;
-    let (mut conn, _) = request(&sock).await;
+    let (mut conn, _) = request(sock).await;
     let edits = json!([{"old_text":"old","new_text":"new"}]);
     let args = json!({"path":"main.txt","edits":edits,
         "additional_files":[{"path":"docs/usage.txt","edits":edits}]});
@@ -1377,6 +1375,63 @@ async fn interrupted_edit(partial: bool) {
             && frame.contains("draft only")
     })
     .await;
+    (tty, guard)
+}
+
+#[tokio::test]
+async fn killed_between_renames_recovers_unknown_without_replaying_the_edit() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let (mut tty, guard) = blocked_edit(&cli, &sock, true).await;
+    let history = SqliteHistory::open(cli.path().join("repair.db")).unwrap();
+    let rev = history.rev().unwrap();
+    assert!(tool_statuses(&history).is_empty());
+    tty.child.kill().await.unwrap();
+    drop((tty, guard));
+
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "repair.db"]));
+    tty.reply_cursor().await;
+    tty.until_visible("/recover").await;
+    assert_eq!(history.rev().unwrap(), rev);
+    tty.send("/recover\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let messages = req["messages"].as_array().unwrap();
+    let results: Vec<_> = messages
+        .iter()
+        .filter(|m| m["tool_call_id"] == "repair")
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert!(
+        results[0]["content"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("unknown"),
+        "{results:?}"
+    );
+    for unsent in ["check scope", "review diff", "draft only"] {
+        assert!(
+            !messages
+                .iter()
+                .any(|m| m["role"] == "user" && m["content"].as_str().unwrap().contains(unsent))
+        );
+    }
+    say(&mut conn, "VERIFY_BEFORE_RETRY").await;
+    tty.until_idle("VERIFY_BEFORE_RETRY").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(tool_statuses(&history), [ToolStatus::Unknown]);
+    assert_eq!(fs::read(cli.path().join("main.txt")).unwrap(), b"new");
+    assert_eq!(fs::read(cli.path().join("docs/usage.txt")).unwrap(), b"old");
+}
+
+async fn interrupted_edit(partial: bool) {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let (mut tty, guard) = blocked_edit(&cli, &sock, partial).await;
+    let first = cli.path().join("main.txt");
+    let dir = cli.path().join("docs");
+    let second = dir.join("usage.txt");
     tty.send("\x03").await;
     tty.until_idle("Turn stopped").await;
     let screen = tty.parser.screen().contents();
