@@ -21,6 +21,172 @@ async fn workspace() -> (Cli, TcpListener, PathBuf) {
     (cli, sock, dir)
 }
 
+#[tokio::test]
+async fn repeated_cuts_keep_published_repairs_and_logs_on_responses() {
+    let (cli, sock, dir) = workspace().await;
+    IonHome::new(cli.home())
+        .update_config::<_, ConfigError>(|cfg| {
+            cfg.update_route(Route {
+                wire: WireFormat::Responses,
+                ..route("next", sock.local_addr().unwrap())
+            });
+            Ok(())
+        })
+        .unwrap();
+    let db = dir.join("repair.db");
+    let args = ["--session", db.to_str().unwrap(), "--tools", "edit,bash"];
+    for file in ["src.txt", "docs.txt"] {
+        fs::write(cli.path().join(file), "value=0\n").unwrap();
+    }
+    let mut tty = Pty::open(cli.cmd(args).env("TMPDIR", cli.path()));
+    tty.ready().await;
+    for i in 0..9 {
+        tty.send(&format!("repair step {i}\r")).await;
+        let (mut conn, mut req) = request(&sock).await;
+        if i == 4 || i == 8 {
+            assert!(req["messages"].to_string().contains("settled_transcript"));
+            let summary = format!("REPAIR_CUT_{i}");
+            say(&mut conn, &summary).await;
+            (conn, req) = request(&sock).await;
+            assert!(req["messages"].to_string().contains(&summary));
+        }
+        if i == 1 || i == 5 {
+            let n = i / 4;
+            let edits =
+                json!([{"old_text":format!("value={n}"),"new_text":format!("value={}",n+1)}]);
+            let args = json!({
+                "path":"src.txt", "edits":edits,
+                "additional_files":[{"path":"docs.txt","edits":edits}]
+            });
+            calls(&mut conn, &[(&format!("patch{i}"), "edit", args)]).await;
+            (conn, _) = request(&sock).await;
+        }
+        if i == 8 {
+            // Leave a fresh call/result pair after the last cut for wire conversion.
+            calls(
+                &mut conn,
+                &[("verify", "bash", json!({"command":"cat src.txt docs.txt"}))],
+            )
+            .await;
+            (conn, _) = request(&sock).await;
+        }
+        if i == 2 {
+            let command = "printf x >> effects; printf '%524288s%s%s%524288s' '' DEEP_ LOG ''";
+            calls(&mut conn, &[("log", "bash", json!({"command":command}))]).await;
+            (conn, req) = request(&sock).await;
+            let view = req["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap();
+            assert!(view.len() < 20000 && !view.contains("DEEP_LOG"));
+        }
+        let answer = format!("checked step {i}");
+        let mut events = done(&answer).to_vec();
+        if i == 3 || i == 7 {
+            events.push(usage(30_000, 50, 0, 0));
+        }
+        respond(&mut conn, &events).await;
+        tty.until_idle(&answer).await;
+    }
+    tty.send("/model local/next\r").await;
+    tty.until_visible("local/next").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let mut tty = Pty::open(&mut cli.cmd(args));
+    tty.ready().await;
+    tty.send("inspect repair\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_post(&mut conn, "/v1/responses").await;
+    assert_eq!(req["model"], "next");
+    let input = req["input"].as_array().unwrap();
+    let body = req["input"].to_string();
+    for needle in ["REPAIR_CUT_8", "src.txt", "docs.txt", "inspect repair"] {
+        assert!(body.contains(needle), "missing {needle}");
+    }
+    let ids = |kind: &str| {
+        input
+            .iter()
+            .filter(|m| m["type"] == kind)
+            .map(|m| m["call_id"].clone())
+            .collect::<Vec<_>>()
+    };
+    let calls = ids("function_call");
+    assert!(!calls.is_empty());
+    assert_eq!(calls, ids("function_call_output"));
+    assert!(body.contains("value=2"));
+    let answer = json!({
+        "type":"message", "role":"assistant",
+        "content":[{"type":"output_text","text":"repair inspected"}]
+    });
+    respond(
+        &mut conn,
+        &[json!({
+            "type":"response.completed", "response":{"output":[answer]}
+        })],
+    )
+    .await;
+    tty.until_idle("repair inspected").await;
+    tty.send("/changes\r").await;
+    tty.until_frame("repair history", |s| {
+        s.contains("Recorded edits and writes") && s.contains("src.txt") && s.contains("docs.txt")
+    })
+    .await;
+    tty.send("\x1b[27u").await;
+    tty.until_frame("back to prompt", |s| {
+        !s.contains("Recorded edits and writes")
+    })
+    .await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let history = SqliteHistory::open(db).unwrap();
+    let records = history.page(Seq(0), 128).unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::Compaction { .. }))
+            .count(),
+        2
+    );
+    let mut updates = 0;
+    let mut logs = 0;
+    for r in records {
+        if let Entry::ToolResult {
+            tool,
+            evidence,
+            artifact,
+            ..
+        } = r.entry
+        {
+            if tool == "edit" {
+                assert_eq!(evidence.published(), ["src.txt", "docs.txt"]);
+                updates += 1;
+            } else {
+                assert_eq!(tool, "bash");
+                let log = artifact.unwrap();
+                if logs == 0 {
+                    assert_eq!(
+                        history.artifact_slice(&log.id, 524288, 8).unwrap(),
+                        b"DEEP_LOG"
+                    );
+                } else {
+                    assert_eq!(
+                        history.artifact_slice(&log.id, 0, 64).unwrap(),
+                        b"value=2\nvalue=2\n"
+                    );
+                }
+                logs += 1;
+            }
+        }
+    }
+    assert_eq!((updates, logs), (2, 2));
+    for file in ["src.txt", "docs.txt"] {
+        assert_eq!(
+            fs::read_to_string(cli.path().join(file)).unwrap(),
+            "value=2\n"
+        );
+    }
+    assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
+}
+
 fn resize(tty: &mut Pty, cols: u16, rows: u16) {
     tcsetwinsize(
         &tty.slave,
