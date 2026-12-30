@@ -505,6 +505,19 @@ impl Viewport {
         Arc::new(rows)
     }
 
+    /// Scrolling to the last physical row must not switch back to a summary
+    /// that omits it, even before the first tool result arrives.
+    pub(crate) fn following_window(
+        &mut self,
+        items: &[Item],
+        live: &LiveRows,
+        cap: usize,
+    ) -> Option<LiveWindow> {
+        self.batch_window(items, live, cap).or_else(|| {
+            (live.tool_height() > cap).then(|| live.window(cap, |_| Default::default()))
+        })
+    }
+
     /// Keep the mixed batch in one projection on both following surfaces.
     /// Search and scroll still address the original journal and live sources.
     pub(crate) fn batch_window(

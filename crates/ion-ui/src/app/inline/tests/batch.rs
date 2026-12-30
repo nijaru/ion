@@ -212,6 +212,32 @@ fn live_batch_disclosure_shows_each_running_child_tail_in_place() {
 }
 
 #[test]
+fn fullscreen_can_scroll_to_the_last_running_child_before_any_result() {
+    let term = Terminal(vt100::Parser::new(10, 80, 128).into());
+    let mut out = ShadowDiff::new(&term);
+    let mut app = TuiApp::new(80, 10);
+    app.set_mode(Mode::Fullscreen);
+    let mut now = Instant::now();
+    app.render(now, &mut out).unwrap();
+    children(&mut app, 6);
+    app.key(crate::Key::Ctrl('o'));
+    for delta in [0, -3, 3] {
+        if delta != 0 {
+            app.scroll(delta);
+        }
+        now += Duration::from_millis(100);
+        app.render(now, &mut out).unwrap();
+        let rows = term.rows();
+        let screen = &rows[rows.len() - 10..];
+        assert_eq!(
+            screen.iter().any(|s| s.contains("Fjord latest")),
+            delta > 0,
+            "{delta}: {screen:?}"
+        );
+    }
+}
+
+#[test]
 fn short_disclosure_shares_spare_rows_after_all_titles() {
     let mut app = TuiApp::new(100, 32);
     children(&mut app, 3);

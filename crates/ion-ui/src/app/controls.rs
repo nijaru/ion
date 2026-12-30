@@ -712,13 +712,17 @@ impl TuiApp {
         let h = self.history_height();
         let items = self.session.transcript.items();
         let live = self.session.live_rows.len();
-        let prioritized = self
-            .session
-            .viewport
-            .batch_window(items, &self.session.live_rows, h)
-            .is_some();
         self.session.viewport.scroll_items(items, live, h, by);
-        if by > 0 && prioritized && self.session.viewport.anchor().is_none() && live > h {
+        if by > 0
+            && h > 0
+            && live > h
+            && self.session.viewport.anchor().is_none()
+            && self
+                .session
+                .viewport
+                .following_window(items, &self.session.live_rows, h)
+                .is_some()
+        {
             // Only keep a pinned live-tail anchor when following mode would
             // otherwise snap back to a prioritized concurrent-tool window.
             self.session

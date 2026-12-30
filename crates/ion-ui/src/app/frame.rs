@@ -97,9 +97,7 @@ impl TuiApp {
             let live = &self.session.live_rows;
             let viewport = &mut self.session.viewport;
             let plan = if following {
-                viewport.batch_window(items, live, n).or_else(|| {
-                    (live.tool_height() > n).then(|| live.window(n, |_| Default::default()))
-                })
+                viewport.following_window(items, live, n)
             } else {
                 None
             };
