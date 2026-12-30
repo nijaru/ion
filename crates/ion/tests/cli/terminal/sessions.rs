@@ -4,6 +4,9 @@ use ion_session::{Clock, Event, Journal, SqliteHistory, SqliteJournal, TurnMachi
 
 use super::*;
 
+#[path = "sessions/pressure.rs"]
+mod pressure;
+
 pub(super) async fn request(sock: &TcpListener) -> (tokio::net::TcpStream, Value) {
     let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
     let req = read_request(&mut conn).await;
