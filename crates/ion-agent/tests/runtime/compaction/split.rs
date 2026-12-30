@@ -1,5 +1,6 @@
-use super::super::{call, calls};
+use super::super::{call, calls, extensions::unit, inline::Masked};
 use super::*;
+use ion_ai::codec::anthropic::encode_request;
 use serde_json::{Value, json};
 
 #[tokio::test]
@@ -39,7 +40,10 @@ async fn active(overflow: bool) {
             json!({"continue_after_compaction":false}),
         )])))]);
     }
-    let script = Arc::new(ScriptedProvider::from_events(events));
+    let script = Arc::new(Masked(
+        WireFormat::Anthropic,
+        ScriptedProvider::from_events(events),
+    ));
     let summaries = Arc::new(ScriptedProvider::new([say("checkpoint")]));
     let tool = fn_tool(
         ToolSpec {
@@ -47,15 +51,21 @@ async fn active(overflow: bool) {
             description: String::new(),
             schema: json!({"type":"object"}),
         },
-        |args: Value, _| async move {
+        |args: Value, ctx: ToolContext| async move {
             let id = args["id"].as_str().unwrap();
+            if id == "middle" {
+                ctx.catalog().unwrap().extend(vec![unit("extra")]).unwrap();
+            }
             Ok(ToolOutput {
                 model_view: format!("verified {id}"),
                 ..Default::default()
             })
         },
     );
-    let rt = Runtime::builder(script.clone(), model())
+    let mut target = model();
+    target.model.0 = "claude-opus-5-5".into();
+    let rt = Runtime::builder(script.clone(), target)
+        .system(vec!["initial".into()])
         .tools(vec![Arc::new(tool), Arc::new(CompactTool)])
         .context(ContextConfig {
             max_input_bytes: if overflow { 100_000 } else { 5000 },
@@ -73,7 +83,9 @@ async fn active(overflow: bool) {
     let s = rt.open_or_create(&path).await.unwrap();
     s.prompt("do not publish").await.unwrap();
     s.close().await.unwrap();
-    let s = rt.open_existing(&path).await.unwrap();
+    let mut next = (**rt.profile()).clone();
+    next.system = vec!["new rules".into()];
+    let s = Runtime::new(next).open_existing(&path).await.unwrap();
     let rows = s.page(Seq(0), 128).await.unwrap();
     let cuts: Vec<_> = rows
         .iter()
@@ -109,7 +121,7 @@ async fn active(overflow: bool) {
     if overflow {
         assert_eq!((middle, latest), ("verified middle", "verified latest"));
     }
-    let reqs = script.requests();
+    let reqs = script.1.requests();
     let exchange = |id: &str, text: &str, result: &str| {
         [
             Message {
@@ -133,10 +145,13 @@ async fn active(overflow: bool) {
         input("Earlier work this turn:\nTool (Ok) work  verified first"),
     ];
     expected.extend(exchange("middle", &"middle payload ".repeat(1000), middle));
-    assert_eq!(reqs[if overflow { 3 } else { 2 }].messages, expected);
+    let first = &reqs[if overflow { 3 } else { 2 }];
+    assert_eq!(first.messages, expected);
     if overflow {
         expected.extend(exchange("latest", "latest", latest));
         assert_eq!(reqs[4].messages, expected);
+        // Committing the first split must reproduce the retry's tool boundary.
+        assert_eq!(reqs[4].tool_history, first.tool_history);
     }
     let mut expected = vec![
         input("do not publish"),
@@ -153,11 +168,38 @@ async fn active(overflow: bool) {
             parts: say("done").parts,
         });
         expected.push(input("next"));
-        assert_eq!(script.requests().last().unwrap().messages, expected);
+        let reopened = script.1.requests().pop().unwrap();
+        assert_eq!(reopened.messages, expected);
+        let body = encode_request(&reopened).unwrap();
+        // Only the latest tool call and the final answer precede the new rules.
+        assert_eq!(
+            reopened.settings_history.as_ref().unwrap().systems,
+            [(2, vec!["initial".to_owned()])]
+        );
+        assert_eq!(body["system"][0]["text"], "initial");
+        let update = body["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(update["role"], "system");
+        assert!(update["content"].as_array().unwrap().iter().any(|part| {
+            part["text"]
+                .as_str()
+                .is_some_and(|s| s.ends_with("new rules"))
+        }));
         assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
     }
     s.close().await.unwrap();
     assert_eq!(summaries.requests().len(), 1);
+    // The addition follows the retained middle batch, then becomes part of
+    // the initial declarations once that batch is summarized too.
+    let first = encode_request(first).unwrap();
+    assert_eq!(first["messages"][3]["content"][0]["type"], "tool_addition");
+    let second = encode_request(reqs.last().unwrap()).unwrap();
+    assert!(
+        second["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "extra")
+    );
 }
 
 #[tokio::test]

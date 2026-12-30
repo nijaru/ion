@@ -12,7 +12,7 @@ use super::{call, calls, extensions::unit, model, say};
 #[path = "inline/responses.rs"]
 mod responses;
 
-struct Masked(WireFormat, ScriptedProvider);
+pub(super) struct Masked(pub(super) WireFormat, pub(super) ScriptedProvider);
 
 impl ModelProvider for Masked {
     fn wire_format(&self) -> Option<WireFormat> {

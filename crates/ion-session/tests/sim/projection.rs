@@ -808,6 +808,7 @@ fn successive_splits_replay_and_reject_duplicate_or_regressive_cuts() {
         }
         let records = j.all_records().unwrap();
         assert_eq!(project_messages(&records, &target, &cfg), view);
+        assert!(context::replay_answers(&records, &target).eq([keep_from]));
         assert!(project_pruned(&records, attempt, &target, &cfg, 0).is_none());
     }
 }
@@ -849,7 +850,14 @@ fn overflow_projection_prunes_only_older_active_results() {
     assert_eq!(select_compaction_cut(&records, 0), None);
     let orig = project_messages(&records, &provider, &cfg);
     assert!(orig.needs_compaction);
-    let (entry, out) = project_pruned(&records, attempt, &provider, &cfg, 0).unwrap();
+    let retained = [calls(&a)[0].occ.seq, calls(&b)[0].occ.seq];
+    let (entry, out) =
+        context::project_pruned_with(&records, attempt, &provider, &cfg, 0, |answers| {
+            // Excerpting two results removes neither assistant position.
+            assert_eq!(answers, retained);
+            Some(0)
+        })
+        .unwrap();
     assert_eq!(out.microcompacted, 2);
     assert!(!out.needs_compaction);
     let [user, first, a, b, steering, latest, result] = out.messages.as_slice() else {
@@ -887,6 +895,7 @@ fn overflow_projection_prunes_only_older_active_results() {
         .unwrap();
     let saved = j.all_records().unwrap();
     assert_eq!(project_messages(&saved, &provider, &cfg), out);
+    assert!(context::replay_answers(&saved, &provider).eq(retained));
     assert!(
         fold_head(sid(), &saved)
             .unwrap()

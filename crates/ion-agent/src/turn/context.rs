@@ -1,8 +1,9 @@
 use super::{Envelope, Hint, HintReceipt, Room};
 use ion_ai::{ContextChange, ReplaySource, Request};
 use ion_session::{
-    ActiveTurnSummary, AttemptId, ContextConfig, Entry, Record, Seq, context::project_with_usage,
-    project_pruned, project_with_envelope,
+    ActiveTurnSummary, AttemptId, ContextConfig, Entry, Record, Seq,
+    context::{project_pruned_with, project_with_usage},
+    project_with_envelope,
 };
 use std::borrow::Cow;
 
@@ -63,7 +64,7 @@ impl Envelope {
     /// Project only the attempt's input. If pruning is needed the returned
     /// entry must commit at this snapshot's revision before using the request.
     pub fn project(
-        self,
+        mut self,
         records: &[Record],
         a: &ActiveTurnSummary,
         cfg: &ContextPolicy<'_>,
@@ -73,24 +74,27 @@ impl Envelope {
     ) -> Option<(Projection, Option<Entry>)> {
         let envelope = self.bytes();
         let mut pruning = None;
-        let Envelope {
-            source,
-            mut req,
-            change,
-        } = self;
+        let source = &self.source;
         let frozen = attempt_context(records, a.last_attempt_input_rev);
         let (mut out, mut tokens) = if let Some(attempt) = prune {
-            let (entry, out) = project_pruned(&frozen, attempt, &source, cfg.context, envelope)?;
+            let (entry, out) = project_pruned_with(
+                &frozen,
+                attempt,
+                &source.clone(),
+                cfg.context,
+                envelope,
+                |answers| self.rebase(&frozen, answers),
+            )?;
             pruning = Some(entry);
             // Reported usage belongs to the original prefix, not the pruned request.
             (out, None)
         } else if cfg.context_window.is_some() || cfg.hints {
             let (out, usage) =
-                project_with_usage(&frozen, &source, cfg.context, envelope, usage_since);
+                project_with_usage(&frozen, source, cfg.context, envelope, usage_since);
             (out, Some(usage.tokens))
         } else {
             (
-                project_with_envelope(&frozen, &source, cfg.context, envelope),
+                project_with_envelope(&frozen, source, cfg.context, envelope),
                 None,
             )
         };
@@ -107,6 +111,12 @@ impl Envelope {
             cfg.input_tokens.zip(tokens),
         );
         let compact = cfg.enabled && !a.compaction_scheduled() && room.is_none();
+        let Envelope {
+            source,
+            mut req,
+            change,
+            ..
+        } = self;
         req.messages = out.messages;
         Some((
             Projection {

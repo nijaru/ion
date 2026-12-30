@@ -8,9 +8,27 @@ pub struct Envelope {
     pub source: ReplaySource,
     pub req: Request,
     pub change: Option<ContextChange>,
+    history: Option<(Arc<History>, Arc<ModelContext>)>,
 }
 
 impl Envelope {
+    pub(super) fn rebase(&mut self, records: &[Record], answers: &[Seq]) -> Option<usize> {
+        let Some((timeline, previous)) = &self.history else {
+            return Some(self.bytes());
+        };
+        let ctx = match &self.change {
+            Some(change) => change.apply(Some(previous))?,
+            None => (**previous).clone(),
+        };
+        let active = timeline.rebuild(answers.iter().copied());
+        let mut req = active.request(ctx, self.req.session_id.clone()?, self.change.is_some());
+        if self.req.native_summary.is_some() {
+            req.native_summary = super::native_summary(records, &self.source, &req);
+        }
+        self.req = req;
+        Some(self.bytes())
+    }
+
     pub fn bytes(&self) -> usize {
         debug_assert!(self.req.messages.is_empty());
         let bytes = ion_ai::json_len(&self.req).map_or(usize::MAX, |n| n - 2);
@@ -71,32 +89,26 @@ impl Track<Option<ion_ai::Effort>> {
 }
 
 #[derive(Default)]
-pub struct Timeline(Option<Checkpoint>);
+pub struct Timeline {
+    history: Option<Arc<History>>,
+    active: OnceCell<Checkpoint>,
+}
+
+#[derive(Clone)]
+struct History {
+    // The context index deliberately omits catalog payloads. Keep only changes
+    // since the last inline checkpoint so a split can re-earn their boundaries.
+    start: Seq,
+    initial: ModelContext,
+    changes: Vec<(Seq, ContextChange)>,
+}
 
 struct Checkpoint {
     tools: Option<Tools>,
     settings: Option<Settings>,
     source: ReplaySource,
-    start: Seq,
     count: usize,
-    offset: OnceCell<usize>,
-}
-
-impl Checkpoint {
-    // Retained replies precede this checkpoint but cannot earn its settings.
-    // Count them lazily so reopening never rescans a prefix per old checkpoint.
-    fn offset(&self, records: &[Record]) -> usize {
-        *self.offset.get_or_init(|| {
-            records
-                .iter()
-                .take_while(|r| r.seq < self.start)
-                .filter(|r| {
-                    matches!(&r.entry, Entry::AssistantCommitted { msg, .. }
-                    if ion_session::context::projects_answer(msg, &self.source))
-                })
-                .count()
-        })
-    }
+    offset: usize,
 }
 
 enum Delta {
@@ -276,70 +288,36 @@ impl Timeline {
                 ..
             } => match change.as_ref() {
                 ContextChange::Checkpoint(ctx) => {
-                    self.0 = (ctx.inline_tools || ctx.inline_settings).then(|| Checkpoint {
-                        source: ctx.source.clone(),
-                        start: rec.seq,
-                        count: 0,
-                        offset: OnceCell::new(),
-                        tools: ctx.inline_tools.then(|| Tools {
-                            last: Loadout {
-                                specs: ctx
-                                    .tools
-                                    .iter()
-                                    .map(|t| (t.name.clone(), Arc::new(t.clone())))
-                                    .collect(),
-                                nested: ctx.nested.clone(),
-                                disabled: ctx.disabled.clone(),
-                            },
-                            pending: None,
-                            history: Vec::new(),
-                        }),
-                        settings: ctx.inline_settings.then(|| Settings {
-                            systems: Track::new(ctx.system.clone()),
-                            efforts: Track::new(ctx.effort),
-                        }),
+                    self.active.take();
+                    self.history = (ctx.inline_tools || ctx.inline_settings).then(|| {
+                        Arc::new(History {
+                            start: rec.seq,
+                            initial: ctx.clone(),
+                            changes: Vec::new(),
+                        })
                     });
                 }
-                ContextChange::Update {
-                    disabled,
-                    removed,
-                    declared,
-                    nested,
-                    system,
-                    effort,
-                    ..
-                } => {
-                    let Some(active) = &mut self.0 else { return };
-                    if let Some(track) = &mut active.tools {
-                        track.update(removed, declared, nested, disabled);
+                ContextChange::Update { .. } => {
+                    let Some(history) = &mut self.history else {
+                        return;
+                    };
+                    if let Some(active) = self.active.get_mut() {
+                        active.update(change);
                     }
-                    if let Some(settings) = &mut active.settings {
-                        if let Some(system) = system {
-                            settings.systems.pending = Some(system.clone());
-                        }
-                        settings.efforts.pending = Some(*effort);
-                    }
+                    Arc::make_mut(history)
+                        .changes
+                        .push((rec.seq, (**change).clone()));
                 }
             },
             Entry::AssistantCommitted { msg, .. } => {
-                let Some(active) = &mut self.0 else { return };
-                if !ion_session::context::projects_answer(msg, &active.source) {
-                    return;
+                if let Some(active) = self.active.get_mut()
+                    && ion_session::context::projects_answer(msg, &active.source)
+                {
+                    active.answer();
                 }
-                if let Some(tools) = &mut active.tools {
-                    tools.answer(active.count, active.source.api);
-                }
-                active.count += 1;
-                if let Some(settings) = &mut active.settings {
-                    settings.systems.answer(active.count);
-                    let efforts = &mut settings.efforts;
-                    if let Some(next) = efforts.pending
-                        && efforts.needs_reset(active.source.api, next)
-                    {
-                        efforts.periods.clear();
-                    }
-                    efforts.answer(active.count);
-                }
+            }
+            Entry::ContextPruned { .. } => {
+                self.active.take();
             }
             Entry::Compaction { .. } => *self = Self::default(),
             _ => {}
@@ -354,31 +332,129 @@ impl Timeline {
     ) -> Option<Envelope> {
         let (ctx, change) = desired.reconcile(head.model_context.as_deref())?;
         let source = ctx.source.clone();
-        let active = self
-            .0
+        let history = self
+            .history
             .as_ref()
-            .filter(|_| !matches!(change, Some(ContextChange::Checkpoint(_))));
-        let tools = match active {
-            Some(a) if let Some(tools) = &a.tools => {
-                tools.project(&ctx, change.is_some(), a.count, a.offset(records))
+            .filter(|_| !matches!(change, Some(ContextChange::Checkpoint(_))))
+            .cloned()
+            .zip(head.model_context.clone());
+        let session = head.session.0.clone();
+        let req = match &history {
+            Some((h, _)) => {
+                let active = self.active.get_or_init(|| {
+                    h.rebuild(ion_session::context::replay_answers(records, &source))
+                });
+                active.request(ctx, session, change.is_some())
             }
-            _ => Vec::new(),
+            None => ctx.request(session, Vec::new()),
         };
-        let mut req = ctx.request(head.session.0.clone(), tools);
-        if let Some(active) = active
-            && let Some(Settings { systems, efforts }) = &active.settings
-            && let Some(history) = &mut req.settings_history
-        {
-            let offset = active.offset(records);
-            history.systems = systems.history(offset, &req.system);
-            if !efforts.needs_reset(active.source.api, req.effort) {
-                history.efforts = efforts.history(offset, &req.effort);
-            }
-        }
         Some(Envelope {
             source,
             req,
             change,
+            history,
         })
+    }
+}
+
+impl History {
+    fn rebuild(&self, answers: impl Iterator<Item = Seq>) -> Checkpoint {
+        let ctx = &self.initial;
+        let mut active = Checkpoint {
+            source: ctx.source.clone(),
+            count: 0,
+            offset: 0,
+            tools: ctx.inline_tools.then(|| Tools {
+                last: Loadout {
+                    specs: ctx
+                        .tools
+                        .iter()
+                        .map(|t| (t.name.clone(), Arc::new(t.clone())))
+                        .collect(),
+                    nested: ctx.nested.clone(),
+                    disabled: ctx.disabled.clone(),
+                },
+                pending: None,
+                history: Vec::new(),
+            }),
+            settings: ctx.inline_settings.then(|| Settings {
+                systems: Track::new(ctx.system.clone()),
+                efforts: Track::new(ctx.effort),
+            }),
+        };
+        let mut changes = self.changes.iter().peekable();
+        for seq in answers {
+            // Retained replies precede this checkpoint but cannot earn its settings.
+            if seq < self.start {
+                active.offset += 1;
+                continue;
+            }
+            while let Some((_, change)) = changes.next_if(|(at, _)| *at < seq) {
+                active.update(change);
+            }
+            active.answer();
+        }
+        for (_, change) in changes {
+            active.update(change);
+        }
+        active
+    }
+}
+
+impl Checkpoint {
+    fn update(&mut self, change: &ContextChange) {
+        if let ContextChange::Update {
+            disabled,
+            removed,
+            declared,
+            nested,
+            system,
+            effort,
+            ..
+        } = change
+        {
+            if let Some(track) = &mut self.tools {
+                track.update(removed, declared, nested, disabled);
+            }
+            if let Some(settings) = &mut self.settings {
+                if let Some(system) = system {
+                    settings.systems.pending = Some(system.clone());
+                }
+                settings.efforts.pending = Some(*effort);
+            }
+        }
+    }
+
+    fn answer(&mut self) {
+        if let Some(tools) = &mut self.tools {
+            tools.answer(self.count, self.source.api);
+        }
+        self.count += 1;
+        if let Some(settings) = &mut self.settings {
+            settings.systems.answer(self.count);
+            let efforts = &mut settings.efforts;
+            if let Some(next) = efforts.pending
+                && efforts.needs_reset(self.source.api, next)
+            {
+                efforts.periods.clear();
+            }
+            efforts.answer(self.count);
+        }
+    }
+
+    fn request(&self, ctx: ModelContext, session: String, changed: bool) -> Request {
+        let tools = self.tools.as_ref().map_or_else(Vec::new, |tools| {
+            tools.project(&ctx, changed, self.count, self.offset)
+        });
+        let mut req = ctx.request(session, tools);
+        if let Some(Settings { systems, efforts }) = &self.settings
+            && let Some(history) = &mut req.settings_history
+        {
+            history.systems = systems.history(self.offset, &req.system);
+            if !efforts.needs_reset(self.source.api, req.effort) {
+                history.efforts = efforts.history(self.offset, &req.effort);
+            }
+        }
+        req
     }
 }

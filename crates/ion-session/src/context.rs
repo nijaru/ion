@@ -259,10 +259,23 @@ pub fn project_pruned(
     cfg: &ContextConfig,
     envelope: usize,
 ) -> Option<(Entry, ProjectedContext)> {
+    project_pruned_with(records, attempt, target, cfg, envelope, |_| Some(envelope))
+}
+
+/// Size the retry with inline history anchored to the answers actually emitted
+/// by the proposed cut. The rejected request still uses its original envelope.
+pub fn project_pruned_with(
+    records: &[Record],
+    attempt: AttemptId,
+    target: &ReplaySource,
+    cfg: &ContextConfig,
+    envelope: usize,
+    retry_envelope: impl FnOnce(&[Seq]) -> Option<usize>,
+) -> Option<(Entry, ProjectedContext)> {
     let (entry, view) = pruned_view(records, attempt, target, cfg, latest_compaction(records))?;
     // A later cut may only clip results already shortened by a committed cut.
     // Retry only if it improves on what the model would see now.
-    let bytes = size(&view.messages).saturating_add(envelope);
+    let bytes = size(&view.messages).saturating_add(retry_envelope(&view.answers)?);
     let current = estimate_with_recent(records, target, cfg.keep_recent_turns, envelope);
     (bytes < current).then(|| (entry, finish_sized(view, cfg, bytes)))
 }
@@ -425,6 +438,8 @@ pub fn estimate_with_recent(
 #[derive(Default)]
 struct Projection<'a> {
     messages: Vec<MessageView<'a>>,
+    // Only collected for a prospective split, before its journal entry exists.
+    answers: Vec<Seq>,
     pinned: &'a [String],
     microcompacted: usize,
     usage_anchor: Option<(Seq, usize, u64)>,
@@ -622,6 +637,9 @@ fn project<'a>(
                     parts: MessageView::parts(msg, target, facts).collect(),
                 };
                 if !view.parts.is_empty() || msg.parts.is_empty() {
+                    if pending.is_some() {
+                        out.answers.push(rec.seq);
+                    }
                     out.messages.push(view);
                 }
                 if rec.seq > boundary
@@ -733,7 +751,49 @@ enum View<'a> {
     },
 }
 
-/// Whether a committed assistant message earns a position in this replay.
+/// Assistant positions for inline history after committed cuts. An excerpt
+/// shortens results but only a split removes replies.
+pub fn replay_answers<'a>(
+    records: &'a [Record],
+    target: &'a ReplaySource,
+) -> impl Iterator<Item = Seq> + 'a {
+    let covered = latest_compaction(records)
+        .and_then(|r| match r.entry {
+            Entry::Compaction {
+                covered_through, ..
+            } => Some(covered_through),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let splits = if records
+        .iter()
+        .any(|r| matches!(r.entry, Entry::ContextPruned { .. }))
+    {
+        analysis::Analysis::new(
+            records,
+            Destination::Replay(target),
+            0,
+            covered,
+            Seq(0),
+            None,
+        )
+        .splits
+    } else {
+        Default::default()
+    };
+    records.iter().filter_map(move |rec| match &rec.entry {
+        Entry::AssistantCommitted { msg, .. }
+            if rec.seq > covered
+                && !splits.contains_key(&rec.seq)
+                && projects_answer(msg, target) =>
+        {
+            Some(rec.seq)
+        }
+        _ => None,
+    })
+}
+
+/// Whether the message itself survives replay filtering, before active-turn splits.
 pub fn projects_answer(msg: &Message, target: &ReplaySource) -> bool {
     msg.parts.is_empty()
         || MessageView::parts(msg, Destination::Replay(target), &[])
