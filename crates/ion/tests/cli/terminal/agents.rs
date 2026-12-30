@@ -169,12 +169,27 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
         (id, "subagent", args)
     });
     calls(&mut lead, &launches).await;
-    let (mut a, _) = request(&schema).await;
-    let (mut b, _) = request(&export).await;
-    let (mut c, _) = request(&audit).await;
     let (mut lead, accepted) = request(&parent).await;
     let [first, second, third] = ["schema", "export", "audit"]
         .map(|id| result(&accepted, id)["run"].as_str().unwrap().to_owned());
+    // Send immediately on acceptance, without waiting for the worker's
+    // first request. Acceptance and mailbox registration race on disk.
+    calls(
+        &mut lead,
+        &[(
+            "note",
+            "message",
+            json!({
+                "action":"send", "to":first, "quiet":true, "message":"Coordinate with Build table"
+            }),
+        )],
+    )
+    .await;
+    let (mut lead, receipt) = request(&parent).await;
+    assert_eq!(result(&receipt, "note")["accepted"], true);
+    let (mut a, _) = request(&schema).await;
+    let (mut b, _) = request(&export).await;
+    let (mut c, _) = request(&audit).await;
     // All workers have outstanding model requests. The parent can still act.
     calls(
         &mut lead,
@@ -192,12 +207,31 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
         frame.contains("Prepared export") && frame.contains("3 agents")
     })
     .await;
+    calls(&mut a, &[("peers", "message", json!({"action":"list"}))]).await;
+    let (mut a, discovery) = request(&schema).await;
+    assert_eq!(
+        discovery["messages"]
+            .to_string()
+            .matches("Coordinate with Build table")
+            .count(),
+        1
+    );
+    let peers = result(&discovery, "peers");
+    let peers = peers.as_array().unwrap();
+    assert_eq!(peers.len(), 3);
+    let exporter = peers.iter().find(|p| p["label"] == "Build table").unwrap();
+    assert_eq!(exporter["run"], second);
+    assert!(
+        peers
+            .iter()
+            .any(|p| p["label"] == "Audit rows" && p["run"] == third)
+    );
     calls(
         &mut a,
         &[(
             "clarify",
             "message",
-            json!({"action":"ask","to":"parent","message":"Which exporter and column names?"}),
+            json!({"action":"ask","to":"parent","message":"Which column names?"}),
         )],
     )
     .await;
@@ -228,11 +262,15 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
             .contains("Human reply: fruit and count")
     );
     let reply = json!({"action":"reply","to":first,"question":id,
-        "message":format!("Tell {second} to use fruit and count")});
+        "message":"Use fruit and count"});
     calls(&mut lead, &[("answer", "message", reply)]).await;
     let (mut a, answer) = request(&schema).await;
     assert_eq!(result(&answer, "clarify")["wait"], "answered");
-    assert!(answer["messages"].to_string().contains(&second));
+    assert!(
+        answer["messages"]
+            .to_string()
+            .contains("Use fruit and count")
+    );
     assert!(!answer["messages"].to_string().contains("Human reply:"));
     let (mut lead, _) = request(&parent).await;
     say(&mut lead, "Sent column names").await;
@@ -242,7 +280,7 @@ async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_eff
         &[(
             "share",
             "message",
-            json!({"action":"send","to":second,"quiet":true,"message":"Header: fruit,count"}),
+            json!({"action":"send","to":exporter["run"],"quiet":true,"message":"Header: fruit,count"}),
         )],
     )
     .await;

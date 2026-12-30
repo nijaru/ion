@@ -26,6 +26,7 @@ fn route(tx: &mpsc::Sender<Command>) -> Route {
             session: ion_session::SessionId("test".into()),
             workspace: "/work".into(),
             parent: None,
+            label: Some("private task".into()),
         },
         tx: tx.downgrade(),
         closed: CancellationToken::new(),
@@ -74,6 +75,7 @@ async fn discovery_ignores_dead_or_mismatched_endpoints_and_cleanup_preserves_re
     dir.discover(Uuid::now_v7(), &mut peers).await.unwrap();
     serve.await.unwrap();
     assert_eq!(peers.keys().copied().collect::<Vec<_>>(), [target.peer.run]);
+    assert!(peers[&target.peer.run].label.is_none());
     assert!(stale.exists());
     let path = socket(&dir.path, target.peer.run);
     fs::remove_file(&path).unwrap();

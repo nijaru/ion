@@ -187,9 +187,17 @@ supervision. Each root gets a private `AgentGroup` unless the host explicitly
 shares one. Active tools opt into discovery with `Tool::receives_messages`.
 Routes grant only delivery to a live run. Revoking the listening tool or
 settling the run closes that route, including queued deliveries. A new run
-doesn't inherit the previous address.
+doesn't inherit the previous address. Siblings can discover explicit task
+labels. Labels don't travel over Unix sockets or identify a delivery target.
 
-For an in-process peer, the sender first tries to reserve a command slot
+The parent can receive a launch receipt before the child opens its journal.
+For new messages to that run, the sending tool waits up to five seconds for
+fresh input admission, before reserving a slot or committing intent. The
+actor remains available to service child startup. Replies to open questions
+use the live route immediately: recovery can need an answer before it can
+finish and admit the follow-up.
+
+For an in-process peer, the sender tries to reserve a command slot
 without waiting. A full queue leaves the question open for a later reply.
 Before delivery, the sender commits `MessageIntent` against its tool. Even
 an idempotent wrapper cannot replay it. The recipient commits `AgentMessage`

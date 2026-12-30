@@ -26,7 +26,7 @@ pub struct Delegation {
     pub(super) model: Arc<OnceLock<ion_ai::ModelRef>>,
     pub(super) background: bool,
     pub(super) cancel: CancellationToken,
-    pub(super) client: Arc<OnceLock<Arc<SessionClient>>>,
+    pub(super) client: watch::Receiver<Option<Arc<SessionClient>>>,
     pub(super) joined: Settlement<ChildOutcome>,
 }
 
@@ -66,7 +66,7 @@ impl Delegation {
         self.cancel.cancel();
     }
     pub fn observe(&self) -> Option<crate::Observer> {
-        self.client.get().map(|c| c.observe())
+        self.client.borrow().as_ref().map(|c| c.observe())
     }
     /// Attach to current work without missing a change between reading the
     /// snapshot and subscribing. None while the child is still opening.
@@ -75,7 +75,7 @@ impl Delegation {
     ) -> Option<
         impl Future<Output = Result<(crate::Observer, crate::SessionStatus), RuntimeError>> + use<>,
     > {
-        let client = self.client.get()?.clone();
+        let client = self.client.borrow().clone()?;
         Some(async move { client.observe_with_status().await })
     }
 
@@ -83,7 +83,8 @@ impl Delegation {
     pub async fn steer(&self, text: String) -> Result<(), RuntimeError> {
         let client = self
             .client
-            .get()
+            .borrow()
+            .clone()
             .ok_or_else(|| RuntimeError::InvalidConfig("agent is starting".into()))?;
         let turn = client
             .status_detail()

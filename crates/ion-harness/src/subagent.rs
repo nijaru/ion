@@ -159,15 +159,7 @@ impl SubagentTool {
         }
         let mut child = ChildSession::new(a.prompt);
         child.fork = a.fork;
-        child.label = Some(a.label.unwrap_or_else(|| {
-            child
-                .prompt
-                .trim()
-                .chars()
-                .take(80)
-                .map(|ch| if ch.is_control() { ' ' } else { ch })
-                .collect()
-        }));
+        child.label = a.label;
         if let Some(label) = a.thinking {
             let level = ion_ai::Effort::levels()
                 .find(|e| e.label() == label)
@@ -228,7 +220,7 @@ impl Tool for SubagentTool {
                 "background": {"type":"boolean","description":"Continue working while the child runs. Reports arrive automatically; do not poll."},
                 "schema": {"type":"object", "description":"Optional JSON Schema with type object, at most 16 KiB. The child must call reply; the result includes reply instead of prose. Repeat on resume. Works with tools: []."},
                 "prompt": {"type": "string", "description": "Self-contained task, constraints, relevant paths and evidence to return, or a follow-up. Up to 100 KiB."},
-                "label": {"type": "string", "description": "Optional short title for the terminal, one line up to 80 characters."},
+                "label": {"type": "string", "description": "Optional task label visible to siblings, one line up to 80 characters. Use distinct labels for collaborative work."},
                 "tools": {"type": "array", "items": {"type": "string"}, "description": "Omit for active read-only tools and message if enabled (on resume, only previously selected ones). Select only active parent tools except ask and subagent. Include message if enabled for background questions. Request bash or editing tools explicitly each time. [] means reasoning only."},
                 "cwd": {"type": "string", "description": "Existing working directory, absolute or relative to yours."},
                 "model": {"type": "string", "description": "Omit to inherit. Only override with a known configured provider/model."},

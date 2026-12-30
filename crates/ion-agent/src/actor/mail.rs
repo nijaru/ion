@@ -57,6 +57,9 @@ pub struct Peer {
     pub run: Uuid,
     pub session: SessionId,
     pub parent: Option<Uuid>,
+    /// Explicit task label for local siblings only; never an address.
+    #[serde(skip)]
+    pub label: Option<Arc<str>>,
     pub workspace: PathBuf,
 }
 
@@ -72,6 +75,7 @@ struct Route {
 pub(super) struct Origin {
     pub run: Uuid,
     pub parent: Uuid,
+    pub label: Option<Arc<str>>,
     pub blocking: bool,
 }
 
@@ -120,6 +124,7 @@ impl Membership {
                     session: session.clone(),
                     workspace: self.workspace.clone(),
                     parent: self.child.as_ref().map(|c| c.parent),
+                    label: self.child.as_ref().and_then(|c| c.label.clone()),
                 },
                 tx: self.tx.clone(),
                 closed: CancellationToken::new(),
@@ -346,13 +351,17 @@ impl ToolContext {
         let addr = scope.address.as_ref().ok_or_else(unavailable)?;
         let mut peers = {
             let routes = addr.group.routes();
-            if !routes.contains_key(&addr.run) {
-                return Err(unavailable());
-            }
+            let parent = routes.get(&addr.run).ok_or_else(unavailable)?.peer.parent;
             routes
                 .iter()
                 .filter(|(id, _)| **id != addr.run)
-                .map(|(id, r)| (*id, r.peer.clone()))
+                .map(|(id, r)| {
+                    let mut peer = r.peer.clone();
+                    if parent.is_none() || parent != peer.parent {
+                        peer.label = None;
+                    }
+                    (*id, peer)
+                })
                 .collect::<BTreeMap<_, _>>()
         };
         #[cfg(unix)]
@@ -387,6 +396,26 @@ impl ToolContext {
         let scope = self.scope.as_ref().ok_or_else(unavailable)?.clone();
         let guard = scope.tracker.register()?;
         let addr = scope.address.as_ref().ok_or_else(unavailable)?;
+        // A launch receipt precedes fresh admission. Wait in the sending
+        // tool, never in the actor (a fork needs the parent actor to open).
+        // A recovery question, however, needs its reply *before* admission.
+        if !matches!(kind, MailKind::Reply { .. })
+            && let Some(mut child) = scope.roster.get(to)
+        {
+            tokio::select! {
+                biased;
+                () = scope.cancel.cancelled() => return Err(ToolError::Cancelled),
+                () = child.cancel.cancelled() => return Err(unavailable()),
+                result = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    child.client.wait_for(Option::is_some),
+                ) => match result {
+                    Ok(Ok(_)) => (),
+                    Ok(Err(_)) => return Err(unavailable()),
+                    Err(_) => return Err(ToolError::Failed("agent still starting; message not sent".into())),
+                }
+            }
+        }
         let question = kind == MailKind::Question;
         let target = tokio::select! {
             () = scope.cancel.cancelled() => return Err(ToolError::Cancelled),

@@ -46,7 +46,7 @@ impl Tool for MessageTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "message",
-            "List live peers, send information, ask for a decision, or reply to a question. Use to and message except for list. Background workers: escalate decisions with action=ask and to=parent. Foreground workers: return blockers in your report. Acceptance does not mean read. Replies arrive as separate input even if the wait ends first. Never grants control.",
+            "List live peers, send information, ask for a decision, or reply to a question. List shows sibling task labels when provided. Address by run ID, not label. Use to and message except for list. Background workers: escalate decisions with action=ask and to=parent. Foreground workers: return blockers in your report. Acceptance does not mean read. Replies arrive as separate input even if the wait ends first. Never grants control.",
             json!({
                 "action":{"type":"string","enum":["list","send","ask","reply"]},
                 "cwd":{"type":"string","description":"List only. Exact absolute workspace or . for yours. Omit for all live peers."},
@@ -88,6 +88,7 @@ impl Tool for MessageTool {
                                 "session": p.session.0,
                                 "cwd": p.workspace,
                                 "parent": Some(p.run) == parent,
+                                "label": p.label.as_deref(),
                             })
                         })
                         .collect();

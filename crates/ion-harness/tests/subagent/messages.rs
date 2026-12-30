@@ -43,17 +43,156 @@ fn start() -> ion_agent::Message {
 }
 
 #[tokio::test]
+async fn parent_sends_to_fresh_work_but_can_answer_during_child_recovery() {
+    for stop in [false, true] {
+        timeout(WAIT, message_during_recovery(stop)).await.unwrap();
+    }
+}
+
+async fn message_during_recovery(stop: bool) {
+    use ion_agent::ChildSession;
+    use ion_session::{
+        DelegationOrigin, Event, Journal, OccurrenceId, SessionId, SqliteJournal, TurnMachine,
+        WallMs,
+    };
+
+    let dir = tempdir().unwrap();
+    let (hold, mut rx) = gate();
+    let script = Arc::new(ScriptedProvider::new([
+        pause(),
+        pause(),
+        say("recovered"),
+        pause(),
+        say("fresh done"),
+        say("parent done"),
+    ]));
+    let runtime = rt(script.clone())
+        .cwd(dir.path())
+        .tools(vec![hold, Arc::new(MessageTool)])
+        .build()
+        .unwrap();
+    let session = runtime
+        .open_or_create(dir.path().join("parent.db"))
+        .await
+        .unwrap();
+    let id = uuid::Uuid::now_v7().to_string();
+    let children = dir.path().join(ChildSession::CHILDREN_DIR);
+    std::fs::create_dir_all(&children).unwrap();
+    let mut child = SqliteJournal::open_new_delegated(
+        children.join(format!("{id}.db")),
+        SessionId(id.clone()),
+        None,
+        DelegationOrigin {
+            parent: session.id().clone(),
+            occurrence: OccurrenceId {
+                seq: Seq(1),
+                idx: 0,
+            },
+        },
+    )
+    .unwrap();
+    let step = TurnMachine::step(
+        &child.head().unwrap(),
+        None,
+        Event::Submit {
+            key: None,
+            input: start(),
+            authority: runtime.profile().authority(),
+            wall_ms: WallMs(1),
+        },
+    )
+    .unwrap();
+    child.commit(step.into_plan().unwrap()).unwrap();
+    drop(child);
+
+    let run = session.submit(start()).await.unwrap();
+    let parent = rx.recv().await.unwrap();
+    let job = parent
+        .ctx
+        .delegate(
+            ChildSession {
+                resume: Some(id),
+                tools: Some(vec!["hold".into(), "message".into()]),
+                ..ChildSession::new("fresh work")
+            },
+            |_, _| ToolOutput::default(),
+        )
+        .await
+        .unwrap();
+    let recovering = rx.recv().await.unwrap();
+    let question = recovering
+        .ctx
+        .send_message(
+            recovering.ctx.parent_run().unwrap(),
+            MailKind::Question,
+            "finish recovery?".into(),
+        )
+        .await
+        .unwrap();
+    let mut note = std::pin::pin!(parent.ctx.send_message(
+        job.id(),
+        MailKind::Note { quiet: true },
+        "new evidence".into()
+    ));
+    assert!(futures_util::poll!(&mut note).is_pending());
+    if stop {
+        job.request_stop();
+        assert!(note.await.is_err());
+        assert!(
+            !session
+                .page(Seq(0), 64)
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| matches!(r.entry, Entry::MessageIntent { .. }))
+        );
+        session
+            .close_with(ion_agent::CloseMode::StopAndJoin)
+            .await
+            .unwrap();
+        return;
+    }
+    parent
+        .ctx
+        .send_message(
+            job.id(),
+            MailKind::Reply {
+                question: question.id.clone(),
+            },
+            "yes".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(question.wait().await, ReplyWait::Answered);
+    recovering.done.send(()).unwrap();
+    note.await.unwrap();
+    let fresh = rx.recv().await.unwrap();
+    fresh.done.send(()).unwrap();
+    job.wait().await.unwrap();
+    parent.done.send(()).unwrap();
+    run.wait().await.unwrap();
+    let requests = script.requests();
+    assert!(text_parts(&requests[2], Role::User).contains(&"yes"));
+    assert!(!text_parts(&requests[2], Role::User).contains(&"new evidence"));
+    let inputs = text_parts(&requests[4], Role::User);
+    assert!(inputs.contains(&"fresh work"));
+    assert_eq!(inputs.iter().filter(|s| **s == "new evidence").count(), 1);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn siblings_exchange_questions_without_supervision_or_cyclic_waits() {
     timeout(WAIT, async {
         let (hold, mut rx) = gate();
-        let task = |id| {
-            call(
-                id,
-                "subagent",
-                json!({
-                    "prompt":"review","model":"other/worker","tools":["hold","message"],"background":true
-                }),
-            )
+        let task = |id: &str| {
+            let mut args = json!({
+                "prompt":"private review instructions", "model":"other/worker",
+                "tools":["hold","message"],"background":true
+            });
+            if id == "a" {
+                args["label"] = json!("parser");
+            }
+            call(id, "subagent", args)
         };
         let parent = Arc::new(ScriptedProvider::new([
             calls(vec![task("a"), task("b")]),
@@ -69,10 +208,12 @@ async fn siblings_exchange_questions_without_supervision_or_cyclic_waits() {
         ]));
         let child = worker.clone();
         let tool = routed(child, model("other", "worker"));
+        let group = AgentGroup::default();
         let runtime = rt(parent)
-            .tools(vec![Arc::new(tool), hold, Arc::new(MessageTool)])
+            .tools(vec![Arc::new(tool), hold.clone(), Arc::new(MessageTool)])
             .build()
-            .unwrap();
+            .unwrap()
+            .with_agent_group(group.clone());
         let session = runtime.open_memory().await.unwrap();
         let run = session.submit(start()).await.unwrap();
         let a = rx.recv().await.unwrap();
@@ -81,9 +222,29 @@ async fn siblings_exchange_questions_without_supervision_or_cyclic_waits() {
             let peers = ctx.peers().await.unwrap();
             assert_eq!(peers.len(), 2);
             assert!(ctx.delegations().unwrap().is_empty());
-            peers.iter().find(|p| p.parent.is_some()).unwrap().run
+            peers.into_iter().find(|p| p.parent.is_some()).unwrap()
         };
-        let (to_a, to_b) = (sibling(&b.ctx).await, sibling(&a.ctx).await);
+        let (peer_a, peer_b) = (sibling(&b.ctx).await, sibling(&a.ctx).await);
+        let mut labels = [peer_a.label.as_deref(), peer_b.label.as_deref()];
+        labels.sort();
+        assert_eq!(labels, [None, Some("parser")]);
+        let outsider = rt(Arc::new(ScriptedProvider::new([pause(), say("done")])))
+            .tools(vec![hold, Arc::new(MessageTool)])
+            .build()
+            .unwrap()
+            .with_agent_group(group)
+            .open_memory()
+            .await
+            .unwrap();
+        let other_run = outsider.submit(start()).await.unwrap();
+        let other = rx.recv().await.unwrap();
+        let peers = other.ctx.peers().await.unwrap();
+        assert_eq!(peers.len(), 3);
+        assert!(peers.iter().all(|p| p.label.is_none()));
+        other.done.send(()).unwrap();
+        other_run.wait().await.unwrap();
+        outsider.close().await.unwrap();
+        let (to_a, to_b) = (peer_a.run, peer_b.run);
         assert_ne!(to_a, to_b);
         let q = a
             .ctx

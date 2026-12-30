@@ -533,7 +533,7 @@ impl Scope {
             self.cancel.child_token()
         };
         let depth = self.session_depth + 1;
-        let client = Arc::new(std::sync::OnceLock::new());
+        let (started, client) = tokio::sync::watch::channel(None);
         let (joined, receipt) = tokio::sync::watch::channel(None);
         let handle = Delegation {
             joined: receipt,
@@ -543,13 +543,14 @@ impl Scope {
             model,
             background: render.is_some(),
             cancel: signal.clone(),
-            client: client.clone(),
+            client,
         };
         let address = self.address.as_ref().ok_or(RuntimeError::Closed)?;
         let group = address.group.clone();
         let origin = crate::actor::mail::Origin {
             run: handle.id,
             parent: address.run,
+            label: handle.label.clone(),
             blocking: render.is_none(),
         };
         let (permit, guard) = custody;
@@ -585,12 +586,15 @@ impl Scope {
                 {
                     return Ok(end);
                 }
-                let _ = client.set(child.client());
                 let input = crate::Message {
                     role: crate::Role::User,
                     parts: vec![crate::ContentPart::Text(spec.prompt)],
                 };
                 let run = child.submit_fresh(input, signal.clone()).await?;
+                // The actor has committed fresh input and installed its route.
+                // Opening the journal (or recovering a prior turn) is too early.
+                started.send_replace(Some(child.client()));
+                drop(started);
                 join_child(run, &signal).await
             }
             .await
