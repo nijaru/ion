@@ -73,6 +73,62 @@ fn draft(app: &mut TuiApp, text: &str) {
 }
 
 #[tokio::test]
+async fn stop_during_settlement_withdraws_a_still_expanding_skill() {
+    for (submit, retry) in [
+        (Key::AltEnter, false),
+        (Key::Enter, false),
+        (Key::Enter, true),
+    ] {
+        for stop in [false, true] {
+            let host = Host::default();
+            let mut app = app();
+            let mut jobs = Jobs::default();
+            let turn = ion_session::TurnId(1);
+            app.activate(turn);
+            app.session.task_pending = true;
+            let invocation = "/skill:review changes";
+            draft(&mut app, invocation);
+            if retry {
+                app.settle(turn);
+            }
+            key(&mut app, submit);
+            jobs.sync(&mut app, true, &host);
+            host.load.notify_one();
+            let (id, rows) = jobs.wait().await.unwrap();
+            app.skills_loaded(id, rows);
+            jobs.sync(&mut app, true, &host);
+            assert!(jobs.wait().now_or_never().is_none());
+            if !retry {
+                app.settle(turn);
+            }
+            if stop {
+                key(&mut app, Key::Ctrl('c'));
+            }
+            app.session.task_pending = false;
+            host.read.notify_one();
+            assert!(jobs.wait().await.is_none());
+            jobs.sync(&mut app, true, &host);
+            if stop {
+                assert_eq!(app.ui.composer.text(), invocation);
+            } else {
+                assert_eq!(
+                    app.next_action(),
+                    Some(Action::Submit {
+                        intent: if retry {
+                            Intent::Start
+                        } else {
+                            Intent::FollowUp
+                        },
+                        text: "first/review: changes".into(),
+                    })
+                );
+            }
+            assert_eq!(app.next_action(), None);
+        }
+    }
+}
+
+#[tokio::test]
 async fn late_expansion_cannot_steer_the_next_turn() {
     for retry in [false, true] {
         let host = Host::default();

@@ -448,6 +448,9 @@ impl TuiApp {
         match self.phase() {
             Phase::Idle | Phase::Paused | Phase::Stopping => return,
             Phase::Settling if !self.session.pending.starting() && !self.ready_follow_up() => {
+                // A skill may still be expanding in the editor. Unlike a
+                // failed join, explicit stop also cancels a fresh retry.
+                self.cancel_skill();
                 return;
             }
             _ => {}
