@@ -705,6 +705,7 @@ impl<W: Write> ShadowDiff<W> {
                 }
                 Ok(())
             };
+            let mut repaint_tail = false;
             while x < painted {
                 let i = row + usize::from(x);
                 let cell = frame.cells[i];
@@ -714,11 +715,13 @@ impl<W: Write> ShadowDiff<W> {
                 }
                 let n = u16::from(cell.width);
                 let end = i + usize::from(n);
-                if old.is_none_or(|old| {
-                    let j = old_row + usize::from(x);
-                    old.cells[j..j + usize::from(n)] != frame.cells[i..end]
-                        || old.extra.get(&j) != frame.extra.get(&i)
-                }) {
+                if repaint_tail
+                    || old.is_none_or(|old| {
+                        let j = old_row + usize::from(x);
+                        old.cells[j..j + usize::from(n)] != frame.cells[i..end]
+                            || old.extra.get(&j) != frame.extra.get(&i)
+                    })
+                {
                     if at != Some(x) {
                         move_to(&mut buf, x)?;
                     }
@@ -728,6 +731,9 @@ impl<W: Write> ShadowDiff<W> {
                     }
                     if let Some(s) = frame.extra.get(&i) {
                         buf.extend_from_slice(s.as_bytes());
+                        // Terminals without grapheme shaping can advance by
+                        // several glyphs and overwrite unchanged neighbors.
+                        repaint_tail = true;
                         at = None;
                     } else {
                         buf.extend_from_slice(cell.ch.encode_utf8(&mut [0; 4]).as_bytes());
@@ -737,7 +743,7 @@ impl<W: Write> ShadowDiff<W> {
                 x += n;
             }
             if let Some(dock) = &mut dock {
-                if painted < w && prior.is_none_or(|line| line.width > painted) {
+                if painted < w && (repaint_tail || prior.is_none_or(|line| line.width > painted)) {
                     if at != Some(painted) {
                         move_to(&mut buf, painted)?;
                     }

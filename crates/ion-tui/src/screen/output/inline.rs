@@ -200,7 +200,7 @@ impl<W: Write> ShadowDiff<W> {
             Dock::at(
                 self.geometry,
                 dock.rows.min(h),
-                y.saturating_sub(self.dock_offset(dock)),
+                y.saturating_sub(self.reported_offset(dock, y)),
             )
         } else {
             Dock::at(self.geometry, dock.rows, dock.top)
@@ -255,7 +255,8 @@ impl<W: Write> ShadowDiff<W> {
     fn erase_dock(&self, buf: &mut Vec<u8>, dock: &Dock, y: Option<u16>) -> io::Result<()> {
         if self.dock_moved(dock) {
             // The emulator can move the cursor with the dock as rows reflow or scroll.
-            let offset = self.dock_offset(dock).min(y.unwrap_or(u16::MAX));
+            let offset =
+                y.map_or_else(|| self.dock_offset(dock), |y| self.reported_offset(dock, y));
             if offset != 0 {
                 write!(buf, "\x1b[{offset}A")?;
             }
@@ -285,6 +286,21 @@ impl<W: Write> ShadowDiff<W> {
             buf.extend_from_slice(b"\r\n");
         }
         Ok(Dock::bottom(self.geometry, rows))
+    }
+
+    fn reported_offset(&self, dock: &Dock, y: u16) -> u16 {
+        // If the dock still fits vertically, a cropping terminal leaves the
+        // caret in place. Counting predicted wraps would erase published rows.
+        // A height cut through the dock can itself scroll the caret back up.
+        if dock.rollback.is_none()
+            && self.geometry.0 < dock.size.0
+            && dock.x < self.geometry.0
+            && y == dock.cursor
+            && dock.top + dock.rows <= self.geometry.1
+        {
+            return y.saturating_sub(dock.top);
+        }
+        self.dock_offset(dock).min(y)
     }
 
     fn dock_offset(&self, dock: &Dock) -> u16 {
@@ -382,7 +398,7 @@ impl<W: Write> ShadowDiff<W> {
         self.erase_dock(buf, dock, cursor_y)?;
         let top = if let Some(y) = cursor_y {
             // Only the emulator knows how many physical rows survived reflow.
-            y.saturating_sub(self.dock_offset(dock))
+            y.saturating_sub(self.reported_offset(dock, y))
         } else if dock.size.0 != self.geometry.0
             || matches!(dock.rollback, Some(Rollback::Prose(_)))
         {

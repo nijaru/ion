@@ -81,6 +81,47 @@ fn add(app: &mut TuiApp, s: &str) {
 }
 
 #[test]
+fn cropping_a_rule_above_the_caret_does_not_erase_committed_text() {
+    let writer = Rc::new(RefCell::new(Out::default()));
+    let mut out = ShadowDiff::new(Writer(writer.clone()));
+    let mut term = vt100::Parser::new(24, 80, 0);
+    term.process(b"prompt-end\r\n");
+    out.set_geometry((80, 24));
+    out.set_inline_origin(Some((0, 1)));
+    out.enter_inline(6).unwrap();
+    let mut f = ion_tui::Frame::new(80, 24);
+    f.put_str(0, 20, &"─".repeat(80), Default::default());
+    f.put_str(1, 21, "draft", Default::default());
+    f.set_cursor(Some((6, 21)));
+    out.paint(f).unwrap();
+    term.process(&std::mem::take(&mut writer.borrow_mut().buf));
+    term.screen_mut().set_size(24, 41);
+    let (y, x) = term.screen().cursor_position();
+    assert_eq!((x, y), (6, 4));
+    out.set_geometry((41, 24));
+    out.clear_resized_dock(|| Some((x, y))).unwrap();
+    term.process(&writer.borrow().buf);
+    assert_eq!(term.screen().contents(), "prompt-end");
+}
+
+#[test]
+fn joining_emoji_does_not_overwrite_unchanged_neighbors() {
+    for (before, after) in [("界OK", "猫OK"), ("👩OK", "👩‍💻OK")] {
+        let mut out = ShadowDiff::new(Vec::new());
+        out.set_geometry((12, 4));
+        out.enter_alt(|| None).unwrap();
+        for text in [before, after] {
+            let mut f = ion_tui::Frame::new(12, 4);
+            f.put_str(0, 0, text, Default::default());
+            out.paint(f).unwrap();
+        }
+        let mut term = vt100::Parser::new(4, 12, 0);
+        term.process(&out.into_inner());
+        assert_eq!(term.screen().contents_between(0, 2, 0, 4), "OK");
+    }
+}
+
+#[test]
 fn resize_retries_only_undelimited_rows_with_a_known_anchor() {
     for (width, accept_lf) in [(40, false), (40, true), (22, false), (22, true)] {
         let mut app = TuiApp::new(40, 10);
