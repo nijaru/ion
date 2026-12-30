@@ -1048,25 +1048,21 @@ workspace tools require a native host. See the [architecture guide](docs/archite
 
 ## Checks
 
-Install `cargo-audit` for the dependency check (see [CI](.github/workflows/ci.yml)). The smoke check verifies the starting failure in the disposable cart project offline. Use the [terminal walkthrough](docs/terminal-walkthrough.md) for live coding, interruption, resume and exploratory checks. It never runs inference automatically.
+From the checkout root, run the [same checks as Linux CI](scripts/check.sh) with
+stable Rust, rustfmt, Clippy, Node.js 22+ and Python 3:
 
 ```sh
-cargo fmt --all -- --check
-cargo audit --file Cargo.lock
-cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-cargo test --locked --workspace
-cargo test --locked --workspace --all-features
-cargo test --locked -p ion-tui
-cargo test --locked -p ion-session --no-default-features
-cargo test --locked -p ion-ai --no-default-features
-cargo check --locked -p ion-session --no-default-features --target wasm32-unknown-unknown
-cargo check --locked -p ion-ai --no-default-features --target wasm32-unknown-unknown
-cargo check --locked -p ion-agent --no-default-features --target wasm32-unknown-unknown
-# Execute portable agent tests with Node 22+ and rustup target wasm32-wasip1.
-CARGO_TARGET_WASM32_WASIP1_RUNNER="node $PWD/scripts/wasi-test.mjs" \
-  cargo test --locked -p ion-agent --lib --no-default-features --target wasm32-wasip1
-CI=1 bash scripts/smoke.sh
+rustup target add wasm32-unknown-unknown wasm32-wasip1
+bash scripts/check.sh
 ```
+
+[CI](.github/workflows/ci.yml) also runs all-feature tests on macOS and audits
+dependencies weekly. With `cargo-audit` installed, run `cargo audit --file Cargo.lock`
+separately. The audit may refresh its advisory database.
+
+For a quick offline CLI check, run `bash scripts/smoke.sh`. The
+[terminal walkthrough](docs/terminal-walkthrough.md) covers live coding,
+interruption and resume. Neither script submits a prompt automatically.
 
 ## License
 
