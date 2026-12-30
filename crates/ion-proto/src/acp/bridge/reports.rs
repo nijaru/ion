@@ -49,6 +49,7 @@ enum Identity<'a> {
     #[default]
     Unspecified,
     Ion(&'a str),
+    Mcp(&'a str),
     Foreign,
 }
 
@@ -67,6 +68,13 @@ fn ion_name(name: &str) -> Option<&str> {
 }
 
 fn title_identity(title: &str) -> Identity<'_> {
+    if let Some(name) = title.strip_prefix("MCP Tool ") {
+        return if super::workspace(name) {
+            Identity::Mcp(name)
+        } else {
+            ion_name(name).map_or(Identity::Foreign, Identity::Ion)
+        };
+    }
     if let Some(name) = ion_name(title) {
         return Identity::Ion(name);
     }
@@ -87,13 +95,23 @@ impl Report<'_> {
         let fields = args.as_object()?;
         // An explicit MCP name from another server rules out an Ion echo,
         // even if the ACP kind and arguments happen to agree.
-        if matches!(self.identity, Identity::Foreign) {
+        if matches!(self.identity, Identity::Foreign)
+            || ["server", "serverName", "server_name"]
+                .iter()
+                .any(|field| input.get(field).is_some_and(|server| server != "ion"))
+        {
             return None;
         }
         let named = match (input.get("arguments"), input["name"].as_str()) {
             (Some(_), Some(name)) => Some(ion_name(name)?),
             _ => match self.identity {
                 Identity::Ion(name) => Some(name),
+                // A generic MCP title names an operation but no server. Never
+                // infer bash from `execute` or spend a path-only match here.
+                Identity::Mcp(name) => {
+                    self.success?;
+                    return Some((false, true, calls.inputs.get(&key((name, key(args))))?));
+                }
                 Identity::Foreign => return None,
                 Identity::Unspecified => None,
             },
@@ -158,7 +176,9 @@ impl Reports {
             if let Some(title) = ev.title {
                 match (report.identity, title_identity(title)) {
                     (_, Identity::Foreign) => report.identity = Identity::Foreign,
-                    (Identity::Unspecified, id @ Identity::Ion(_)) => report.identity = id,
+                    (Identity::Unspecified, id) | (Identity::Mcp(_), id @ Identity::Ion(_)) => {
+                        report.identity = id
+                    }
                     _ => {}
                 }
             }

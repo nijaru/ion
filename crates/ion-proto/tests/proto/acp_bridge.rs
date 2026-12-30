@@ -366,6 +366,32 @@ async fn echoes_match_one_local_call_by_tool_arguments_and_outcome() {
     update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"foreign","title":"reader","kind":"read","rawInput":{"name":"mcp__other__read","arguments":{"path":"y"}},"status":"completed"})).await;
     update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"foreign_title","title":"mcp__other__read","kind":"read","rawInput":{"path":"y"},"status":"completed"})).await;
     update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"different","title":"peer edit","kind":"edit","rawInput":{"path":"y"},"status":"completed"})).await;
+    // Generic MCP titles identify the operation, not the server. Require the
+    // full arguments and a matching terminal result, even across split updates.
+    let args = json!({"path":"y","offset":1});
+    assert_eq!(
+        endpoint.call("read", args.clone()).await["result"]["isError"],
+        false
+    );
+    for (id, input, status) in [
+        ("short", json!({"path":"y","offset":2}), "completed"),
+        (
+            "foreign_mcp",
+            json!({"name":"mcp__other__read","arguments":args}),
+            "completed",
+        ),
+        (
+            "other_server",
+            json!({"serverName":"other","arguments":args}),
+            "completed",
+        ),
+        ("failed", args.clone(), "failed"),
+        ("echo", args.clone(), "completed"),
+        ("repeat", args.clone(), "completed"),
+    ] {
+        update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":id,"title":"MCP Tool read","kind":"execute","rawInput":input})).await;
+        update(&mut peer, json!({"sessionUpdate":"tool_call_update","toolCallId":id,"title":"done","status":status})).await;
+    }
     // Duplicate terminal update for the same toolCallId must not create a second occurrence.
     update(&mut peer, json!({"sessionUpdate":"tool_call_update","toolCallId":"different","title":"peer edit","kind":"edit","rawInput":{"path":"y"},"status":"completed"})).await;
     // Split kind + rawInput across updates must still produce ToolFacts::Change.
@@ -416,6 +442,11 @@ async fn echoes_match_one_local_call_by_tool_arguments_and_outcome() {
             "foreign",
             "foreign_title",
             "different",
+            "short",
+            "foreign_mcp",
+            "other_server",
+            "failed",
+            "repeat",
             "split_edit"
         ]
     );
