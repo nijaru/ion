@@ -54,6 +54,47 @@ async fn interrupted_prompt_keeps_only_sanitized_peer_diagnostics() {
 }
 
 #[tokio::test]
+async fn inherited_stderr_preserves_the_exited_peers_diagnostic() {
+    let mut cfg = shell(
+        r#"
+        IFS= read -r req || exit 90
+        exec python3 -I - <<'PY'
+import os, select
+r, w = os.pipe()
+if os.fork() == 0:
+    os.setsid()
+    os.close(r)
+    os.close(1)
+    os.write(w, b'1')
+    os.close(w)
+    # Hold stderr past the drain deadline, then exit when Ion closes its end.
+    poll = select.poll()
+    poll.register(2, select.POLLERR | select.POLLHUP)
+    poll.poll(5000)
+    os._exit(0)
+os.close(w)
+if os.read(r, 1) != b'1':
+    os._exit(91)
+os.write(2, b'peer failed: fixture-value\nlast line\n')
+os._exit(23)
+PY
+    "#,
+    );
+    cfg.env
+        .push(("ION_TEST_VALUE".into(), "fixture-value".into()));
+    let client = AcpClient::spawn(cfg).unwrap();
+    let msg = timeout(Duration::from_secs(3), client.initialize())
+        .await
+        .unwrap()
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("exit status: 23"), "{msg}");
+    assert!(msg.contains("peer failed: [redacted]\nlast line"), "{msg}");
+    assert!(!msg.contains("fixture-value"));
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn child_exit_fails_pending_requests_with_bounded_redacted_stderr() {
     let mut cfg = shell(
         r#"

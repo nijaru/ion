@@ -9,6 +9,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+use tokio_util::sync::CancellationToken;
+
 use super::{ClientConfig, TransportConfig};
 use crate::ProtoError;
 use diagnostics::{Report, Secrets, Tail, drain};
@@ -39,13 +41,15 @@ pub(super) fn spawn(
     else {
         return Err(io::Error::other("ACP child pipes were not available").into());
     };
-    let stderr = tokio::spawn(drain(stderr, secrets.clone()));
+    let stop_drain = CancellationToken::new();
+    let stderr = tokio::spawn(drain(stderr, secrets.clone(), stop_drain.clone()));
     Ok((
         stdout,
         stdin,
         Peer {
             child,
             stderr,
+            stop_drain,
             secrets,
         },
         TransportConfig {
@@ -62,6 +66,7 @@ pub(super) fn spawn(
 pub(super) struct Peer {
     child: Process,
     stderr: JoinHandle<Tail>,
+    stop_drain: CancellationToken,
     pub(super) secrets: Secrets,
 }
 
@@ -88,18 +93,18 @@ impl Peer {
                 None
             }
         };
-        let stderr = match timeout(GRACE, &mut self.stderr).await {
-            Ok(Ok(tail)) => tail,
-            Ok(Err(e)) => {
-                err.get_or_insert(io::Error::other(e));
-                Tail::default()
-            }
+        let drained = match timeout(GRACE, &mut self.stderr).await {
+            Ok(result) => result,
             Err(_) => {
-                self.stderr.abort();
-                let _ = (&mut self.stderr).await;
-                Tail::default()
+                // A detached descendant can outlive the peer and hold stderr open.
+                self.stop_drain.cancel();
+                (&mut self.stderr).await
             }
         };
+        let stderr = drained.unwrap_or_else(|e| {
+            err.get_or_insert(io::Error::other(e));
+            Tail::default()
+        });
         Report {
             status,
             err,

@@ -1,6 +1,7 @@
 use std::{collections::VecDeque, io, process::ExitStatus, sync::Arc};
 
 use tokio::io::AsyncReadExt;
+use tokio_util::sync::CancellationToken;
 
 use crate::ProtoError;
 
@@ -79,15 +80,49 @@ fn stderr_tail_preserves_a_complete_line_exactly_at_the_limit() {
     }
 }
 
-pub(super) async fn drain(mut stderr: tokio::process::ChildStderr, secrets: Secrets) -> Tail {
+#[test]
+fn interrupted_drain_keeps_safe_text_but_withholds_an_ambiguous_suffix() {
+    let secrets = Secrets::with_servers(vec!["fixture".into(), "fixture-value".into()], &[]);
+    let mut tail = Tail::default();
+    let mut pending = b"failed: fixture".to_vec();
+    redact_into(&mut pending, &secrets, false, &mut tail);
+    assert_eq!(tail.bytes, b"failed: ".as_slice());
+    assert_eq!(pending, b"fixture");
+
+    pending.extend_from_slice(b"-value; done\nfi");
+    redact_into(&mut pending, &secrets, false, &mut tail);
+    assert_eq!(tail.bytes, b"failed: [redacted]; done\n".as_slice());
+    assert_eq!(pending, b"fi");
+    // With actual EOF the suffix is known not to be part of a longer value.
+    redact_into(&mut pending, &secrets, true, &mut tail);
+    assert_eq!(tail.bytes, b"failed: [redacted]; done\nfi".as_slice());
+}
+
+pub(super) async fn drain(
+    mut stderr: tokio::process::ChildStderr,
+    secrets: Secrets,
+    stop: CancellationToken,
+) -> Tail {
     let mut tail = Tail::default();
     let mut pending = Vec::new();
     let mut buf = [0; 4096];
-    while let Ok(n @ 1..) = stderr.read(&mut buf).await {
+    loop {
+        let n = tokio::select! {
+            biased;
+            () = stop.cancelled() => break,
+            result = stderr.read(&mut buf) => match result {
+                Ok(n) => n,
+                Err(_) => break,
+            },
+        };
         pending.extend_from_slice(&buf[..n]);
-        redact_into(&mut pending, &secrets, false, &mut tail);
+        redact_into(&mut pending, &secrets, n == 0, &mut tail);
+        if n == 0 {
+            break;
+        }
     }
-    redact_into(&mut pending, &secrets, true, &mut tail);
+    // A timeout or read error is not EOF. Discard only the unresolved prefix
+    // of a possible redaction, not diagnostics already safe to report.
     tail
 }
 
@@ -99,21 +134,28 @@ fn redact_into(pending: &mut Vec<u8>, secrets: &Secrets, eof: bool, tail: &mut T
         return;
     }
     let mut pos = 0;
-    while pos < pending.len() && (eof || pending.len() - pos >= max_len) {
-        if let Some(secret) = secrets.match_bytes(&pending[pos..]) {
+    while pos < pending.len() {
+        let rest = &pending[pos..];
+        // Wait for the longest match when one value prefixes another.
+        if !eof
+            && rest.len() < max_len
+            && secrets.starts_byte(rest[0])
+            && secrets
+                .values
+                .iter()
+                .any(|s| s.len() > rest.len() && s.as_bytes().starts_with(rest))
+        {
+            break;
+        }
+        if let Some(secret) = secrets.match_bytes(rest) {
             tail.push(b"[redacted]");
             pos += secret;
             continue;
         }
-        let end = if eof {
-            pending.len()
-        } else {
-            pending.len() + 1 - max_len
-        };
-        let next = pending[pos + 1..end]
+        let next = rest[1..]
             .iter()
             .position(|&b| secrets.starts_byte(b))
-            .map_or(end, |off| pos + 1 + off);
+            .map_or(pending.len(), |off| pos + 1 + off);
         tail.push(&pending[pos..next]);
         pos = next;
     }
