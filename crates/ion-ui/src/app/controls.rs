@@ -344,6 +344,21 @@ impl TuiApp {
         if self.holds_draft() {
             return Ok(false);
         }
+        // Enter can arrive in a separate read while switching screens or
+        // painting filtered history. Treat it like bundled typeahead. Recall has
+        // immutable rows and merely edits the draft; don't arm a fresh Enter
+        // against an unseen async replacement or an executable action.
+        if self.session.queued_confirmation.is_none()
+            && input.front() == Some(&TermEvent::Key(SEND))
+            && out.has_pending_output()
+            && self.surface() == Surface::Picker
+            && let Some(menu) = &mut self.session.menu
+            && matches!(menu.screen, MenuScreen::Prompts)
+            && menu.picker.selected().is_some()
+            && !menu.picker.presented()
+        {
+            self.session.queued_confirmation = Some((SEND, menu.picker.confirmation_id()));
+        }
         if let Some((key, id)) = self.session.queued_confirmation.take()
             && input.front() == Some(&TermEvent::Key(key))
         {

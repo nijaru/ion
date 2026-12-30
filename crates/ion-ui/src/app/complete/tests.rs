@@ -1051,28 +1051,71 @@ fn visible_recall_is_not_held_by_a_blocked_stream_repaint() {
 }
 
 #[test]
-fn bundled_recall_waits_through_blocked_screen_switch_and_paint() {
-    let mut app = TuiApp::new(80, 24);
-    let blocked = Cell::new(false);
-    let mut out = ShadowDiff::new(Output(&blocked));
-    let now = Instant::now();
-    app.ui.composer.remember("remembered".into()).unwrap();
-    app.ui.composer.insert("parked");
-    app.pump(&mut Default::default(), now, &mut out).unwrap();
-    let mut events = Decoder::default().feed(b"\x12\r").into();
-    blocked.set(true);
-    for _ in 0..3 {
+fn separate_enter_waits_for_filtered_prompt_paint_without_sending() {
+    for replace in [false, true] {
+        let mut app = TuiApp::new(80, 24);
+        let blocked = Cell::new(false);
+        let mut out = ShadowDiff::new(Output(&blocked));
+        let now = Instant::now();
+        app.ui.composer.remember("check parser".into()).unwrap();
+        app.ui.composer.remember("other".into()).unwrap();
+        app.ui.composer.insert("parked");
+        let mut events = Decoder::default().feed(b"\x12").into();
+        app.pump(&mut events, now, &mut out).unwrap();
+        blocked.set(true);
+        events.extend(Decoder::default().feed(b"parser"));
+        app.pump(&mut events, now, &mut out).unwrap();
+        assert!(out.writing_frame());
+        events.push_back(TermEvent::Key(Key::Enter));
         app.pump(&mut events, now, &mut out).unwrap();
         assert_eq!(app.ui.composer.text(), "parked");
         assert_eq!(events.len(), 1);
+        if replace {
+            app.search_prompts();
+        }
+        blocked.set(false);
+        for _ in 0..3 {
+            app.pump(&mut events, now, &mut out).unwrap();
+        }
+        assert!(events.is_empty());
+        assert_eq!(
+            app.ui.composer.text(),
+            if replace { "parked" } else { "check parser" }
+        );
+        assert_eq!(app.next_action(), None);
     }
-    blocked.set(false);
-    for _ in 0..3 {
-        app.pump(&mut events, now, &mut out).unwrap();
+}
+
+#[test]
+fn recall_waits_through_blocked_screen_switch_and_paint() {
+    for separate in [false, true] {
+        let mut app = TuiApp::new(80, 24);
+        let blocked = Cell::new(false);
+        let mut out = ShadowDiff::new(Output(&blocked));
+        let now = Instant::now();
+        app.ui.composer.remember("remembered".into()).unwrap();
+        app.ui.composer.insert("parked");
+        app.pump(&mut Default::default(), now, &mut out).unwrap();
+        let mut events = Decoder::default().feed(b"\x12").into();
+        blocked.set(true);
+        if separate {
+            app.pump(&mut events, now, &mut out).unwrap();
+            assert!(out.has_pending_output() && !out.writing_frame());
+        }
+        events.push_back(TermEvent::Key(Key::Enter));
+        for _ in 0..3 {
+            app.pump(&mut events, now, &mut out).unwrap();
+            assert_eq!(app.ui.composer.text(), "parked");
+            assert_eq!(events.len(), 1);
+        }
+        blocked.set(false);
+        for _ in 0..3 {
+            app.pump(&mut events, now, &mut out).unwrap();
+        }
+        assert!(events.is_empty());
+        assert_eq!(app.ui.composer.text(), "remembered");
+        assert_eq!(app.next_action(), None);
     }
-    assert!(events.is_empty());
-    assert_eq!(app.ui.composer.text(), "remembered");
-    assert_eq!(app.next_action(), None);
 }
 
 #[test]
