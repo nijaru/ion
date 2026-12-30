@@ -249,12 +249,12 @@ impl TuiApp {
             paint_rule(frame, y, rule, self.activity_row(w));
         }
         if let Some(y) = dock.bottom {
-            let literal = self
-                .ui
-                .composer
-                .literal()
-                .then(|| Row::plain("Literal text", DIM));
-            paint_rule(frame, y, rule, literal);
+            let hint = if self.ui.composer.literal() {
+                Some("Literal text")
+            } else {
+                self.delivery_hint(w)
+            };
+            paint_rule(frame, y, rule, hint.map(|text| Row::plain(text, DIM)));
         }
         let popup = self.session.complete.paint(frame, popup.clone());
         let image = self

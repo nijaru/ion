@@ -421,15 +421,11 @@ impl Pty {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             let screen = self.parser.screen().contents();
-            if ![
-                " Working",
-                " Stopping",
-                " Finishing…",
-                " Compacting context",
-            ]
-            .iter()
-            .any(|s| screen.contains(s))
-            {
+            if !screen.lines().any(|line| {
+                line.strip_prefix("─── ")
+                    .unwrap_or(line)
+                    .starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c))
+            }) {
                 return;
             }
             assert!(Instant::now() < end, "waiting for idle: {screen}");

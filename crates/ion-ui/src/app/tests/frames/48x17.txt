@@ -11,9 +11,9 @@ Running 48×17 cursor=Some((20, 13))
 │
 │
 │
-│─── ⠋ Working ──────────────────────────────────
+│─── ⠋ Running Bash ─────────────────────────────
 │ Add a boundary test
-│────────────────────────────────────────────────
+│─── Enter steer · Alt+Enter follow-up ──────────
 │ cart (main)         local/qwen4-35b-a3b · high
 │                                      1.6%/262k
 Conversation 48×17 cursor=Some((20, 13))

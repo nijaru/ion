@@ -748,12 +748,38 @@ impl TuiApp {
         self.dock_layout().live.len()
     }
 
-    fn submit(&mut self, key: Key) {
+    fn enter_inserts_newline(&self) -> bool {
         let at = self.ui.composer.caret();
-        if key == SEND
-            && self.ui.composer.text()[..at].ends_with('\\')
-            && !self.ui.composer.is_folded(at - 1..at)
+        self.ui.composer.text()[..at].ends_with('\\') && !self.ui.composer.is_folded(at - 1..at)
+    }
+
+    pub(super) fn delivery_hint(&self, width: u16) -> Option<&'static str> {
+        use super::turns::{Delivery, Phase};
+
+        if self.phase() != Phase::Running
+            || self.session.attachment.is_some()
+            || self.session.complete.len() != 0
+            || self.ui.composer.browsing()
+            || self.ui.composer.paste_discarded()
+            || self.prompt_block(true).is_some()
         {
+            return None;
+        }
+        let text = self.ui.composer.text().trim_start();
+        if text.is_empty() || text.starts_with(['!', '/']) || self.enter_inserts_newline() {
+            return None;
+        }
+        let hint = if self.delivery(false) == Delivery::Steer {
+            "Enter steer · Alt+Enter follow-up"
+        } else {
+            "Alt+Enter follow-up"
+        };
+        (hint.chars().count() + 6 <= usize::from(width)).then_some(hint)
+    }
+
+    fn submit(&mut self, key: Key) {
+        if key == SEND && self.enter_inserts_newline() {
+            let at = self.ui.composer.caret();
             self.ui.composer.replace(at - 1..at, "\n");
             return;
         }
@@ -794,13 +820,20 @@ impl TuiApp {
     }
 
     pub(super) fn can_submit_prompt(&mut self, follow_up: bool) -> bool {
+        if let Some(reason) = self.prompt_block(follow_up) {
+            self.ui.status = Some(reason.into());
+            return false;
+        }
+        true
+    }
+
+    fn prompt_block(&self, follow_up: bool) -> Option<&'static str> {
         if self.phase() == super::turns::Phase::Stopping {
             // A stop receipt would immediately withdraw another dependent
             // prompt. Leave edits in place rather than appearing to send it.
-            self.ui.status = Some("Wait for stop to finish before sending".into());
+            Some("Wait for stop to finish before sending")
         } else if self.session.operator && !self.session.passive && !follow_up {
-            self.ui.status =
-                Some("Shell command running · Alt-Enter to queue · Esc to stop".into());
+            Some("Shell command running · Alt+Enter to queue · Esc to stop")
         } else if self
             .session
             .snapshot
@@ -808,14 +841,12 @@ impl TuiApp {
             .as_ref()
             .is_some_and(|s| !s.model_available)
         {
-            self.ui.status =
-                Some("No model configured; run /providers or press Ctrl+L twice".into());
+            Some("No model configured; run /providers or press Ctrl+L twice")
         } else if self.session.passive && !self.session.pending.starting() {
-            self.ui.status = Some("Turn paused; run /recover or /new".into());
+            Some("Turn paused; run /recover or /new")
         } else {
-            return true;
+            None
         }
-        false
     }
 
     pub(super) fn restore_prompt(&mut self, text: &str) {

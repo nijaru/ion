@@ -18,9 +18,9 @@ Running 42×24 cursor=Some((20, 20))
 │
 │
 │
-│─── ⠋ Working ────────────────────────────
+│─── ⠋ Running Bash ───────────────────────
 │ Add a boundary test
-│──────────────────────────────────────────
+│─── Enter steer · Alt+Enter follow-up ────
 │ cart (main)   local/qwen4-35b-a3b · high
 │                                1.6%/262k
 Conversation 42×24 cursor=Some((20, 20))
@@ -144,7 +144,7 @@ Read-only with unsent work 42×24 cursor=Some((17, 19))
 │
 │─── ⠋ Working ────────────────────────────
 │ Check edge cases
-│──────────────────────────────────────────
+│─── Enter steer · Alt+Enter follow-up ────
 │ Alt+↑ restore unsent
 │ cart (main)   local/qwen4-35b-a3b · high
 │ read-only · 1 unsent · $0.250  1.6%/262k

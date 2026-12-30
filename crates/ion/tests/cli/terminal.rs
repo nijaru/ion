@@ -457,11 +457,20 @@ impl Pty {
         self.until_frame(s, |frame| frame.contains(s)).await;
     }
 
+    // Tool-specific labels change during a turn; the spinner marks the same
+    // activity rule throughout. Don't mistake output containing "Reading" for it.
+    fn active_rule(frame: &str) -> bool {
+        frame.lines().any(|line| {
+            line.strip_prefix("─── ")
+                .unwrap_or(line)
+                .starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c))
+        })
+    }
+
     async fn until_idle(&mut self, answer: &str) {
         self.until_frame(answer, |frame| {
             frame.contains(answer)
-                && !frame.contains(" Working ─")
-                && !frame.contains(" Working · ")
+                && !Self::active_rule(frame)
                 && !frame.contains("Finishing…")
                 && !frame.contains(" Stopping ")
         })

@@ -12,7 +12,7 @@ Running 22×18 cursor=Some((20, 14))
 │
 │
 │
-│─── ⠋ Working ────────
+│─── ⠋ Running Bash ───
 │ Add a boundary test
 │──────────────────────
 │ qwen4-35b-a3b · high

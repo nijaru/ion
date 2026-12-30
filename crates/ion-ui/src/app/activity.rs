@@ -107,6 +107,22 @@ impl TuiApp {
             Phase::Compacting => " Compacting context",
             Phase::Queued => " Queued",
             Phase::Running if live.preview_limited() && w >= 17 => " Preview limited",
+            Phase::Running if w >= 22 && !live.active_tools.is_empty() => {
+                // A streamed call name is not execution. Peer labels can be
+                // arbitrary targets rather than local tool names.
+                match live.active_tools.as_slice() {
+                    _ if self.session.snapshot.peer().is_some() => " Working",
+                    [tool] if tool.occ.is_some() => match tool.label.split(':').next() {
+                        Some("bash") => " Running Bash",
+                        Some("read") => " Reading",
+                        Some("edit") => " Editing",
+                        Some("write") => " Writing",
+                        _ => " Running tool",
+                    },
+                    tools if tools.iter().all(|tool| tool.occ.is_some()) => " Running tools",
+                    _ => " Working",
+                }
+            }
             Phase::Running if w >= 15 => " Working",
             _ => "",
         };

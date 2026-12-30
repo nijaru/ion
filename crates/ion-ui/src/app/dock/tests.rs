@@ -2390,6 +2390,64 @@ fn passive_recovery_notice_wraps_without_hiding_rerun_warning_or_queue_count() {
 }
 
 #[test]
+fn refused_operator_admission_never_claims_the_command_ran() {
+    let mut app = TuiApp::new(42, 16);
+    app.queue_shell("!pwd".into());
+    assert!(matches!(app.next_action(), Some(crate::Action::Shell(_))));
+    assert!(
+        !app.activity_row(42)
+            .unwrap()
+            .text()
+            .contains("Running Bash")
+    );
+    app.admission_failed();
+    assert!(app.activity_row(42).is_none());
+}
+
+#[test]
+fn running_draft_hints_follow_delivery_and_never_claim_a_provisional_call_ran() {
+    let mut app = TuiApp::new(42, 16);
+    let turn = TurnId(1);
+    app.activate(turn);
+    app.live(
+        turn,
+        ion_session::Seq(0),
+        ion_session::LiveTail {
+            active_tools: vec![ion_session::ActiveTool::new("bash")],
+            ..Default::default()
+        },
+    );
+    let rules = |app: &mut TuiApp| {
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        let dock = layout.dock.unwrap();
+        (
+            row(&frame, dock.top.unwrap()),
+            row(&frame, dock.bottom.unwrap()),
+        )
+    };
+    assert!(rules(&mut app).0.contains("Working"));
+    for text in ["", "/settings", "!pwd", "line\\"] {
+        app.ui.composer.take();
+        app.ui.composer.insert(text);
+        assert!(!rules(&mut app).1.contains("steer"), "{text}");
+    }
+    app.ui.composer.take();
+    app.ui.composer.insert("also check discounts");
+    assert!(
+        rules(&mut app)
+            .1
+            .contains("Enter steer · Alt+Enter follow-up")
+    );
+    app.session.operator = true;
+    let (top, bottom) = rules(&mut app);
+    assert!(top.contains("Working"));
+    assert!(bottom.contains("Alt+Enter follow-up") && !bottom.contains("steer"));
+    app.request_stop();
+    assert!(!rules(&mut app).1.contains("follow-up"));
+}
+
+#[test]
 fn composer_rules_distinguish_shell_commands_from_prompts() {
     let mut app = TuiApp::new(80, 24);
     for expected in [crate::view::style::ACCENT, WARN] {

@@ -427,6 +427,7 @@ async fn shell_works_without_a_model_and_stop_joins_before_settling() {
     tty.until_visible("SHELL_RUNNING").await;
     let frame = tty.parser.screen().contents();
     assert_eq!(frame.matches("exec sleep 30").count(), 1, "{frame}");
+    assert!(frame.contains("Running Bash"), "{frame}");
     assert!(!frame.contains("• Bash"), "{frame}");
     let pid = fs::read_to_string(cli.path().join("owner")).unwrap();
     let pid = pid.trim().parse::<u32>().unwrap();

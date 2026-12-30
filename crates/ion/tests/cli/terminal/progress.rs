@@ -273,7 +273,7 @@ async fn fullscreen_scroll_stays_on_a_live_command_through_disclosure_and_result
     let (mut last, _) = request(&sock).await;
     say(&mut last, "finished").await;
     tty.until_frame("anchored result", |s| {
-        s.contains("Bash echo") && !s.contains("Working") && !s.contains("Finishing…")
+        s.contains("Bash echo") && !Pty::active_rule(s) && !s.contains("Finishing…")
     })
     .await;
     tty.send("\x1b[1;5F").await;
@@ -2325,7 +2325,11 @@ async fn recall_during_a_tool_returns_both_queues_above_the_draft_without_admiss
     tty.send("later A\x1b[13;3ufirst edit\rlater B\x1b[13;3usecond edit\rmy draft")
         .await;
     tty.until_frame("four editable drafts", |s| {
-        s.contains("4 queued") && s.contains("Alt+↑ restore unsent") && s.contains("my draft")
+        s.contains("4 queued")
+            && s.contains("Alt+↑ restore unsent")
+            && s.contains("my draft")
+            && s.contains("Running Bash")
+            && s.contains("Enter steer · Alt+Enter follow-up")
     })
     .await;
     tty.send("\x1b[1;3A").await;

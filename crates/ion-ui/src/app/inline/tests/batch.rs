@@ -503,13 +503,15 @@ fn live_batch_subagent_progress_never_changes_the_six_rows() {
         let top = screens[0].iter().position(|s| s == head).unwrap();
         assert_eq!(screens[0][top + 1..top + 5], SIBLINGS);
         assert_eq!(screens[0][top + 5], "└ Subagent crate-boundary inventory");
-        // Exclude only the animated activity line, not any part of the dock.
+        // Only the spinner cell may change.
         let stable = |screen: &[String]| {
-            screen
-                .iter()
-                .filter(|s| !s.contains("Working"))
-                .cloned()
-                .collect::<Vec<_>>()
+            let mut rows = screen.to_vec();
+            let rule = rows
+                .iter_mut()
+                .find(|s| s.contains("Running tool"))
+                .unwrap();
+            *rule = rule.replace(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c), " ");
+            rows
         };
         for rows in &screens[1..] {
             assert_eq!(stable(rows), stable(&screens[0]), "{w}x{h}");
