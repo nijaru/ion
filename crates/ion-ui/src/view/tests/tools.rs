@@ -742,6 +742,8 @@ fn group_headers_are_compact_and_keep_failures_and_unknown_children() {
     assert_eq!(texts[0], "• 3 reads · 1 unknown · 1 failed");
     let header = tool::render_group(&items, 80, false, false, &Default::default(), 1, None);
     assert_eq!(header.rows[0].text(), texts[0]);
+    assert!(!rows[0].spans[1].style.bold);
+    assert!(rows[0].spans.last().unwrap().style.bold);
     assert_eq!(rows[0].spans[0].style, ERR);
     assert!(texts.iter().any(|s| s == "├ Read src/**main**.rs"));
     assert!(texts.iter().any(|s| s == "├ Read src/**main**.rs · error"));
@@ -890,6 +892,35 @@ fn nested_code_mode_calls_stay_bounded_keep_failures_and_expand_in_history() {
         ]
     );
     let item = &transcript.items()[0];
+    let header = |item: &ion_session::Item, w| {
+        tool::render_group(
+            std::slice::from_ref(item),
+            w,
+            false,
+            true,
+            &Default::default(),
+            1,
+            None,
+        )
+        .rows
+        .remove(0)
+    };
+    for w in [21, 41] {
+        let row = header(item, w);
+        assert!(row.text().ends_with("1 failed"), "{row:?}");
+        assert!(row.spans.last().unwrap().style.bold);
+    }
+    let mut interrupted = item.clone();
+    let ion_session::ItemKind::Tool { status, .. } = &mut interrupted.kind else {
+        unreachable!()
+    };
+    *status = ToolStatus::Interrupted;
+    assert!(
+        header(&interrupted, 21)
+            .text()
+            .ends_with("1! · interrupted")
+    );
+    assert_eq!(header(&interrupted, 4).text(), "stop");
     for cap in 1..=6 {
         let rows = tool::render_group(
             std::slice::from_ref(item),

@@ -12,7 +12,7 @@ use crate::{
 use super::{
     artifact::{Artifacts, Preview, Request, TAIL},
     row::{Row, Rows, Window},
-    style::{ADD, BOLD, BORDER, DIM, ERR, OK, REMOVE, WARN},
+    style::{ADD, BORDER, DIM, ERR, OK, REMOVE, WARN},
 };
 
 mod diff;
@@ -163,20 +163,6 @@ pub(super) fn render_into(
             head.push(&note, DIM);
         }
     }
-    if !children.is_empty() {
-        let n = children.len();
-        head.push(
-            &format!(" · {n} call{}", if n == 1 { "" } else { "s" }),
-            DIM,
-        );
-        let failed = children
-            .iter()
-            .filter(|call| call.status == ToolStatus::Error)
-            .count();
-        if failed != 0 {
-            head.push(&format!(" · {failed} failed"), ERR);
-        }
-    }
     let text = captured.map_or(preview, |p| &p.text);
     let show_change = matches!(tool.as_str(), "edit" | "write")
         && *status == ToolStatus::Ok
@@ -226,7 +212,7 @@ pub(super) fn render_into(
         || !labels.is_empty()
         || !children.is_empty()
     {
-        out.push(suffix(head, w, labels, status_style(*status)), 0);
+        out.push(suffix(head, w, labels, status_style(*status), children), 0);
     }
     let error = *status == ToolStatus::Error;
     let rail = output_rail(w, branch, error);
@@ -480,7 +466,7 @@ fn nested(
             w,
             expanded,
         );
-        out.push(suffix(row, w, labels, status_style(call.status)), 0);
+        out.push(suffix(row, w, labels, status_style(call.status), &[]), 0);
         if expanded {
             let rail = Row::plain(format!("{base}{} ", if last { " " } else { "│" }), BORDER);
             if let Some(target) = separate {
@@ -647,26 +633,60 @@ pub(super) fn compact_title(head: &Row, w: u16) -> Row {
     head.clipped(w)
 }
 
-fn suffix(head: Row, w: u16, labels: &[&str], style: Style) -> Row {
-    if labels.is_empty() {
-        return compact_title(&head, w);
-    }
+fn fit_label<'a>(w: u16, labels: &[&'a str]) -> (u16, &'a str) {
     for &label in labels {
-        let n = width(label, w);
-        if let Some(room) = usize::from(w).checked_sub(n) {
-            if label.starts_with(' ') && room < 2 {
-                continue;
-            }
-            let mut row = if label.starts_with(' ') {
-                compact_title(&head, room as u16)
-            } else {
-                Row::default()
-            };
-            row.push(label, style);
-            return row;
+        let Some(left) = usize::from(w).checked_sub(width(label, w)) else {
+            continue;
+        };
+        if !label.starts_with(' ') {
+            return (0, label);
+        }
+        if left >= 2 {
+            return (left as u16, label);
         }
     }
-    Row::default()
+    (w, "")
+}
+
+fn suffix(head: Row, w: u16, labels: &[&str], style: Style, children: &[ChildTool]) -> Row {
+    // Reserve the parent's own outcome first. A successful parent can
+    // still have failed children, even when only the header is visible.
+    let (room, outcome) = fit_label(w, labels);
+    let mut row = if children.is_empty() || room == 0 {
+        compact_title(&head, room)
+    } else {
+        child_summary(head, room, children)
+    };
+    row.push(outcome, style);
+    row
+}
+
+fn child_summary(mut head: Row, room: u16, children: &[ChildTool]) -> Row {
+    let n = children.len();
+    let calls = format!(" · {n} call{}", if n == 1 { "" } else { "s" });
+    let failed = children
+        .iter()
+        .filter(|c| c.status == ToolStatus::Error)
+        .count();
+    let failure = if failed == 0 {
+        String::new()
+    } else {
+        format!(" · {failed} failed")
+    };
+    if width(&head.text(), room) + width(&calls, room) + width(&failure, room) <= usize::from(room)
+    {
+        head.push(&calls, DIM);
+        head.push(&failure, Style { bold: true, ..ERR });
+        return head;
+    }
+    if failed == 0 {
+        return compact_title(&head, room);
+    }
+    let short = format!(" {failed}!");
+    let (left, label) = fit_label(room, &[&failure, &short, "!"]);
+    let mut row = compact_title(&head, left);
+    row.push(label, Style { bold: true, ..ERR });
+    row
 }
 
 fn status_labels(status: ToolStatus, partial: bool) -> &'static [&'static str] {
@@ -1067,7 +1087,7 @@ pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Ro
     let count = n.to_string();
     let make = |text: &str| {
         let mut row = Row::plain("• ", style);
-        row.push(text, BOLD);
+        row.push(text, Style::default());
         row
     };
     let fit_head = |room| {
@@ -1076,7 +1096,7 @@ pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Ro
         } else if 2 + count.len() + " calls".len() <= usize::from(room) {
             make(&format!("{n} calls"))
         } else {
-            Row::plain(&count, BOLD).clipped(room)
+            Row::plain(&count, Style::default()).clipped(room)
         }
     };
     // The header may be the only visible row. Reserve outcomes before the title.
@@ -1108,7 +1128,13 @@ pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Ro
         let len = width(&label, w);
         if count.len() + len <= usize::from(w) {
             let mut head = fit_head(w - len as u16);
-            head.push(&label, style);
+            head.push(
+                &label,
+                Style {
+                    bold: failed > 0 || unknown > 0,
+                    ..style
+                },
+            );
             return head;
         }
     }
