@@ -406,20 +406,30 @@ impl TuiApp {
                 );
             }
             if !description.is_empty() {
-                if detail && let Some(id) = menu.elided_model(room) {
-                    for (y, range) in description.clone().zip(crate::display::spans(id, room)) {
-                        let line = if y + 1 == description.end {
+                let notice = menu.warning.as_deref().map(|w| (w, WARN)).or_else(|| {
+                    let style = if matches!(menu.screen, MenuScreen::Models(_) | MenuScreen::Speed)
+                    {
+                        DIM
+                    } else {
+                        WARN
+                    };
+                    self.ui.status.as_deref().map(|s| (s, style))
+                });
+                if let Some(id) = menu.elided_model(room) {
+                    let mut lines = description.clone();
+                    if let Some((text, style)) = notice
+                        && let Some(y) = lines.next_back()
+                    {
+                        frame.put_str(pad + 2, y, &clip(text, room), style);
+                    }
+                    let end = lines.end;
+                    for (y, range) in lines.zip(crate::display::spans(id, room)) {
+                        let line = if y + 1 == end {
                             clip(&id[range.start..], room)
                         } else {
                             id[range].to_owned()
                         };
                         frame.put_str(pad + 2, y, &line, DIM);
-                    }
-                } else if description.len() > 1
-                    && let Some(text) = menu.description(room)
-                {
-                    for (y, range) in description.clone().zip(flow(text, room)) {
-                        frame.put_str(pad + 2, y, &text[range], DIM);
                     }
                 } else if detail && let Some(staged) = menu.staged() {
                     frame.put_str(
@@ -437,40 +447,45 @@ impl TuiApp {
                         }
                         _ => None,
                     });
-                    let (text, style) = if let Some(warning) = &menu.warning {
-                        (warning.as_str(), WARN)
-                    } else if let Some(status) = &self.ui.status {
-                        let style =
-                            if matches!(menu.screen, MenuScreen::Models(_) | MenuScreen::Speed) {
-                                DIM
-                            } else {
-                                WARN
-                            };
-                        (status.as_str(), style)
-                    } else {
+                    let (text, style) = notice.unwrap_or_else(|| {
                         let detail = lock
                             .or(context.as_deref())
                             .or_else(|| menu.description(room));
                         (detail.unwrap_or_default(), DIM)
-                    };
-                    let text = if text.is_empty()
-                        && let Some(Choice::Session(target)) = menu.picker.selected().map(|r| &r.id)
-                    {
-                        if matches!(&menu.screen, MenuScreen::Sessions(b) if b.show_path) {
-                            clip_left(&target.path.to_string_lossy(), room)
-                        } else {
-                            let workspace = target.workspace.as_deref().unwrap_or("No workspace");
-                            let rev = format!("Rev {} · ", target.rev.0);
-                            let tail = clip_left(
-                                workspace,
-                                room.saturating_sub(rev.chars().count() as u16),
-                            );
-                            clip(&format!("{rev}{tail}"), room)
+                    });
+                    if description.len() > 1 {
+                        let lines: Vec<_> =
+                            flow(text, room.max(1)).take(description.len()).collect();
+                        let start = description.end - lines.len() as u16;
+                        for (y, range) in (start..description.end).zip(lines) {
+                            if y + 1 == description.end && range.end < text.len() {
+                                frame.put_str(pad + 2, y, &clip(&text[range.start..], room), style);
+                            } else {
+                                frame.put_str(pad + 2, y, &text[range], style);
+                            }
                         }
                     } else {
-                        clip(text, room)
-                    };
-                    frame.put_str(pad + 2, description.start, &text, style);
+                        let text = if text.is_empty()
+                            && let Some(Choice::Session(target)) =
+                                menu.picker.selected().map(|r| &r.id)
+                        {
+                            if matches!(&menu.screen, MenuScreen::Sessions(b) if b.show_path) {
+                                clip_left(&target.path.to_string_lossy(), room)
+                            } else {
+                                let workspace =
+                                    target.workspace.as_deref().unwrap_or("No workspace");
+                                let rev = format!("Rev {} · ", target.rev.0);
+                                let tail = clip_left(
+                                    workspace,
+                                    room.saturating_sub(rev.chars().count() as u16),
+                                );
+                                clip(&format!("{rev}{tail}"), room)
+                            }
+                        } else {
+                            clip(text, room)
+                        };
+                        frame.put_str(pad + 2, description.start, &text, style);
+                    }
                 }
             }
             if let Some(y) = dock.bottom {
@@ -748,7 +763,15 @@ fn paint_filter(frame: &mut Frame, y: u16, menu: &super::commands::Menu) -> bool
     let room = w.saturating_sub(x + 1);
     let text = clip_left(query, room);
     if query.is_empty() {
-        frame.put_str(x, y, &clip(menu.placeholder(), room), DIM);
+        let hint = menu.placeholder();
+        let hint = if matches!(menu.screen, MenuScreen::Settings)
+            && width(hint, room) > usize::from(room)
+        {
+            "Type to filter"
+        } else {
+            hint
+        };
+        frame.put_str(x, y, &clip(hint, room), DIM);
     } else {
         frame.put_str_width(x, y, &text, Style::default(), room);
     }

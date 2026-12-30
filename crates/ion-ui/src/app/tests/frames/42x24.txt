@@ -98,14 +98,13 @@ Model picker 42×24 cursor=Some((1, 16))
 │   262k context
 │──────────────────────────────────────────
 │ Enter select  Ctrl+F favorite  Esc close
-Settings 42×24 cursor=Some((1, 6))
-│
+Settings 42×24 cursor=Some((1, 5))
 │ Clamped the total in cart.py. Both tests
 │ passed.
 │
 │─── Settings (1/15) ──────────────────────
 │
-│ Type to filter · tools display status c…
+│ Type to filter
 │
 │ › Code Mode           [off]  on
 │   Subagents           [off]  on
@@ -119,6 +118,7 @@ Settings 42×24 cursor=Some((1, 6))
 │   Show tokens         [off]  on
 │   Cache hit rate      [off]  on
 │   TTFT                [off]  on
+│
 │
 │   Use Python to combine tool calls
 │──────────────────────────────────────────

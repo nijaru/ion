@@ -201,14 +201,17 @@ impl Space {
             && room > 0;
         let description_rows: u16 = if !describe {
             0
-        } else if let Some(id) = elided
-            && menu.warning.is_none()
-            && !has_status
-        {
-            let max = room.saturating_sub(2).max(1);
-            crate::display::spans(id, detail_room)
-                .take(usize::from(max))
-                .count() as u16
+        } else if matches!(menu.screen, MenuScreen::Settings) {
+            menu.settings_help_rows(detail_room, room)
+        } else if let Some(id) = elided {
+            // A refresh warning must not replace the only distinguishing
+            // portion of an elided model ID when both fit.
+            let notice = u16::from(menu.warning.is_some() || has_status);
+            let max = room.saturating_sub(2).max(1) - notice;
+            notice
+                + crate::display::spans(id, detail_room)
+                    .take(usize::from(max))
+                    .count() as u16
         } else if matches!(
             menu.screen,
             MenuScreen::SearchProviders(_) | MenuScreen::Changes

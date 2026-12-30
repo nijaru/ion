@@ -207,6 +207,26 @@ impl Preference {
 }
 
 impl Menu {
+    // Size against the unfiltered catalog so moving the highlight or typing
+    // a query doesn't move the filter and change the page size.
+    pub(in crate::app) fn settings_help_rows(&self, w: u16, room: u16) -> u16 {
+        let limit = usize::from(room.saturating_sub(3).clamp(1, 5));
+        self.all_rows
+            .iter()
+            .filter_map(|row| {
+                let Choice::Setting(setting) = row.id else {
+                    return None;
+                };
+                Some(
+                    crate::view::flow(setting.description(), w.max(1))
+                        .take(limit)
+                        .count() as u16,
+                )
+            })
+            .max()
+            .unwrap_or(1)
+    }
+
     pub(in crate::app) fn paint_settings(
         &mut self,
         frame: &mut crate::Frame,

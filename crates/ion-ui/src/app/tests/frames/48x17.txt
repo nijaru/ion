@@ -84,7 +84,7 @@ Settings 48×17 cursor=Some((1, 1))
 │   Fullscreen default   [off]  on
 │   Show tokens          [off]  on
 │   Cache hit rate       [off]  on
-│   TTFT                 [off]  on
+│
 │   Use Python to combine tool calls
 │────────────────────────────────────────────────
 │ ↑↓ move  ← off  → on  Enter toggle  Esc close

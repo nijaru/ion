@@ -46,7 +46,7 @@ fn changes_keeps_adjacent_commands_and_revision_on_a_second_phone_hint() {
 
 #[test]
 fn highlighted_model_ids_use_available_width_or_wrap_in_full() {
-    for (w, n) in [(48, 28), (100, 28), (100, 55)] {
+    for (w, n) in [(22, 18), (48, 28), (100, 28), (100, 55)] {
         let mut app = TuiApp::new(w, 20);
         let ids = ["red", "blue"].map(|v| format!("lab/{}-{v}-{}", "a".repeat(n), "b".repeat(n)));
         let rows = ids
@@ -79,6 +79,24 @@ fn highlighted_model_ids_use_available_width_or_wrap_in_full() {
                     .map(|y| row(&frame, y).trim().to_owned())
                     .collect();
                 assert_eq!(&detail, id);
+                app.session.menu.as_mut().unwrap().warning = Some("Refresh failed".into());
+                let layout = app.dock_layout();
+                let frame = app.frame(&layout);
+                let Body::Picker {
+                    mut description, ..
+                } = layout.dock.unwrap().body
+                else {
+                    panic!()
+                };
+                assert_eq!(
+                    row(&frame, description.next_back().unwrap()).trim(),
+                    "Refresh failed"
+                );
+                let shown: String = description
+                    .map(|y| row(&frame, y).trim().to_owned())
+                    .collect();
+                assert_eq!(&shown, id);
+                app.session.menu.as_mut().unwrap().warning = None;
             }
             app.key(Key::Down);
         }
@@ -906,6 +924,39 @@ fn settings_filter_by_section_without_toggling() {
         assert_eq!(menu.picker.len(), count);
         assert_eq!(menu.picker.rows()[0].label, first);
         assert!(app.next_action().is_none());
+    }
+}
+
+#[test]
+fn narrow_settings_explain_the_selected_action_and_launch_locks() {
+    for mode in [Mode::Inline, Mode::Fullscreen] {
+        let mut app = TuiApp::new(22, 18);
+        app.set_mode(mode);
+        app.ui.composer.insert("/settings");
+        app.submit_command(false);
+        let help = |app: &mut TuiApp| {
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let Body::Picker { description, .. } = layout.dock.unwrap().body else {
+                panic!()
+            };
+            description
+                .map(|y| row(&frame, y).trim().to_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .trim()
+                .to_owned()
+        };
+        assert_eq!(help(&mut app), "Code Mode is fixed by launch options");
+        for c in "inline diffs".chars() {
+            app.key(Key::Char(c));
+        }
+        assert_eq!(
+            help(&mut app),
+            "Show edit and write previews. Ctrl+O expands tool output."
+        );
+        app.session.menu.as_mut().unwrap().warning = Some("Settings could not be saved".into());
+        assert_eq!(help(&mut app), "Settings could not be saved");
     }
 }
 

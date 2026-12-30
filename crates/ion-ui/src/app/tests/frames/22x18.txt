@@ -76,7 +76,7 @@ Model picker 22×18 cursor=Some((1, 9))
 │ Enter select    Esc
 Settings 22×18 cursor=Some((1, 1))
 │─── Settings (1/15) ──
-│ Type to filter · to…
+│ Type to filter
 │ › Code Mode  [off]
 │   Subagents  [off]
 │   File sear… [on]
@@ -87,10 +87,10 @@ Settings 22×18 cursor=Some((1, 1))
 │   Show thin… [off]
 │   Fullscree… [off]
 │   Show toke… [off]
-│   Cache hit… [off]
-│   TTFT       [off]
 │
-│   Use Python to com…
+│
+│   Use Python to
+│   combine tool calls
 │──────────────────────
 │ Enter toggle    Esc
 Read-only with unsent work 22×18 cursor=Some((17, 13))
