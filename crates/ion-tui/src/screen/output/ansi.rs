@@ -33,14 +33,13 @@ pub(super) fn interrupted_column(buf: &[u8], entered: usize, w: u16) -> u16 {
         let Some(run) = seq.strip_prefix('[') else {
             break;
         };
-        let Some(end) = run.find(['H', 'J', 'K', 'L', 'm']) else {
+        let Some(end) = run.find(['H', 'G', 'B', 'J', 'K', 'L', 'm']) else {
             break;
         };
-        if run.as_bytes()[end] == b'H' {
-            // position() uses one-based CUP; attributes() emits SGR only.
-            let Some((_, col)) = run[..end].split_once(';') else {
-                break;
-            };
+        if matches!(run.as_bytes()[end], b'H' | b'G') {
+            // CUP and CHA both use one-based columns. A relative return
+            // paint enters each subsequent row at column zero with CUD.
+            let col = run[..end].rsplit(';').next().unwrap_or_default();
             let Ok(col) = col.parse::<u16>() else {
                 break;
             };

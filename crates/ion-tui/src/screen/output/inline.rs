@@ -180,7 +180,10 @@ impl<W: Write> ShadowDiff<W> {
             return Ok(WriteStatus::Drained);
         }
         let (w, h) = self.geometry;
-        let mut next = if self.dock_moved(dock) {
+        let moved = self.dock_moved(dock);
+        let anchored = !dock.lines.is_empty() || self.phase == Phase::PaintingDock;
+        let offset = (!moved && anchored).then(|| self.dock_offset(dock));
+        let mut next = if moved {
             let report = cursor().filter(|&(x, y)| x < w && y < h);
             self.validate_rollback(report);
             let Some(dock) = &self.dock else {
@@ -204,7 +207,17 @@ impl<W: Write> ShadowDiff<W> {
         };
         let mut buf = self.update();
         let start = buf.len();
-        position(&mut buf, 0, next.top)?;
+        if let Some(offset) = offset {
+            // A multiplexer can pull history into a taller viewport before
+            // reporting the new PTY size. The caret moves with the
+            // dock; an absolute jump to the old top would erase the reply.
+            if offset != 0 {
+                write!(buf, "\x1b[{offset}A")?;
+            }
+            buf.push(b'\r');
+        } else {
+            position(&mut buf, 0, next.top)?;
+        }
         buf.extend_from_slice(b"\x1b[J");
         let end = buf.len();
         next.parked = true;
@@ -230,7 +243,7 @@ impl<W: Write> ShadowDiff<W> {
         self.start(buf, None, Some(Surface::Screen), None, Vec::new(), None)
     }
 
-    fn dock_moved(&self, dock: &Dock) -> bool {
+    pub(super) fn dock_moved(&self, dock: &Dock) -> bool {
         dock.position_lost || self.min_height.is_some() || dock.size != self.geometry
     }
 
@@ -348,8 +361,9 @@ impl<W: Write> ShadowDiff<W> {
         let h = self.geometry.1.max(1);
         let rows = rows.min(h);
         let moved = self.dock_moved(dock);
-        if !moved && dock.rows == rows {
+        if !moved && (dock.rows == rows || (dock.parked && rows < dock.rows)) {
             let mut next = dock.clone();
+            next.rows = rows;
             next.parked = false;
             return Ok(next);
         }
@@ -369,15 +383,15 @@ impl<W: Write> ShadowDiff<W> {
         let top = if let Some(y) = cursor_y {
             // Only the emulator knows how many physical rows survived reflow.
             y.saturating_sub(self.dock_offset(dock))
-        } else if matches!(dock.rollback, Some(Rollback::Prose(_))) {
-            // Without a cursor report we know only that the cursor is at
-            // the first cleared line. Make the bottom `rows` safe before
-            // using CUP: a tentative paragraph may have left just one.
+        } else if dock.size.0 != self.geometry.0
+            || matches!(dock.rollback, Some(Rollback::Prose(_)))
+        {
+            // Reflow can push the first cleared line below h - rows, especially
+            // when a parked dock was only partly repainted. Without a cursor
+            // report, reserve from that line before targeting the bottom by CUP.
             for _ in 1..rows {
                 buf.extend_from_slice(b"\r\n");
             }
-            h - rows
-        } else if dock.size.0 != self.geometry.0 {
             h - rows
         } else {
             // Growth cannot undo a shrink that already moved primary rows to history.

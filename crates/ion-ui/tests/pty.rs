@@ -357,7 +357,11 @@ fn inline_resize_clears_old_dock() {
     }
     pty.resize(65, 36);
     let out = pty.until("\x1b[34;11H\x1b[?25h");
-    assert!(out.contains("\x1b[3A\r\x1b[J\x1b[32;1H"));
+    // No cursor report: reserve all five rows from the cleared line before CUP.
+    assert!(
+        out.contains("\x1b[3A\r\x1b[J\r\n\r\n\r\n\r\n\x1b[32;1H"),
+        "{out:?}"
+    );
     pty.send("\x03");
     pty.until("Draft cleared · Ctrl+- to undo");
     pty.send("\x03");
@@ -483,7 +487,10 @@ fn resize_probe_leaves_cursor_shaped_paste_intact() {
     pty.until("\x1b[6n");
     pty.send("\x1b[200~draft\x1b[1;1R");
     let out = pty.until("\x1b[22;2H\x1b[?25h");
-    assert!(out.contains("\x1b[3A\r\x1b[J\x1b[20;1H"));
+    assert!(
+        out.contains("\x1b[3A\r\x1b[J\r\n\r\n\r\n\r\n\x1b[20;1H"),
+        "{out:?}"
+    );
     pty.send("tail\x1b[201~");
     pty.until("[1;1Rtail");
     pty.send("\x03");

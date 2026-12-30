@@ -205,7 +205,7 @@ impl Terminal {
     }
 
     fn csi(&mut self, cmd: u8, args: &str) {
-        if matches!(cmd, b'H' | b'M' | b'L' | b'K' | b'A' | b'J') {
+        if matches!(cmd, b'H' | b'M' | b'L' | b'K' | b'A' | b'B' | b'G' | b'J') {
             self.view.pending_wrap = false;
         }
         match cmd {
@@ -227,6 +227,10 @@ impl Terminal {
                 }
             }
             b'A' => self.view.y = self.view.y.saturating_sub(args.parse().unwrap_or(1)),
+            b'B' => {
+                self.view.y = (self.view.y + args.parse::<usize>().unwrap_or(1)).min(self.h - 1)
+            }
+            b'G' => self.view.x = (args.parse::<usize>().unwrap() - 1).min(self.w - 1),
             b'J' if args == "2" && self.primary.is_some() => {
                 self.view.rows.fill(Line::blank(self.w))
             }

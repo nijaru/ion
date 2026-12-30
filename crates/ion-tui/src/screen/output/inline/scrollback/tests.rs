@@ -427,6 +427,63 @@ fn coalesced_resize_recovers_primary_dock_on_both_surfaces() {
 }
 
 #[test]
+fn history_parks_relative_to_the_caret_before_height_growth_is_reported() {
+    for (painted, rapid) in [(true, false), (false, false), (true, true)] {
+        let mut term = Terminal::new(42, 20);
+        let shell: Vec<_> = (0..23).map(|i| format!("shell-{i:02}")).collect();
+        term.feed(format!("{}\r\n", shell.join("\r\n")).as_bytes());
+        let mut out = start(&term, Some(term.cursor()));
+        publish(&mut out, &["latest command"]);
+        out.paragraph(&[Span::new("latest answer", Style::default())], 0)
+            .unwrap();
+        assert_eq!(out.take_publication(), Some(PublicationStatus::Published));
+        if painted {
+            repaint(&mut out, 4);
+        }
+        term.drain(&mut out);
+
+        // tmux can pull eight rows back into the viewport before the PTY size
+        // changes. Ctrl+R arrives with the old geometry but a relocated caret.
+        term.resize(96, 28);
+        let pulled = term.history.split_off(term.history.len() - 8);
+        term.view.rows.splice(..0, pulled);
+        term.view.rows.truncate(28);
+        term.view.y += 8;
+        out.enter_alt(|| None).unwrap();
+        term.drain(&mut out);
+        if !rapid {
+            out.set_geometry((96, 28));
+        }
+        out.paint(Frame::new(out.geometry.0, out.geometry.1))
+            .unwrap();
+        out.leave_alt(Some(4)).unwrap();
+        term.drain(&mut out);
+        if rapid {
+            repaint(&mut out, 4);
+            term.drain(&mut out);
+            out.set_geometry((96, 28));
+        }
+        out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+        repaint(&mut out, 4);
+        term.drain(&mut out);
+        let rows: Vec<_> = term.lines().filter(|s| !s.is_empty()).collect();
+        let mut expected = shell;
+        expected.extend(
+            [
+                "latest command",
+                "latest answer",
+                "dock",
+                "dock",
+                "dock",
+                "dock",
+            ]
+            .map(String::from),
+        );
+        assert_eq!(rows, expected, "painted={painted}, rapid={rapid}");
+    }
+}
+
+#[test]
 fn sharp_resize_in_history_does_not_publish_the_parked_draft() {
     for dsr in [true, false] {
         let shell: Vec<_> = (0..19).map(|i| format!("shell-{i:02}")).collect();

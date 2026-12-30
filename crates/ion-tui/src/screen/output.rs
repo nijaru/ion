@@ -625,6 +625,31 @@ impl<W: Write> ShadowDiff<W> {
         }
         let (w, h) = frame.size();
         let mut buf = self.update();
+        // A fast round trip through history can finish before the PTY
+        // reports a resize. Leaving mode 1049 restores the primary caret,
+        // not necessarily the old absolute row. Use it for the return paint.
+        let mut restored = self.dock.as_ref().and_then(|dock| {
+            (dock.parked
+                && !dock.position_lost
+                && !self.dock_moved(dock)
+                && matches!(self.surface, Surface::Inline(n) if n <= dock.rows))
+            .then_some(dock.top)
+        });
+        let mut move_cursor = |buf: &mut Vec<u8>, x: u16, y: u16| -> io::Result<()> {
+            let Some(at) = &mut restored else {
+                return position(buf, x, y);
+            };
+            // Complete the row move last so an interrupted write still
+            // belongs to the last fully entered row (see abandon_frame).
+            write!(buf, "\x1b[{}G", u32::from(x) + 1)?;
+            if y > *at {
+                write!(buf, "\x1b[{}B", y - *at)?;
+            } else if y < *at {
+                write!(buf, "\x1b[{}A", *at - y)?;
+            }
+            *at = y;
+            Ok(())
+        };
         let mut splice = None;
         let mut dock = match self.surface {
             Surface::Inline(n) => {
@@ -674,7 +699,7 @@ impl<W: Write> ShadowDiff<W> {
             let mut x = 0;
             let mut at = None;
             let mut move_to = |buf: &mut Vec<u8>, x| -> io::Result<()> {
-                position(buf, x, physical + (y - top))?;
+                move_cursor(buf, x, physical + (y - top))?;
                 if entered == 0 {
                     entered = buf.len();
                 }
@@ -734,7 +759,7 @@ impl<W: Write> ShadowDiff<W> {
         }
         if let Some((x, y)) = frame.cursor() {
             let y = physical + y.saturating_sub(top);
-            position(&mut buf, x, y)?;
+            move_cursor(&mut buf, x, y)?;
             if let Some(dock) = &mut dock {
                 dock.cursor = y;
                 dock.x = x;
@@ -744,7 +769,7 @@ impl<W: Write> ShadowDiff<W> {
         } else if let Some(dock) = &mut dock {
             dock.cursor = physical + dock.rows.saturating_sub(1);
             dock.x = 0;
-            position(&mut buf, 0, dock.cursor)?;
+            move_cursor(&mut buf, 0, dock.cursor)?;
             dock.cursor_at = buf.len();
         }
         buf.extend_from_slice(b"\x1b[?7h");

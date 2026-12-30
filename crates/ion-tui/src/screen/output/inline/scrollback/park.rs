@@ -98,9 +98,11 @@ fn blocked_transcript_row_preserves_shell_and_retries_once_after_reflow() {
 fn blocked_stream_frame_replaces_the_old_dock_without_overwriting_shell_rows() {
     for (w, h) in [(24, 24), (80, 5), (24, 5)] {
         for probe in [false, true] {
-            for cut in 1.. {
-                if !interrupt_stream(w, h, probe, cut) {
-                    break;
+            for returning in [false, true] {
+                for cut in 1.. {
+                    if !interrupt_stream(w, h, probe, returning, cut) {
+                        break;
+                    }
                 }
             }
         }
@@ -108,7 +110,7 @@ fn blocked_stream_frame_replaces_the_old_dock_without_overwriting_shell_rows() {
 }
 
 // Returns false once the entire frame fits before the cut.
-fn interrupt_stream(w: u16, h: u16, probe: bool, cut: usize) -> bool {
+fn interrupt_stream(w: u16, h: u16, probe: bool, returning: bool, cut: usize) -> bool {
     let mut term = Terminal::new(80, 24);
     term.feed(b"012345678901234567890123456789\r\nother-shell-row\r\n");
     let mut out = ShadowDiff::new(Writer {
@@ -121,6 +123,12 @@ fn interrupt_stream(w: u16, h: u16, probe: bool, cut: usize) -> bool {
     repaint(&mut out, 4);
     term.feed(&std::mem::take(&mut out.out.buf));
 
+    if returning {
+        out.enter_alt(|| None).unwrap();
+        out.paint(crate::Frame::new(80, 24)).unwrap();
+        out.leave_alt(Some(4)).unwrap();
+        term.feed(&std::mem::take(&mut out.out.buf));
+    }
     let mut frame = crate::Frame::new(80, 24);
     // Exercise one and two reflow boundaries. Keep the whole old dock visible:
     // fragments already pushed into native scrollback can't be erased.
@@ -152,13 +160,16 @@ fn interrupt_stream(w: u16, h: u16, probe: bool, cut: usize) -> bool {
     assert_eq!(
         term.lines().nth(shell_end).unwrap(),
         "other-shell-row",
-        "cut {cut}"
+        "{w}x{h} probe={probe} returning={returning} cut {cut}: {:?}",
+        term.lines().collect::<Vec<_>>()
     );
     let (x, y) = term.cursor();
     assert_eq!(x, 5);
     assert_eq!(super::line(&term.view.rows[y as usize]), "draft");
     assert_eq!(super::line(&term.view.rows[y as usize - 2]), "new stream");
-    if probe || w == 80 {
+    // A parked dock can still be entirely blank. Without a cursor report,
+    // growth or shrink may leave slack when we reserve its replacement.
+    if probe || (!returning && w == 80) {
         assert_eq!(
             term.lines().nth(shell_end + 1).unwrap(),
             "new stream",
@@ -183,9 +194,9 @@ fn resize_during_any_unfinished_park_leaves_shell_rows_intact() {
         .map(|s| std::str::from_utf8(s).unwrap())
         .chain(["other-shell-row"])
         .collect();
-    let cup = b"\x1b[3;1H";
+    let to_top = b"\x1b[2A\r";
     let erase = b"\x1b[J";
-    for n in 1..BEGIN.len() + cup.len() + erase.len() {
+    for n in 1..BEGIN.len() + to_top.len() + erase.len() {
         let mut term = Terminal::new(80, 24);
         term.feed(format!("{shell}\r\nother-shell-row\r\n").as_bytes());
         let mut out = ShadowDiff::new(Writer {
@@ -199,6 +210,7 @@ fn resize_during_any_unfinished_park_leaves_shell_rows_intact() {
         term.feed(&std::mem::take(&mut out.out.buf));
         out.out.allowance = n;
         assert_eq!(out.enter_alt(|| None).unwrap(), WriteStatus::Accepted);
+        feed_prefix(&mut term, &mut out.out.buf);
 
         term.resize(24, 24);
         out.set_geometry((24, 24));

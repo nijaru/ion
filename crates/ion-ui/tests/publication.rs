@@ -120,7 +120,11 @@ fn resize_retries_only_undelimited_rows_with_a_known_anchor() {
         if width == 22 && !accept_lf {
             assert!(!rest.contains("A\r\x1b[J"), "{rest:?}");
         } else if width == 22 {
-            assert_eq!(rest.matches('\n').count(), 2);
+            // The unprobed resize reserves four more rows from the cleared
+            // anchor between the two publication delimiters.
+            let (first, second) = rest.split_once("\x1b[J\r\n\r\n\r\n\r\n").unwrap();
+            assert_eq!(first.matches('\n').count(), 1);
+            assert_eq!(second.matches('\n').count(), 1);
         }
     }
 }
