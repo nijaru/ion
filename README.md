@@ -28,10 +28,10 @@ git diff | ion -p --read-only "Review these unstaged changes"
 ion -p --tools +grep,-bash --thinking high --compaction-hints "Trace the request path"
 ```
 
-When stdout is a terminal, Ion opens the TUI and submits any initial prompt.
-`-p` (`--print`) or redirected stdout prints the answer and exits. In print mode,
-Ion runs positional prompts in order in one session, stopping at the first
-unsuccessful turn. Piped stdin precedes the first prompt or serves as the whole
+With terminal stdout, a positional prompt starts an interactive session.
+`-p` (`--print`), `--prompt TEXT` or redirected stdout selects print mode.
+Pass multiple positional prompts with `-p` or repeat `--prompt` to run turns
+in order in one session. Ion stops at the first unsuccessful turn. Piped stdin precedes the first prompt or serves as the whole
 prompt. Use `--` before a prompt that starts with a hyphen or matches a subcommand.
 
 ## Interactive TUI
@@ -39,7 +39,7 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | Key or command | Action |
 | --- | --- |
 | `Enter` | Send the draft. During a turn, queue steering until the next model or tool-batch boundary. |
-| `Alt+Enter` | Queue a follow-up for after the turn finishes. The queue shows steering first, then follow-ups. |
+| `Alt+Enter` | Queue a follow-up for after the turn succeeds. The queue shows steering first, then follow-ups. |
 | `Alt+↑` | Restore all queued steering, then follow-ups, above the current draft (`Option+↑` on macOS). Queued messages live in memory only. Once claimed, steering leaves the queue and can no longer be recalled. |
 | `Esc` | Dismiss suggestions first, then stop the current turn or shell command. When idle, dismiss a warning. |
 | `Esc` twice | When idle with an empty draft, choose a prompt or steering message to edit in a new branch. Prompts run oldest to newest with the latest selected. The branch starts before the selected turn and opens the prompt in the editor. File changes aren’t undone. |
@@ -69,7 +69,10 @@ Stopping restores unsent steering and follow-ups above your draft immediately.
 `Accepted:` marks committed steering waiting for tool results. You can't
 recall it with `Alt+↑`. While `Stopping` shows elapsed time, you can edit
 but not send. `Finishing…` means the turn settled but the task hasn't
-returned yet. Idle shortcuts stay disabled until it returns.
+returned yet. During that interval, `Alt+Enter` still depends on success:
+if the task stops or fails, Ion restores the follow-up for editing. With
+no queued prompts, ordinary `Enter` can start a separate retry once the
+task returns. Idle shortcuts stay disabled until then.
 
 If a bracketed paste stalls, wait for `Receiving paste…` and press `Ctrl+C`
 to discard it. This doesn't stop a running turn. Ion also discards pastes
@@ -523,9 +526,9 @@ Ion runs one conversation per terminal. Finish the turn or stop it with
 A successful switch releases the previous journal. If the new session can't
 open, buffered text stays editable instead of running in the wrong workspace.
 
-Drafts and unsent follow-ups stay in memory with their saved journal until
-you return or quit. Finish or clear the draft before switching if the picker
-can't list the journal or its saved workspace is unavailable, even if you
+Drafts, cut text and unsent follow-ups stay in memory with their saved
+journal until you return or quit. Finish or clear the draft before switching
+if the picker can’t list the journal or its saved workspace is unavailable, even if you
 opened it with `--cwd`. Empty journals need a name to appear in the picker.
 Ion asks before discarding a memory-only conversation.
 
@@ -953,7 +956,7 @@ IDs returned by your peer; `thought_level` depends on the selected model.
 ```sh
 ion acp connect --list-options -- agy acp
 ion acp connect --set model=MODEL_ID --list-options -- agy acp
-ion acp connect --set model=MODEL_ID --set thought_level=LEVEL_ID \\
+ion acp connect --set model=MODEL_ID --set thought_level=LEVEL_ID \
   --prompt "Review the current diff" -- agy acp
 ```
 
@@ -1045,10 +1048,11 @@ workspace tools require a native host. See the [architecture guide](docs/archite
 
 ## Checks
 
-The smoke check verifies the starting failure in the disposable cart project offline. Use the [terminal walkthrough](docs/terminal-walkthrough.md) for live coding, interruption, resume and exploratory checks. It never runs inference automatically.
+Install `cargo-audit` for the dependency check (see [CI](.github/workflows/ci.yml)). The smoke check verifies the starting failure in the disposable cart project offline. Use the [terminal walkthrough](docs/terminal-walkthrough.md) for live coding, interruption, resume and exploratory checks. It never runs inference automatically.
 
 ```sh
 cargo fmt --all -- --check
+cargo audit --file Cargo.lock
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace
 cargo test --locked --workspace --all-features

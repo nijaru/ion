@@ -86,9 +86,8 @@ impl TuiApp {
         self.save_switch_draft();
         let mut editor = std::mem::take(&mut self.ui.composer);
         if let Some(binding) = current.history_binding() {
-            // Keep edits, undo and refused input, never the workspace recall list
-            // when persistent input history is active. When persistence is off,
-            // retain accepted command/template recall in memory for this session.
+            // A blank editor can still own cut text. Park it with the journal,
+            // but reload persistent workspace recall from its own store.
             if editor.park_history(keep_commands) {
                 self.ui.drafts.insert(binding, editor);
             }

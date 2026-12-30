@@ -34,11 +34,11 @@ Check for two actual nested reads, not just a claim. Inspect the file with `!cat
 
 Run `!echo started; sleep 15; echo finished`. Press `Esc` after `started`. Verify the command settles and its output never includes a standalone `finished` line. Type a multiline draft, narrow the tab, then widen it and delete the draft. Check the cursor, reclaimed rows and last visible reply. Repeat in fullscreen with `F10`.
 
-Quit with `/quit` and answer `y` to reopen. Check the resume command printed on exit. The walkthrough reopens the same disposable journal. Confirm that the failed test, later fix and successful check are distinguishable, and that no commands run again. Then ask:
+Quit with `/quit` and answer `y` to reopen. Use the script’s prompt, not the printed `ion --session` command: the command identifies the journal but omits the isolated environment, workspace-write restriction and tool allowlist. Confirm that the failed test, later fix and successful check are distinguishable, and that no commands run again. Then ask:
 
 > Without changing files, check whether the example in CHECK.md agrees with the implementation. Give the input, expected result and actual result in a small table.
 
-For a longer run, use `/compact` before that last question. To check queueing, send a follow-up with `Alt+Enter` while the model is working. Confirm it runs once after the current turn. Quit and answer `n` to finish. Unless retained, the fixture and journal are deleted.
+For a longer run, use `/compact` before that last question. To check queueing, send a follow-up with `Alt+Enter` while the model is working. Confirm it runs once after a successful turn. In a separate run, stop the turn and check that the follow-up returns to the draft instead of running. Quit and answer `n` to finish. Unless retained, the fixture and journal are deleted.
 
 ## Interaction checks
 

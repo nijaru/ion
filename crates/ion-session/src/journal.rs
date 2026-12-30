@@ -131,7 +131,8 @@ pub struct AgentBinding {
     pub external_session_id: String,
 }
 
-/// Present only for tools executed by Ion, even if the result has no evidence.
+/// Marks an Ion-managed occurrence on both intent and result. An intent can
+/// survive a lost commit acknowledgement even if dispatch never happened.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentExecution {
     #[serde(default, skip_serializing_if = "ToolEvidence::is_empty")]
@@ -140,7 +141,8 @@ pub struct AgentExecution {
     pub images: Vec<ImageData>,
 }
 
-/// Observations only. These can never grant dispatch or publication authority.
+/// Peer observations and Ion-managed tool transitions. A peer report alone
+/// cannot authorize a local call or establish publication.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentUpdate {

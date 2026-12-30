@@ -723,8 +723,6 @@ impl TuiApp {
                 .following_window(items, &self.session.live_rows, h)
                 .is_some()
         {
-            // Only keep a pinned live-tail anchor when following mode would
-            // otherwise snap back to a prioritized concurrent-tool window.
             self.session
                 .viewport
                 .set_anchor(Some(crate::view::Anchor::LiveTail { row: live - h }));

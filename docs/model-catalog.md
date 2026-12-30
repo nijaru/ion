@@ -1,8 +1,8 @@
 # Built-in model catalog
 
-Ion ships a reviewed subset of chat models. The picker shows built-in and saved
-models immediately, without contacting built-in cloud providers. A catalog entry
-doesn't establish that an account has access to the model.
+The picker initially shows saved routes and ready built-in models. Search or
+select a provider to include unconfigured built-ins. Ion doesn't contact cloud
+providers to list built-ins. A catalog entry doesn't prove account access.
 
 A context window is a token limit, not an HTTP request size limit. A provider or
 proxy can reject a request containing large images even when the token estimate
@@ -20,8 +20,9 @@ is a fallback for offline use. Selecting the model again after a refresh updates
 that limit. An explicit `context_window` always wins. If an older Ion version
 saved a discovered limit as `context_window`, remove that field to resume updates.
 
-If one provider uses both protocols at the same base, the list alone can't tell
-Ion which protocol a new model supports. Bind that model explicitly with `ion use`.
+If a provider has multiple connections, discovery alone may not identify the
+right one for a new model. Use `ion use PROVIDER MODEL --endpoint URL` and
+specify `--wire`, `--api-key-env` and `--chat-token-field` as needed.
 
 ## Updating the snapshot
 
@@ -61,6 +62,6 @@ budget and Codex has separate limits. Prices are estimates at standard rates;
 long-context tiers, subscriptions and negotiated discounts can differ.
 
 Run `cargo test --locked -p ion-harness --test config` and
-`cargo test --locked -p ion --test cli terminal::model` after an update.
+`cargo test --locked -p ion --test cli -- terminal::model terminal::routes` after an update.
 Check ambiguity across providers as well as sorting, default selection and
 saved overrides. These checks use fixtures, not live accounts.

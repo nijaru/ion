@@ -26,8 +26,8 @@ impl<'a> ToolSurface<'a> {
         self.active.spec(name).is_some()
     }
 
-    /// Compaction controls the enclosing turn. This restriction also applies
-    /// to callers that invoke by name without consulting discovery.
+    /// Compaction and structured replies control the enclosing turn. Require
+    /// direct calls even when the caller bypasses discovery.
     pub(crate) fn direct_only(self, name: &str) -> bool {
         matches!(name, "compact" | "reply")
     }

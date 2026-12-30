@@ -221,8 +221,8 @@ store verifies and copies the settled prefix, publishing fork and delegation
 origins atomically under one writer lease. Both origins must identify the
 same parent, and the delegation occurrence must follow the prefix. Prior
 calls remain history, not live receipts, scratch state or tool grants.
-SDK hosts must supply defaults or an explicit tool selection. Parent-only
-tools cannot be selected.
+Without host defaults or an explicit selection, SDK children receive no
+parent tools. Parent-only tools cannot be selected.
 
 Saved children share a `.ion-children/` directory beside the root journal. Inspection can read them, but root resume cannot take over a delegated journal. Child creation records the parent session and originating tool occurrence in the child journal. `ion inspect PARENT --children` reads those origins on demand. Even if the process dies before the parent records a result, the link survives without a second write or index. The listing is not a snapshot across journals or a record of subsequent resumes.
 
@@ -262,7 +262,9 @@ published an edit. The child's result owns its diff. Only the published prefix
 counts toward the retained diff and its truncation marker. A process receipt can
 carry a command ID, exit code and diagnostic independently of the model's
 output budget. Only the open session's command table accepts controls.
-Stopping does not consume the result or prove that the process exited.
+A terminal stop request leaves the result available for collection. A model’s
+`bash` stop call can collect and consume the final result if the command
+settles during the wait. `StopRequested` alone does not prove exit.
 
 On Unix, discovery reconciles directory entries with a disposable header
 catalog. Nonempty WALs bypass it. The selected journal must still match
@@ -280,9 +282,10 @@ then closes the old actor and retires its resources before accepting more
 input. If opening fails, buffered confirmations cannot dispatch work in the
 old session.
 
-Only drafts stay in memory between visits. They are keyed by the journal
-binding, not just the session ID: a copy must not inherit the original’s
-unsent input. A memory-only conversation has no binding and requires
+Ion parks [editor state](../crates/ion-ui/src/app/terminal/switch.rs), not a
+running session. Drafts, undo, cut text and unsaved recall stay in memory,
+keyed by the journal binding. A copy with the same session ID must not
+inherit that state. A memory-only conversation has no binding and requires
 explicit confirmation to discard.
 
 Child process credential exclusions only grow across the host, including

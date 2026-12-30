@@ -7,13 +7,14 @@ enable and restrict tools.
 
 ## Managed Bash commands
 
-For successful commands run without `yield_ms`, Ion returns up to 16 KiB
-of output to the model when a complete log is available. Larger results
+For successful commands with a complete log, including managed commands,
+Ion returns up to 16 KiB of output to the model. Larger results
 include a path to the full log when space permits. Read the relevant
 lines there rather than repeating the command.
 
-The model’s `bash` tool normally waits for exit. Set `yield_ms` to limit the wait
-(capped at 60 seconds per call), not the runtime. If work continues, Ion returns
+Without `yield_ms`, `bash` supplies EOF on stdin and waits for exit. Setting
+`yield_ms` keeps stdin open and limits the wait (up to 60 seconds per call),
+not the runtime. Send `stdin: ""` to close the pipe. If work continues, Ion returns
 a command ID and the latest output. The model can use
 that ID across turns to poll, wait, write to stdin, close stdin or request a
 stop. `Yielded` and `StopRequested` describe what happened at the time of
@@ -93,7 +94,8 @@ for later scripts in the same session. `load("paths")` returns a copy or
 `None` if absent. Store `None` to delete a key. The limit is 128 keys and
 128 KiB total. A failed script discards its scratchpad changes, **not** any
 tool effects. Saved sessions keep the values across reopen and compaction.
-Forks inherit the values at the cut. New sessions and children start empty.
+Ordinary session forks inherit values at the cut. New sessions and delegated
+children, including `fork: true` children, start empty.
 Values are in the journal; don't use this for secrets.
 
 ## Delegation
@@ -123,21 +125,21 @@ worktrees for concurrent edits; children share the filesystem.
   different route uses its own default. Switching `model` on `resume` without
   `thinking` resets effort to the new model's default.
 - A new child gets active read-only tools and `message` if enabled. If none
-  are active, specify tools. An explicit list replaces the defaults; `[]` means reasoning
-  only. Shell and write access always require explicit selection.
+  are active, it starts without parent tools. An explicit list replaces the
+  defaults; `[]` selects no parent tools. Shell and writes require explicit selection.
 - Pass an object JSON Schema in `schema` (up to 16 KiB) for structured output.
-  The child receives a direct `reply` tool—even with `tools: []`—whose
-  validated object is returned as `reply` once the batch settles cleanly.
-  Finishing without calling `reply` fails with the child's `resume` ID;
-  unknown sibling effects and pending steering are preserved rather than
-  masked. Repeat `schema` on a follow-up.
+  Even with `tools: []`, the child must call its direct `reply` tool. A missing
+  reply fails the delegation. If the validated object exceeds the report
+  budget, Ion returns an incomplete report without `reply`, never partial JSON.
+  Repeat `schema` on a follow-up.
 - The parent receives the final answer, not the child's tool-round narration.
   An incomplete report includes a reason and may contain partial work. Check
   effects before retrying. A clipped preview is distinct from an unfinished turn.
 - If settlement is uncertain, use the reported session ID for inspection,
   not as a resume instruction. Check the journal and any external effects
   before retrying. Use `ion inspect ID` for managed sessions.
-- Other saved reports include a `resume` ID for follow-ups from the same parent.
+- Use a returned `resume` ID for follow-ups from the same parent. Background
+  failures may not include one.
   Resuming inherits the child's saved model and workspace when omitted. Without
   an explicit tool list, resuming keeps previously selected tools that are
   still active and in the default child set (never implicitly restoring shell

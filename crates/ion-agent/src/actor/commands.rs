@@ -96,7 +96,8 @@ impl Table {
         let mut live = 0;
         let mut ids = Vec::new();
         for (id, cmd) in &self.entries {
-            // collect holds this lock while waiting; count busy slots conservatively.
+            // A collector holds the command’s task lock while waiting.
+            // Count that slot as active until its state is observable.
             let finished = cmd.state() == CommandState::Finished;
             if !finished {
                 live += 1;
