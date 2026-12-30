@@ -141,7 +141,28 @@ pub(super) fn observed(records: &[Record]) -> impl Iterator<Item = Observation<'
                 else {
                     return None;
                 };
-                let (name, wrapper) = assistant(*parent, source(*parent)?)?;
+                // Every wrapper must opt in. Attribute the verdict to the visible
+                // assistant call, never to a private intermediate command.
+                let mut root = *parent;
+                while let Entry::ChildToolIntent {
+                    parent,
+                    tool,
+                    args,
+                    facts,
+                    ..
+                } = source(root)?
+                {
+                    if parent.seq >= root.seq
+                        || !matches!(
+                            ToolFacts::observation(facts.as_deref(), tool, args, true).as_ref(),
+                            ToolFacts::Group
+                        )
+                    {
+                        return None;
+                    }
+                    root = *parent;
+                }
+                let (name, wrapper) = assistant(root, source(root)?)?;
                 if !matches!(wrapper.as_ref(), ToolFacts::Group) {
                     return None;
                 }

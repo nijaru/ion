@@ -32,7 +32,7 @@ pub enum ToolFacts {
         /// Safe to show in operator history; never includes input data.
         operator_label: String,
     },
-    /// Include direct children's verdicts, but not their commands or output.
+    /// Include children's verdicts through consecutive groups, never their commands or output.
     Group,
 }
 

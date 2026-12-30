@@ -139,6 +139,7 @@ fn index_record(rec: Cow<'_, Record>) -> Option<Record> {
                 ToolFacts::Command(_) | ToolFacts::Control { .. } => {
                     ToolFacts::Command(String::new())
                 }
+                ToolFacts::Group => ToolFacts::Group,
                 _ => ToolFacts::Other,
             };
             Entry::ChildToolIntent {

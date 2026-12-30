@@ -324,17 +324,34 @@ async fn script_evidence_matches_the_full_journal_without_revealing_private_call
     let script = fn_tool(
         spec("wrapper"),
         |args: Value, ctx: ToolContext| async move {
-            ctx.invoke_tool(
-                "edit",
-                json!({
-                    "destination":args["path"], "body":RAW
-                }),
-            )
-            .await?;
+            ctx.invoke_tool("inner", args).await?;
+            ctx.invoke_tool("inner", json!({"path":"opaque"})).await?;
             Ok(ToolOutput::default())
         },
     )
     .with_facts(|_| ToolFacts::Group);
+    let check = fn_tool(spec("check"), |_: Value, _| async {
+        Err(ToolError::InvalidArgs(RAW.into()))
+    })
+    .with_facts(|_| ToolFacts::Command(REASON.into()));
+    let inner = fn_tool(spec("inner"), |args: Value, ctx: ToolContext| async move {
+        let _ = ctx.invoke_tool("check", json!({})).await;
+        ctx.invoke_tool(
+            "edit",
+            json!({
+                "destination":args["path"], "body":RAW
+            }),
+        )
+        .await?;
+        Ok(ToolOutput::default())
+    })
+    .with_facts(|args| {
+        if args["path"] == "opaque" {
+            ToolFacts::Other
+        } else {
+            ToolFacts::Group
+        }
+    });
     let edit = fn_tool(spec("edit"), |args: Value, _| async move {
         Ok(ToolOutput {
             evidence: ion_session::ToolEvidence::publication(vec![
@@ -351,18 +368,26 @@ async fn script_evidence_matches_the_full_journal_without_revealing_private_call
             "extra".into(),
         ])
     });
-    let rt = Runtime::builder(
-        ScriptedProvider::new([
-            calls(vec![call("batch", "wrapper", json!({"path":"main"}))]),
-            say("finished"),
-            say("summary"),
-        ]),
-        model(),
-    )
-    .tools(vec![Arc::new(script), Arc::new(edit)])
-    .build()
-    .unwrap();
-    let s = rt.open_memory().await.unwrap();
+    let provider = Arc::new(ScriptedProvider::new([
+        calls(vec![call("batch", "wrapper", json!({"path":"main"}))]),
+        say("finished"),
+        say("summary"),
+        say("continued"),
+        say("summary two"),
+        say("reopened"),
+    ]));
+    let rt = Runtime::builder(provider.clone(), model())
+        .tools(vec![
+            Arc::new(script),
+            Arc::new(inner),
+            Arc::new(edit),
+            Arc::new(check),
+        ])
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested.db");
+    let s = rt.open_or_create(&path).await.unwrap();
     s.run_tool(OperatorCall {
         tool: "wrapper".into(),
         args: json!({"path":PRIVATE}),
@@ -382,9 +407,11 @@ async fn script_evidence_matches_the_full_journal_without_revealing_private_call
     };
     let plan = ion_session::prepare_compaction_prefix(&records, &cfg, None).unwrap();
     assert_eq!(plan.files.modified, ["main", "extra"]);
-    assert_eq!(plan.recent.len(), 1);
-    assert_eq!(plan.recent[0].target, "main");
-    assert!(plan.recent[0].excerpt.is_empty());
+    assert_eq!(plan.recent.len(), 2);
+    assert_eq!(plan.recent[0].target, "wrapper");
+    assert_eq!(plan.recent[0].status, ToolStatus::Error);
+    assert_eq!(plan.recent[1].target, "main");
+    assert!(plan.recent.iter().all(|note| note.excerpt.is_empty()));
     assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
     let page = s.page(Seq(0), 64).await.unwrap();
     let Entry::Compaction { files, recent, .. } = &page.last().unwrap().entry else {
@@ -392,6 +419,24 @@ async fn script_evidence_matches_the_full_journal_without_revealing_private_call
     };
     assert_eq!(*files, plan.files);
     assert_eq!(*recent, plan.recent);
+    s.prompt("continue").await.unwrap();
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    s.close().await.unwrap();
+
+    let s = rt.open_or_create(&path).await.unwrap();
+    let page = s.page(Seq(0), 128).await.unwrap();
+    let Entry::Compaction { files, recent, .. } = &page.last().unwrap().entry else {
+        panic!()
+    };
+    assert_eq!(*files, plan.files);
+    assert_eq!(*recent, plan.recent);
+    s.prompt("check retained evidence").await.unwrap();
+    let requests = provider.requests();
+    let messages = serde_json::to_string(&requests.last().unwrap().messages).unwrap();
+    assert!(messages.contains("main") && messages.contains("extra"));
+    for hidden in [PRIVATE, RAW, REASON, "opaque"] {
+        assert!(!messages.contains(hidden), "{hidden}");
+    }
     s.close().await.unwrap();
 }
 
