@@ -401,8 +401,9 @@ async fn wait_for_turn_end(dir: &Dir, id: &Value) {
     let path = dir.0.join(id.as_str().unwrap()).join("journal.db");
     let db = SqliteHistory::open(path).unwrap();
     timeout(DEADLINE, async {
-        // Read each commit once. Refolding the entire active batch on every
-        // poll competes with the writer and can trip the stdout deadline.
+        // Read each commit once and bound the polling rate. A yield-only
+        // loop repeatedly opens SQLite snapshots while stdout is deliberately
+        // stalled, competing with the writer against its two-second deadline.
         let mut after = ion_session::Seq(0);
         loop {
             for rec in db.page(after, 128).unwrap() {
@@ -411,7 +412,7 @@ async fn wait_for_turn_end(dir: &Dir, id: &Value) {
                 }
                 after = rec.seq;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
