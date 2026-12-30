@@ -259,25 +259,38 @@ pub fn project_pruned(
     cfg: &ContextConfig,
     envelope: usize,
 ) -> Option<(Entry, ProjectedContext)> {
-    project_pruned_with(records, attempt, target, cfg, envelope, |_| Some(envelope))
+    let budget = RetryBudget {
+        attempt,
+        original_bytes: estimate_with_recent(records, target, cfg.keep_recent_turns, envelope),
+    };
+    project_pruned_with(records, budget, target, cfg, |_| Some(envelope))
+}
+
+/// A cut must shrink the original input, even if settings changed during inference.
+#[derive(Clone, Copy)]
+pub struct RetryBudget {
+    pub attempt: AttemptId,
+    pub original_bytes: usize,
 }
 
 /// Size the retry with inline history anchored to the answers actually emitted
-/// by the proposed cut. The rejected request still uses its original envelope.
+/// by the proposed cut.
 pub fn project_pruned_with(
     records: &[Record],
-    attempt: AttemptId,
+    budget: RetryBudget,
     target: &ReplaySource,
     cfg: &ContextConfig,
-    envelope: usize,
     retry_envelope: impl FnOnce(&[Seq]) -> Option<usize>,
 ) -> Option<(Entry, ProjectedContext)> {
-    let (entry, view) = pruned_view(records, attempt, target, cfg, latest_compaction(records))?;
-    // A later cut may only clip results already shortened by a committed cut.
-    // Retry only if it improves on what the model would see now.
+    let (entry, view) = pruned_view(
+        records,
+        budget.attempt,
+        target,
+        cfg,
+        latest_compaction(records),
+    )?;
     let bytes = size(&view.messages).saturating_add(retry_envelope(&view.answers)?);
-    let current = estimate_with_recent(records, target, cfg.keep_recent_turns, envelope);
-    (bytes < current).then(|| (entry, finish_sized(view, cfg, bytes)))
+    (bytes < budget.original_bytes).then(|| (entry, finish_sized(view, cfg, bytes)))
 }
 
 fn pruned_view<'a>(

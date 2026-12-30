@@ -9,9 +9,16 @@ pub struct Envelope {
     pub req: Request,
     pub change: Option<ContextChange>,
     history: Option<(Arc<History>, Arc<ModelContext>)>,
+    native: bool,
 }
 
 impl Envelope {
+    pub fn enable_native(&mut self, records: &[Record]) {
+        // A split can remove the only inline change that disqualified a window.
+        self.native = true;
+        self.req.native_summary = super::native_summary(records, &self.source, &self.req);
+    }
+
     pub(super) fn rebase(&mut self, records: &[Record], answers: &[Seq]) -> Option<usize> {
         let Some((timeline, previous)) = &self.history else {
             return Some(self.bytes());
@@ -21,11 +28,10 @@ impl Envelope {
             None => (**previous).clone(),
         };
         let active = timeline.rebuild(answers.iter().copied());
-        let mut req = active.request(ctx, self.req.session_id.clone()?, self.change.is_some());
-        if self.req.native_summary.is_some() {
-            req.native_summary = super::native_summary(records, &self.source, &req);
+        self.req = active.request(ctx, self.req.session_id.clone()?, self.change.is_some());
+        if self.native {
+            self.enable_native(records);
         }
-        self.req = req;
         Some(self.bytes())
     }
 
@@ -353,6 +359,7 @@ impl Timeline {
             req,
             change,
             history,
+            native: false,
         })
     }
 }

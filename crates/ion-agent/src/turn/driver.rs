@@ -5,11 +5,11 @@ use super::{
     owner::{Disposition, Owner, Pending, Update},
 };
 use ion_ai::{CacheRetention, Request, StopReason, WireError};
-use ion_session::{AttemptId, TurnId, WallMs};
+use ion_session::{AttemptId, TurnId, WallMs, context::RetryBudget};
 
 pub enum Summary {
     BeforeModel(Option<String>),
-    Overflow(AttemptId),
+    Overflow(RetryBudget),
 }
 
 pub enum SummaryResult {
@@ -85,7 +85,7 @@ pub trait Host {
         Ok(())
     }
     async fn project(&mut self) -> Result<Projection, Self::Error>;
-    async fn prune(&mut self, _id: AttemptId) -> Result<Option<Projection>, Self::Error> {
+    async fn prune(&mut self, _budget: RetryBudget) -> Result<Option<Projection>, Self::Error> {
         Ok(None)
     }
     async fn summarize(&mut self, _mode: Summary) -> Result<SummaryResult, Self::Error> {
@@ -213,8 +213,13 @@ async fn prepare<H: Host>(
     };
     match host.summarize(Summary::BeforeModel(instructions)).await? {
         SummaryResult::Skipped => {
-            if original.as_ref().is_some_and(|ctx| ctx.split)
-                && let Some(pruned) = host.prune(attempt.id).await?
+            if let Some(ctx) = original.as_ref().filter(|ctx| ctx.split)
+                && let Some(pruned) = host
+                    .prune(RetryBudget {
+                        attempt: attempt.id,
+                        original_bytes: ctx.input_bytes,
+                    })
+                    .await?
             {
                 return Ok(Some(pruned));
             }
@@ -257,6 +262,7 @@ async fn infer<H: Host>(
             source,
             change,
             room,
+            input_bytes,
             hint,
             pruned,
             ..
@@ -326,12 +332,16 @@ async fn infer<H: Host>(
             Err(WireError::ContextOverflow(_)) if config.compact && !overflow_retried => {
                 overflow_retried = true;
                 host.clear_live(attempt.turn).await?;
-                let summary = host.summarize(Summary::Overflow(attempt.id)).await?;
+                let budget = RetryBudget {
+                    attempt: attempt.id,
+                    original_bytes: input_bytes,
+                };
+                let summary = host.summarize(Summary::Overflow(budget)).await?;
                 if host.cancelled() {
                     return Ok(out);
                 }
                 if !matches!(summary, SummaryResult::Saved) {
-                    projection = host.prune(attempt.id).await?;
+                    projection = host.prune(budget).await?;
                     if projection.is_none() {
                         return Ok(out);
                     }

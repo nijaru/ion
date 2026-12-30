@@ -2,7 +2,8 @@ use std::borrow::Cow;
 
 use ion_ai::{ModelContext, ReplaySource};
 use ion_session::{
-    AttemptId, ContextConfig, Entry, MachineError, Record, Seq, context::fit_checkpoint,
+    AttemptId, ContextConfig, Entry, MachineError, Record, Seq,
+    context::{RetryBudget, fit_checkpoint},
 };
 
 use crate::turn::attempt_context;
@@ -43,7 +44,7 @@ impl<'a> Budget<'a> {
         s: &'a Owner,
         desired: ModelContext,
         profile: &'a RuntimeProfile,
-        overflow: Option<AttemptId>,
+        overflow: Option<RetryBudget>,
     ) -> Result<Self, RuntimeError> {
         let (head, mut env) = s.envelope(desired, profile)?;
         let cfg = &profile.context;
@@ -59,28 +60,17 @@ impl<'a> Budget<'a> {
             None if overflow.is_some() => return Err(MachineError::NoActiveTurn.into()),
             None => Cow::Borrowed(s.context()),
         };
-        // Compare the rejected request (with its full history) to a fresh
-        // checkpoint. A retry must shrink even if the original fit locally.
-        let current = env.bytes();
-        if overflow.is_some() {
-            let size = ion_session::context::estimate_with_recent(
-                &records,
-                &env.source,
-                cfg.keep_recent_turns,
-                current,
-            );
-            limit = limit.min(size.saturating_sub(1));
+        // The current profile can differ from the one that overflowed.
+        if let Some(budget) = overflow {
+            limit = limit.min(budget.original_bytes.saturating_sub(1));
         }
-        let had_checkpoint = env.req.native_summary.take().is_some();
-        let checkpoint = if env.req.reset_history(env.source.api) || had_checkpoint {
-            env.bytes()
-        } else {
-            current
-        };
+        env.req.native_summary = None;
+        env.req.reset_history(env.source.api);
+        let checkpoint = env.bytes();
         Ok(Self {
             records,
             cfg,
-            overflow,
+            overflow: overflow.map(|budget| budget.attempt),
             source: env.source,
             limit,
             checkpoint,

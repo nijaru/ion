@@ -6,7 +6,8 @@ use crate::{
 };
 use ion_ai::{ReplaySource, Request};
 use ion_session::{
-    AttemptId, CommitPlan, CompactionPlan, Entry, MachineError, context::recent_turns_within,
+    CommitPlan, CompactionPlan, Entry, MachineError,
+    context::{RetryBudget, recent_turns_within},
     plan_compaction, prepare_compaction_prefix,
 };
 use std::sync::Arc;
@@ -36,7 +37,7 @@ pub(in crate::actor) fn supports_native(cfg: &RuntimeProfile, source: &ReplaySou
 impl Context<'_> {
     pub async fn project(
         &self,
-        prune: Option<AttemptId>,
+        prune: Option<RetryBudget>,
     ) -> Result<Option<Projection>, RuntimeError> {
         let cfg = self.profile.clone();
         let mut hint = self.hint.clone();
@@ -155,7 +156,7 @@ impl Context<'_> {
         &self,
         summary: Option<super::Summary>,
         keep_recent_turns: usize,
-        overflow: Option<AttemptId>,
+        overflow: Option<RetryBudget>,
     ) -> Result<Option<CompactOutcome>, RuntimeError> {
         let p = self.profile.clone();
         let desired = p.model_context();

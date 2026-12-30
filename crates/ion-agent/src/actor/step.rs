@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use ion_ai::WireError;
-use ion_session::{AttemptId, LiveTail, MachineError, TurnId};
+use ion_session::{AttemptId, LiveTail, MachineError, TurnId, context::RetryBudget};
 
 struct Native<'a> {
     actor: &'a mut SessionActor,
@@ -122,13 +122,13 @@ impl Host for Native<'_> {
             .await?
             .ok_or_else(|| MachineError::InvalidEvent("missing model projection".into()).into())
     }
-    async fn prune(&mut self, id: AttemptId) -> Result<Option<Projection>, RuntimeError> {
-        self.actor.context().project(Some(id)).await
+    async fn prune(&mut self, budget: RetryBudget) -> Result<Option<Projection>, RuntimeError> {
+        self.actor.context().project(Some(budget)).await
     }
     async fn summarize(&mut self, mode: Summary) -> Result<SummaryResult, RuntimeError> {
         let (mode, instructions) = match mode {
             Summary::BeforeModel(i) => (Mode::BeforeModel, i),
-            Summary::Overflow(id) => (Mode::Overflow(id), None),
+            Summary::Overflow(budget) => (Mode::Overflow(budget), None),
         };
         if !self.actor.start_compaction(mode, instructions).await? {
             return Ok(SummaryResult::Skipped);

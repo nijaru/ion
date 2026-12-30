@@ -851,13 +851,16 @@ fn overflow_projection_prunes_only_older_active_results() {
     let orig = project_messages(&records, &provider, &cfg);
     assert!(orig.needs_compaction);
     let retained = [calls(&a)[0].occ.seq, calls(&b)[0].occ.seq];
-    let (entry, out) =
-        context::project_pruned_with(&records, attempt, &provider, &cfg, 0, |answers| {
-            // Excerpting two results removes neither assistant position.
-            assert_eq!(answers, retained);
-            Some(0)
-        })
-        .unwrap();
+    let budget = context::RetryBudget {
+        attempt,
+        original_bytes: orig.estimated_bytes,
+    };
+    let (entry, out) = context::project_pruned_with(&records, budget, &provider, &cfg, |answers| {
+        // Excerpting two results removes neither assistant position.
+        assert_eq!(answers, retained);
+        Some(0)
+    })
+    .unwrap();
     assert_eq!(out.microcompacted, 2);
     assert!(!out.needs_compaction);
     let [user, first, a, b, steering, latest, result] = out.messages.as_slice() else {

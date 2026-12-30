@@ -31,6 +31,9 @@ impl ModelProvider for Provider {
     fn replay_scope(&self) -> Option<ReplayScope> {
         Some(self.scope)
     }
+    fn supports_inline_settings(&self, model: &str) -> bool {
+        model == "gpt-6.2-sol"
+    }
     fn supports_native_compaction(&self, _: &str) -> bool {
         true
     }
@@ -51,7 +54,7 @@ impl ModelProvider for Provider {
             if source.api == Some(WireFormat::Responses) {
                 return Ok(NativeSummary::Window(ResponsesWindow {
                     source, envelope, output: vec![
-                        serde_json::json!({"type":"retained","unknown":index}),
+                        serde_json::json!({"type":"retained","unknown":index,"data":"x".repeat(4096)}),
                         serde_json::json!({"type":"compaction","encrypted_content":format!("opaque-{index}")}),
                     ].into()
                 }));
@@ -117,6 +120,111 @@ async fn responses_window_survives_reopen_but_changed_context_uses_the_journal()
         assert!(!wire.contains("opaque-"));
         s.close().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn split_restores_a_window_when_the_only_different_effort_is_summarized() {
+    window_retry(false).await;
+}
+
+#[tokio::test]
+async fn overflow_compares_against_the_rejected_effort_not_a_concurrent_change() {
+    window_retry(true).await;
+}
+
+async fn window_retry(overlap: bool) {
+    use super::super::{call, calls, extensions::unit};
+    use futures_util::stream;
+    use serde_json::json;
+    use tokio::sync::Notify;
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let gated = |event| {
+        let (entered, release) = (entered.clone(), release.clone());
+        Ok(Box::pin(stream::once(async move {
+            entered.notify_one();
+            release.notified().await;
+            event
+        })) as EventStream)
+    };
+    let batch = |id, size| {
+        Ok(StreamEvent::Done(calls(vec![call(
+            id,
+            "work",
+            json!({"text":"x".repeat(size)}),
+        )])))
+    };
+    let done = || Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(say("done")))])) as EventStream);
+    let provider = Arc::new(Provider {
+        api: WireFormat::Responses,
+        scope: ReplayScope::new("window", None),
+        cuts: Mutex::default(),
+        chat: ScriptedProvider::from_streams([
+            done(),
+            gated(batch("first", if overlap { 1024 } else { 8192 })),
+            gated(batch("latest", 1)),
+            gated(Err(WireError::ContextOverflow("fixture".into()))),
+            done(),
+            done(),
+        ]),
+    });
+    let mut target = model();
+    target.model.0 = "gpt-6.2-sol".into();
+    let s = Runtime::builder(provider.clone(), target)
+        .effort(Effort::Low)
+        .tools(vec![unit("work")])
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    s.prompt("prior").await.unwrap();
+    assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+    if !overlap {
+        s.set_effort(Some(Effort::High)).await.unwrap();
+    }
+    let run = s.submit(input("active")).await.unwrap();
+    // Return to the window's low effort before the split. In the overlap case
+    // the rejected request alone used high effort, and the window costs more
+    // than the split saves.
+    for next in [
+        Effort::Low,
+        if overlap { Effort::High } else { Effort::Low },
+        Effort::Low,
+    ] {
+        tokio::time::timeout(std::time::Duration::from_secs(3), entered.notified())
+            .await
+            .unwrap();
+        s.set_effort(Some(next)).await.unwrap();
+        release.notify_one();
+    }
+    let result = run.wait().await.unwrap();
+    let requests = provider.chat.requests();
+    assert!(requests[3].native_summary.is_none());
+    if overlap {
+        assert_eq!(requests[3].effort, Some(Effort::High));
+        assert_eq!(requests.len(), 4, "the restored window exceeds the savings");
+        assert_eq!(
+            result.outcome,
+            TurnOutcome::Failed(WireError::ContextOverflow("fixture".into()).to_string())
+        );
+        assert!(
+            !s.page(Seq(0), 64)
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| matches!(r.entry, Entry::ContextPruned { .. }))
+        );
+    } else {
+        assert_eq!(result.text, "done");
+        s.prompt("next").await.unwrap();
+        let next = provider.chat.requests().pop().unwrap();
+        let wire = ion_ai::codec::responses::encode_request(&requests[4]).unwrap();
+        assert_eq!(wire["input"][1]["encrypted_content"], "opaque-1");
+        assert_eq!(requests[4].native_summary, next.native_summary);
+    }
+    s.close().await.unwrap();
 }
 
 #[tokio::test]

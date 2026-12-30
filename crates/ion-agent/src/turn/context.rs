@@ -1,8 +1,8 @@
 use super::{Envelope, Hint, HintReceipt, Room};
 use ion_ai::{ContextChange, ReplaySource, Request};
 use ion_session::{
-    ActiveTurnSummary, AttemptId, ContextConfig, Entry, Record, Seq,
-    context::{project_pruned_with, project_with_usage},
+    ActiveTurnSummary, ContextConfig, Entry, Record, Seq,
+    context::{RetryBudget, project_pruned_with, project_with_usage},
     project_with_envelope,
 };
 use std::borrow::Cow;
@@ -53,6 +53,7 @@ pub struct Projection {
     pub source: ReplaySource,
     pub change: Option<ContextChange>,
     pub room: Room,
+    pub input_bytes: usize,
     pub tokens: Option<u64>,
     pub pruned: bool,
     pub compact: bool,
@@ -69,36 +70,39 @@ impl Envelope {
         a: &ActiveTurnSummary,
         cfg: &ContextPolicy<'_>,
         usage_since: Seq,
-        prune: Option<AttemptId>,
+        prune: Option<RetryBudget>,
         hint: &Hint,
     ) -> Option<(Projection, Option<Entry>)> {
-        let envelope = self.bytes();
         let mut pruning = None;
-        let source = &self.source;
         let frozen = attempt_context(records, a.last_attempt_input_rev);
-        let (mut out, mut tokens) = if let Some(attempt) = prune {
+        let (mut out, mut tokens) = if let Some(budget) = prune {
             let (entry, out) = project_pruned_with(
                 &frozen,
-                attempt,
-                &source.clone(),
+                budget,
+                &self.source.clone(),
                 cfg.context,
-                envelope,
                 |answers| self.rebase(&frozen, answers),
             )?;
             pruning = Some(entry);
             // Reported usage belongs to the original prefix, not the pruned request.
             (out, None)
         } else if cfg.context_window.is_some() || cfg.hints {
-            let (out, usage) =
-                project_with_usage(&frozen, source, cfg.context, envelope, usage_since);
+            let (out, usage) = project_with_usage(
+                &frozen,
+                &self.source,
+                cfg.context,
+                self.bytes(),
+                usage_since,
+            );
             (out, Some(usage.tokens))
         } else {
             (
-                project_with_envelope(&frozen, source, cfg.context, envelope),
+                project_with_envelope(&frozen, &self.source, cfg.context, self.bytes()),
                 None,
             )
         };
-        // project_pruned guarantees a smaller retry before optional hints.
+        // Compare the same projection on both sides, before optional hints.
+        let input_bytes = out.estimated_bytes;
         // A newly fitting command reminder could cost more than the cut saved.
         let receipt = if prune.is_some() {
             None
@@ -124,6 +128,7 @@ impl Envelope {
                 source,
                 change,
                 room: room.unwrap_or_else(|| Room::new(0)),
+                input_bytes,
                 tokens,
                 pruned: a.context_pruned || prune.is_some(),
                 compact,
@@ -171,7 +176,7 @@ pub fn attempt_context(records: &[Record], rev: Seq) -> Cow<'_, [Record]> {
 #[test]
 fn frozen_input_borrows_a_prefix_but_keeps_interleaved_retry_changes() {
     use ion_ai::{Message, Role};
-    use ion_session::{TurnId, WallMs};
+    use ion_session::{AttemptId, TurnId, WallMs};
 
     let turn = TurnId(1);
     let steer = |n| Record {

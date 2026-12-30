@@ -340,8 +340,7 @@ impl Owner {
             .project(&head, self.context(), desired)
             .ok_or_else(|| RuntimeError::InvalidConfig("inconsistent model context".into()))?;
         if super::compact::context::supports_native(profile, &env.source) {
-            env.req.native_summary =
-                crate::turn::native_summary(self.context(), &env.source, &env.req);
+            env.enable_native(self.context());
         }
         Ok((head, env))
     }

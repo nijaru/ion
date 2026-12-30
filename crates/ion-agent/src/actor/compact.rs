@@ -3,7 +3,7 @@ pub(super) mod context;
 
 use context::Context;
 use ion_ai::{ContentPart, Message, Request, Role, StopReason, WireError};
-use ion_session::{AttemptId, CompactionPlan, Entry, estimate_context_tokens};
+use ion_session::{CompactionPlan, Entry, context::RetryBudget, estimate_context_tokens};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -15,7 +15,7 @@ use crate::{CompactOutcome, Notice, RuntimeError, RuntimeProfile};
 
 pub(super) enum Mode {
     BeforeModel,
-    Overflow(AttemptId),
+    Overflow(RetryBudget),
     Manual {
         cancel: CancellationToken,
         tx: Option<super::Reply<CompactOutcome>>,
@@ -23,9 +23,9 @@ pub(super) enum Mode {
 }
 
 impl Mode {
-    fn overflow(&self) -> Option<AttemptId> {
+    fn overflow(&self) -> Option<RetryBudget> {
         match self {
-            Self::Overflow(attempt) => Some(*attempt),
+            Self::Overflow(budget) => Some(*budget),
             _ => None,
         }
     }
@@ -198,7 +198,7 @@ impl SessionActor {
         &mut self,
         summary: Option<Summary>,
         keep_recent_turns: usize,
-        overflow: Option<AttemptId>,
+        overflow: Option<RetryBudget>,
     ) -> Result<Option<CompactOutcome>, RuntimeError> {
         let saved = self
             .context()
