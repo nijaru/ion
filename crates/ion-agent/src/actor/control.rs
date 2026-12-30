@@ -406,7 +406,25 @@ impl SessionActor {
                 input,
                 tx,
             } => {
-                let (ev, next) = match target {
+                use super::command::InputTarget;
+                // A worker correction follows automatic continuations, but
+                // never a later run. Resolve it in the admission command.
+                let turn = match target {
+                    InputTarget::Fresh => None,
+                    InputTarget::Turn(turn) => Some(turn),
+                    InputTarget::Run(id) => {
+                        let Some(turn) = self
+                            .owner
+                            .lifecycle
+                            .current()
+                            .filter(|_| self.membership.run() == Some(id))
+                        else {
+                            return reply(tx, Err(MachineError::NoActiveTurn.into()));
+                        };
+                        Some(turn)
+                    }
+                };
+                let (ev, next) = match turn {
                     Some(turn) => (
                         Event::Steer {
                             turn,

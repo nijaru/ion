@@ -79,26 +79,47 @@ impl Delegation {
         Some(async move { client.observe_with_status().await })
     }
 
+    /// Wait for fresh admission, not merely a durable launch receipt or an
+    /// open journal. A failed startup drops the sender without a client.
+    pub(super) async fn started(
+        &self,
+        caller: &CancellationToken,
+    ) -> Result<Arc<SessionClient>, ToolError> {
+        let mut client = self.client.clone();
+        tokio::select! {
+            biased;
+            () = caller.cancelled() => Err(ToolError::Cancelled),
+            () = self.cancel.cancelled() => Err(ToolError::Failed("agent stopping".into())),
+            result = client.wait_for(Option::is_some) => result
+                .ok().and_then(|ready| ready.clone())
+                .ok_or_else(|| ToolError::Failed("agent did not start; check its report".into())),
+            () = tokio::time::sleep(std::time::Duration::from_secs(5)) =>
+                Err(ToolError::Failed("agent still starting; input not sent".into())),
+        }
+    }
+
     /// Never start another turn when a correction loses the race with completion.
     pub async fn steer(&self, text: String) -> Result<(), RuntimeError> {
-        let client = self
-            .client
-            .borrow()
-            .clone()
-            .ok_or_else(|| RuntimeError::InvalidConfig("agent is starting".into()))?;
-        let turn = client
-            .status_detail()
+        self.steer_guarded(text, &self.cancel).await
+    }
+
+    /// Cancel while waiting for startup. After handoff await the receipt:
+    /// cancelling the sender must not interrupt the worker.
+    pub async fn steer_guarded(
+        &self,
+        text: String,
+        caller: &CancellationToken,
+    ) -> Result<(), RuntimeError> {
+        self.started(caller)
             .await?
-            .running_turn()
-            .ok_or(ion_session::MachineError::NoActiveTurn)?;
-        client
-            .steer(
-                turn,
+            .admit(
+                super::command::InputTarget::Run(self.id),
                 None,
                 ion_ai::Message {
                     role: ion_ai::Role::User,
                     parts: vec![ion_ai::ContentPart::Text(text)],
                 },
+                None,
             )
             .await?;
         Ok(())

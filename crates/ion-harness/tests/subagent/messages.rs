@@ -112,6 +112,7 @@ async fn message_during_recovery(stop: bool) {
         .delegate(
             ChildSession {
                 resume: Some(id),
+                label: Some("fresh job".into()),
                 tools: Some(vec!["hold".into(), "message".into()]),
                 ..ChildSession::new("fresh work")
             },
@@ -120,6 +121,24 @@ async fn message_during_recovery(stop: bool) {
         .await
         .unwrap();
     let recovering = rx.recv().await.unwrap();
+    let peers = parent.ctx.peers().await.unwrap();
+    assert_eq!(peers.len(), 1);
+    let recovery = peers[0].run;
+    assert_ne!(
+        recovery,
+        job.id(),
+        "the previous task must not claim the new address"
+    );
+    let caller = parent.ctx.cancel.child_token();
+    let mut withdrawn = std::pin::pin!(job.steer_guarded("withdrawn".into(), &caller));
+    assert!(futures_util::poll!(&mut withdrawn).is_pending());
+    caller.cancel();
+    assert!(matches!(
+        withdrawn.await,
+        Err(ion_agent::RuntimeError::Tool(ToolError::Cancelled))
+    ));
+    let mut correction = std::pin::pin!(job.steer("updated plan".into()));
+    assert!(futures_util::poll!(&mut correction).is_pending());
     let question = recovering
         .ctx
         .send_message(
@@ -138,6 +157,7 @@ async fn message_during_recovery(stop: bool) {
     if stop {
         job.request_stop();
         assert!(note.await.is_err());
+        assert!(correction.await.is_err());
         assert!(
             !session
                 .page(Seq(0), 64)
@@ -155,7 +175,7 @@ async fn message_during_recovery(stop: bool) {
     parent
         .ctx
         .send_message(
-            job.id(),
+            recovery,
             MailKind::Reply {
                 question: question.id.clone(),
             },
@@ -165,8 +185,18 @@ async fn message_during_recovery(stop: bool) {
         .unwrap();
     assert_eq!(question.wait().await, ReplyWait::Answered);
     recovering.done.send(()).unwrap();
-    note.await.unwrap();
+    let (sent, steered) = tokio::join!(note, correction);
+    sent.unwrap();
+    steered.unwrap();
     let fresh = rx.recv().await.unwrap();
+    assert_eq!(parent.ctx.peers().await.unwrap()[0].run, job.id());
+    assert!(
+        parent
+            .ctx
+            .send_message(recovery, MailKind::Note { quiet: false }, "stale".into())
+            .await
+            .is_err()
+    );
     fresh.done.send(()).unwrap();
     job.wait().await.unwrap();
     parent.done.send(()).unwrap();
@@ -176,6 +206,9 @@ async fn message_during_recovery(stop: bool) {
     assert!(!text_parts(&requests[2], Role::User).contains(&"new evidence"));
     let inputs = text_parts(&requests[4], Role::User);
     assert!(inputs.contains(&"fresh work"));
+    assert!(!inputs.contains(&"stale"));
+    assert!(!inputs.contains(&"withdrawn"));
+    assert_eq!(inputs.iter().filter(|s| **s == "updated plan").count(), 1);
     assert_eq!(inputs.iter().filter(|s| **s == "new evidence").count(), 1);
     session.close().await.unwrap();
 }
@@ -363,6 +396,85 @@ async fn explicit_group_connects_independent_runs_but_old_addresses_expire() {
     .unwrap();
 }
 
+fn compaction() -> ion_agent::CompactionPolicy {
+    ion_agent::CompactionPolicy {
+        enabled: false,
+        summarizer: Some(ion_agent::ResolvedModel::new(
+            Arc::new(ScriptedProvider::new([say("keep the task")])),
+            model("script", "test"),
+        )),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn steering_follows_the_worker_across_compaction_without_messaging() {
+    timeout(WAIT, async {
+        let (hold, mut rx) = gate();
+        let script = Arc::new(ScriptedProvider::new([
+            pause(),
+            pause(),
+            calls(vec![call(
+                "cut",
+                "compact",
+                json!({"continue_after_compaction":true}),
+            )]),
+            pause(),
+            say("worker done"),
+            say("parent done"),
+        ]));
+        let runtime = rt(script.clone())
+            .compaction(compaction())
+            .tools(vec![hold, Arc::new(ion_agent::CompactTool)])
+            .build()
+            .unwrap();
+        let session = runtime.open_memory().await.unwrap();
+        let run = session.submit(start()).await.unwrap();
+        let parent = rx.recv().await.unwrap();
+        let job = parent
+            .ctx
+            .delegate(
+                ion_agent::ChildSession {
+                    tools: Some(vec!["hold".into(), "compact".into()]),
+                    ..ion_agent::ChildSession::new("review")
+                },
+                |_, _| ToolOutput::default(),
+            )
+            .await
+            .unwrap();
+        rx.recv().await.unwrap().done.send(()).unwrap();
+        let continued = rx.recv().await.unwrap();
+        let (_, status) = job.observe_with_status().unwrap().await.unwrap();
+        assert_eq!(status.running_turn(), Some(ion_session::TurnId(2)));
+        job.steer("check the schema".into()).await.unwrap();
+        continued.done.send(()).unwrap();
+        job.wait().await.unwrap();
+        assert!(job.steer("too late".into()).await.is_err());
+        parent.done.send(()).unwrap();
+        run.wait().await.unwrap();
+        assert_eq!(
+            text_parts(&script.requests()[4], Role::User)
+                .iter()
+                .filter(|s| **s == "check the schema")
+                .count(),
+            1
+        );
+        assert_eq!(
+            session
+                .page(Seq(0), 64)
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| matches!(r.entry, Entry::AgentReport { .. }))
+                .count(),
+            1
+        );
+        session.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn late_reply_survives_compact_and_continue_and_membership_tracks_active_tools() {
     timeout(WAIT, async {
@@ -382,14 +494,7 @@ async fn late_reply_survives_compact_and_continue_and_membership_tracks_active_t
             say("finished"),
         ]));
         let runtime = rt(script.clone())
-            .compaction(ion_agent::CompactionPolicy {
-                enabled: false,
-                summarizer: Some(ion_agent::ResolvedModel::new(
-                    Arc::new(ScriptedProvider::new([say("keep the task")])),
-                    model("script", "test"),
-                )),
-                ..Default::default()
-            })
+            .compaction(compaction())
             .tools(vec![
                 hold.clone(),
                 Arc::new(MessageTool),

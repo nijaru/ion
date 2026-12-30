@@ -107,8 +107,19 @@ impl Membership {
         }
     }
 
-    pub fn start(&mut self, session: &SessionId, listen: bool) {
-        self.run = Some(self.child.as_ref().map_or_else(Uuid::now_v7, |c| c.run));
+    pub fn run(&self) -> Option<Uuid> {
+        self.run
+    }
+
+    pub fn start(&mut self, session: &SessionId, listen: bool, fresh: bool) {
+        // Recovery can run before the delegated prompt. Its messages must
+        // expire with recovery, not reach the follow-up (or vice versa).
+        self.run = Some(
+            self.child
+                .as_ref()
+                .filter(|_| fresh)
+                .map_or_else(Uuid::now_v7, |c| c.run),
+        );
         self.listen(session, listen);
     }
 
@@ -124,7 +135,11 @@ impl Membership {
                     session: session.clone(),
                     workspace: self.workspace.clone(),
                     parent: self.child.as_ref().map(|c| c.parent),
-                    label: self.child.as_ref().and_then(|c| c.label.clone()),
+                    label: self
+                        .child
+                        .as_ref()
+                        .filter(|c| c.run == run)
+                        .and_then(|c| c.label.clone()),
                 },
                 tx: self.tx.clone(),
                 closed: CancellationToken::new(),
@@ -396,25 +411,10 @@ impl ToolContext {
         let scope = self.scope.as_ref().ok_or_else(unavailable)?.clone();
         let guard = scope.tracker.register()?;
         let addr = scope.address.as_ref().ok_or_else(unavailable)?;
-        // A launch receipt precedes fresh admission. Wait in the sending
-        // tool, never in the actor (a fork needs the parent actor to open).
-        // A recovery question, however, needs its reply *before* admission.
-        if !matches!(kind, MailKind::Reply { .. })
-            && let Some(mut child) = scope.roster.get(to)
-        {
-            tokio::select! {
-                biased;
-                () = scope.cancel.cancelled() => return Err(ToolError::Cancelled),
-                () = child.cancel.cancelled() => return Err(unavailable()),
-                result = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    child.client.wait_for(Option::is_some),
-                ) => match result {
-                    Ok(Ok(_)) => (),
-                    Ok(Err(_)) => return Err(unavailable()),
-                    Err(_) => return Err(ToolError::Failed("agent still starting; message not sent".into())),
-                }
-            }
+        // Only the sender waits. A fork may need the parent actor to open.
+        // Recovery has a separate live address, including for replies.
+        if let Some(child) = scope.roster.get(to) {
+            child.started(&scope.cancel).await?;
         }
         let question = kind == MailKind::Question;
         let target = tokio::select! {

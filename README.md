@@ -783,8 +783,10 @@ it couldn't verify, the list is incomplete.
 `ion --tools +subagent,+message` lets the agent and participating workers
 exchange notes and questions. Give collaborators distinct task labels so they
 can find each other. Siblings see explicit labels, not each other's prompts.
-Messages target exact run IDs, never labels. Sending to a newly launched
-worker waits up to five seconds for startup. A message doesn't grant control,
+Messages target exact run IDs, never labels. Messages and corrections from
+the parent wait up to five seconds for a new worker to start. Reply to a
+recovery question at its sender's temporary address, not the follow-up's
+run ID. A message doesn't grant control,
 start an idle session or prove it was read.
 
 To work across terminals on macOS or Linux, launch each with

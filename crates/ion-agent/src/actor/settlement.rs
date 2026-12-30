@@ -90,8 +90,9 @@ impl SessionActor {
     }
 
     pub(super) fn track(&mut self, change: Change) {
+        let fresh = matches!(change, Change::Start(_));
         let (ended, successor) = match change {
-            Change::Start(turn) => (None, Some((turn, Succession::Acquire))),
+            Change::Start(turn) | Change::Resume(turn) => (None, Some((turn, Succession::Acquire))),
             Change::Continue {
                 ended,
                 next,
@@ -109,7 +110,7 @@ impl SessionActor {
             );
             if succession == Succession::Acquire {
                 self.membership
-                    .start(&self.id, self.profile.tools.receives_messages());
+                    .start(&self.id, self.profile.tools.receives_messages(), fresh);
             }
         } else {
             self.membership.leave();

@@ -191,11 +191,14 @@ doesn't inherit the previous address. Siblings can discover explicit task
 labels. Labels don't travel over Unix sockets or identify a delivery target.
 
 The parent can receive a launch receipt before the child opens its journal.
-For new messages to that run, the sending tool waits up to five seconds for
-fresh input admission, before reserving a slot or committing intent. The
-actor remains available to service child startup. Replies to open questions
-use the live route immediately: recovery can need an answer before it can
-finish and admit the follow-up.
+Parent messages and steering wait up to five seconds for fresh admission.
+Only the caller waits. The actor stays available to service child startup.
+Recovery gets its own temporary address, without the follow-up's label:
+a question from recovery can be answered before the new work starts, but
+its address expires before that work can receive input. A correction targets
+the delegated run even without messaging. The actor resolves its current
+turn at admission so a correction can follow an automatic continuation
+but cannot start new work.
 
 For an in-process peer, the sender tries to reserve a command slot
 without waiting. A full queue leaves the question open for a later reply.

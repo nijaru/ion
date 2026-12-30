@@ -118,7 +118,7 @@ impl Control {
                 if message.trim().is_empty() || message.len() > 100 * 1024 {
                     return Err(ToolError::InvalidArgs("provide a nonempty correction of at most 100 KiB".into()));
                 }
-                target(&run)?.steer(format!("Correction from supervising agent:\n{message}")).await.map_err(runtime_error)?;
+                target(&run)?.steer_guarded(format!("Correction from supervising agent:\n{message}"), &ctx.cancel).await.map_err(runtime_error)?;
                 json!({"run":run, "queued":true})
             }
         }.to_string();

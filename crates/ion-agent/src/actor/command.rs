@@ -30,6 +30,12 @@ pub(crate) enum Reconfigure {
     },
 }
 
+pub(crate) enum InputTarget {
+    Fresh,
+    Turn(TurnId),
+    Run(uuid::Uuid),
+}
+
 pub(crate) enum Command {
     Message {
         mail: ion_session::Mail,
@@ -44,7 +50,7 @@ pub(crate) enum Command {
         tx: Reply<Option<Admission>>,
     },
     Input {
-        target: Option<TurnId>,
+        target: InputTarget,
         guard: Option<CancellationToken>,
         key: Option<RequestKey>,
         input: Message,

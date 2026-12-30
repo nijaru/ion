@@ -130,6 +130,7 @@ pub enum Succession {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
     Start(TurnId),
+    Resume(TurnId),
     Continue {
         ended: TurnSummary,
         next: TurnId,
@@ -207,18 +208,21 @@ impl Lifecycle {
                 }
                 continue;
             }
-            let turn = match record.entry {
-                Entry::TurnStarted { turn, .. }
-                | Entry::OperatorStarted { turn, .. }
-                | Entry::TurnResumed {
+            match record.entry {
+                Entry::TurnStarted { turn, .. } | Entry::OperatorStarted { turn, .. } => {
+                    self.start(turn);
+                    changes.push(Change::Start(turn));
+                }
+                Entry::TurnResumed {
                     turn,
                     generation: 2..,
                     ..
-                } => turn,
-                _ => continue,
-            };
-            self.start(turn);
-            changes.push(Change::Start(turn));
+                } => {
+                    self.start(turn);
+                    changes.push(Change::Resume(turn));
+                }
+                _ => {}
+            }
         }
         changes
     }
@@ -523,7 +527,7 @@ mod tests {
         assert!(matches!(
             changes.as_slice(),
             [
-                Change::Start(TurnId(7)),
+                Change::Resume(TurnId(7)),
                 Change::Continue {
                     next: TurnId(8),
                     succession: Succession::Inherit,

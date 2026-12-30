@@ -12,7 +12,7 @@ use super::{
 use crate::{
     Notice, Observer, RuntimeError,
     actor::{
-        command::{Command, Reply, Settlement, StopReply},
+        command::{Command, InputTarget, Reply, Settlement, StopReply},
         join_error,
     },
 };
@@ -75,7 +75,9 @@ impl SessionClient {
 
     /// Accept a new prompt and subscribe to its logical completion atomically.
     pub async fn submit(&self, input: Message) -> Result<Run, RuntimeError> {
-        self.admit(None, None, input, None).await?.into_run()
+        self.admit(InputTarget::Fresh, None, input, None)
+            .await?
+            .into_run()
     }
 
     /// Cancel before admission or stop a racing commit before dispatch. After
@@ -108,7 +110,7 @@ impl SessionClient {
         key: RequestKey,
         input: Message,
     ) -> Result<Admission, RuntimeError> {
-        self.admit(None, Some(key), input, None).await
+        self.admit(InputTarget::Fresh, Some(key), input, None).await
     }
 
     /// Cancellation prevents fresh admission, but never hides an existing receipt.
@@ -118,7 +120,8 @@ impl SessionClient {
         input: Message,
         cancel: CancellationToken,
     ) -> Result<Admission, RuntimeError> {
-        self.admit(None, key, input, Some(cancel)).await
+        self.admit(InputTarget::Fresh, key, input, Some(cancel))
+            .await
     }
 
     /// Runs an explicitly selected tool in an idle session without starting a model turn.
@@ -135,12 +138,12 @@ impl SessionClient {
         key: Option<RequestKey>,
         input: Message,
     ) -> Result<Admission, RuntimeError> {
-        self.admit(Some(turn), key, input, None).await
+        self.admit(InputTarget::Turn(turn), key, input, None).await
     }
 
     pub(crate) async fn admit(
         &self,
-        target: Option<TurnId>,
+        target: InputTarget,
         key: Option<RequestKey>,
         input: Message,
         guard: Option<CancellationToken>,
