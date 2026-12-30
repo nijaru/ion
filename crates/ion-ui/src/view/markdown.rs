@@ -184,8 +184,7 @@ struct Markdown {
     styles: Vec<Style>,
     links: Vec<Link>,
     table: Option<Table>,
-    lists: Vec<List>,
-    quotes: usize,
+    containers: Vec<Container>,
     paragraph: bool,
     code: bool,
     syntax: Option<Syntax>,
@@ -198,6 +197,11 @@ struct Link {
     text: String,
 }
 
+enum Container {
+    Quote,
+    List(List),
+}
+
 #[derive(Default)]
 struct List {
     n: Option<u64>,
@@ -207,10 +211,16 @@ struct List {
 
 impl Markdown {
     fn style(&self) -> Style {
-        self.styles.last().copied().unwrap_or(if self.quotes == 0 {
-            Style::default()
-        } else {
-            THINK
+        self.styles.last().copied().unwrap_or_else(|| {
+            if self
+                .containers
+                .iter()
+                .any(|c| matches!(c, Container::Quote))
+            {
+                THINK
+            } else {
+                Style::default()
+            }
         })
     }
 
@@ -282,7 +292,7 @@ impl Markdown {
                 }
             }
             Event::TaskListMarker(done) => {
-                if let Some(list) = self.lists.last_mut()
+                if let Some(Container::List(list)) = self.containers.last_mut()
                     && let Some(marker) = &mut list.marker
                 {
                     if list.n.is_none() {
@@ -299,8 +309,14 @@ impl Markdown {
             Event::Rule => {
                 // A rule is decoration, not a run with a width-dependent
                 // continuation offset. Fit it beside the quote/list rail.
-                let rail =
-                    self.quotes * 2 + self.lists.iter().map(|list| list.indent).sum::<usize>();
+                let rail: usize = self
+                    .containers
+                    .iter()
+                    .map(|c| match c {
+                        Container::Quote => 2,
+                        Container::List(list) => list.indent,
+                    })
+                    .sum();
                 let w = usize::from(self.w.max(1));
                 let inner = if rail < w { w - rail } else { w };
                 self.add(&"─".repeat(inner.min(24)), BORDER, at);
@@ -314,7 +330,7 @@ impl Markdown {
         let style = self.style();
         let image = matches!(tag, Tag::Image { .. });
         match tag {
-            Tag::Paragraph => self.paragraph = self.quotes == 0 && self.lists.is_empty(),
+            Tag::Paragraph => self.paragraph = self.containers.is_empty(),
             Tag::Heading { level, .. } => {
                 let style = Style {
                     bold: true,
@@ -356,17 +372,17 @@ impl Markdown {
             Tag::HtmlBlock => self.html = true,
             Tag::BlockQuote(_) => {
                 self.flush();
-                self.quotes += 1;
+                self.containers.push(Container::Quote);
             }
             Tag::List(n) => {
                 self.flush();
-                self.lists.push(List {
+                self.containers.push(Container::List(List {
                     n,
                     ..List::default()
-                });
+                }));
             }
             Tag::Item => {
-                if let Some(list) = self.lists.last_mut() {
+                if let Some(Container::List(list)) = self.containers.last_mut() {
                     self.blank &= list.indent == 0;
                     let marker = list.n.map_or_else(|| "• ".into(), |n| format!("{n}. "));
                     if let Some(n) = &mut list.n {
@@ -435,17 +451,13 @@ impl Markdown {
                 self.code = false;
                 self.syntax = None;
             }
-            TagEnd::BlockQuote(_) => {
+            TagEnd::BlockQuote(_) | TagEnd::List(_) => {
                 self.break_block();
-                self.quotes -= 1;
-            }
-            TagEnd::List(_) => {
-                self.break_block();
-                self.lists.pop();
+                self.containers.pop();
             }
             TagEnd::Item => {
                 self.flush();
-                if let Some(list) = self.lists.last_mut() {
+                if let Some(Container::List(list)) = self.containers.last_mut() {
                     list.marker = None;
                 }
             }
@@ -488,9 +500,14 @@ impl Markdown {
     }
 
     fn prefixes(&mut self) -> (Row, Row) {
-        let mut prefix = Row::plain("│ ".repeat(self.quotes), BORDER);
-        let mut next = prefix.clone();
-        for list in &mut self.lists {
+        let mut prefix = Row::default();
+        let mut next = Row::default();
+        for container in &mut self.containers {
+            let Container::List(list) = container else {
+                prefix.push("│ ", BORDER);
+                next.push("│ ", BORDER);
+                continue;
+            };
             let indent = " ".repeat(list.indent);
             prefix.push(
                 list.marker.take().as_deref().unwrap_or(&indent),

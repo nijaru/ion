@@ -1167,6 +1167,22 @@ fn images_keep_a_visible_placeholder_and_only_safe_destinations() {
 }
 
 #[test]
+fn markdown_wraps_list_and_quote_prefixes_in_nesting_order() {
+    for (source, first, next) in [
+        ("> - quoted text", "│ • quoted", "│   text"),
+        ("- > quoted text", "• │ quoted", "  │ text"),
+        ("1. > - > quoted text", "1. │ • │ quoted", "   │   │ text"),
+    ] {
+        let rows = markdown::render(source, first.chars().count() as u16).rows;
+        assert_eq!(
+            rows.iter().map(Row::text).collect::<Vec<_>>(),
+            [first, next],
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn tables_keep_quote_and_list_prefixes_when_wrapped_or_stacked() {
     let source = "> - | A | B |\n>   |---|---|\n>   | abcdef | 123 |";
     for w in [80, 10, 6] {
