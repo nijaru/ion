@@ -1198,7 +1198,14 @@ async fn footer_reserves_adaptive_and_cramped_rows_on_both_surfaces() {
             let frame = app.frame(&layout);
             assert!(row(&frame, h - n - 4).trim().is_empty());
             assert_eq!(frame.cursor(), Some((1, h - n - 2)));
-            assert_eq!(row(&frame, h - n - 1), "─".repeat(w.into()));
+            let hint = if w >= 52 {
+                "Enter send · / commands · Ctrl+L model"
+            } else {
+                "/ commands · Ctrl+L model"
+            };
+            let rule = format!("─── {hint} ");
+            let tail = "─".repeat(usize::from(w) - rule.chars().count());
+            assert_eq!(row(&frame, h - n - 1), format!("{rule}{tail}"));
             let top = row(&frame, h - n);
             let bottom = row(&frame, h - 1);
             match (w, n) {

@@ -234,6 +234,31 @@ impl TuiApp {
         }
     }
 
+    fn startup_hint(&self, w: u16) -> Option<&'static str> {
+        if self.busy()
+            || !self.ui.composer.text().is_empty()
+            || !self.session.transcript.items().is_empty()
+            || self.session.transcript.rev() < self.session.replay_through
+            || self.session.attachment.is_some()
+            || self.ui.status.is_some()
+        {
+            return None;
+        }
+        let hints: &[&str] = if self.session.snapshot.settings.as_ref()?.model_available {
+            &[
+                "Enter send · / commands · Ctrl+L model",
+                "/ commands · Ctrl+L model",
+                "/ commands",
+            ]
+        } else {
+            &["Set up a model: /providers", "/providers"]
+        };
+        hints
+            .iter()
+            .copied()
+            .find(|s| s.chars().count() + 6 <= usize::from(w))
+    }
+
     fn draw_draft(&mut self, frame: &mut Frame, layout: &DockLayout) -> Option<DraftPaint> {
         let dock = layout.dock.as_ref()?;
         let Body::Composer { input, popup, .. } = &dock.body else {
@@ -252,7 +277,7 @@ impl TuiApp {
             let hint = if self.ui.composer.literal() {
                 Some("Literal text")
             } else {
-                self.delivery_hint(w)
+                self.delivery_hint(w).or_else(|| self.startup_hint(w))
             };
             paint_rule(frame, y, rule, hint.map(|text| Row::plain(text, DIM)));
         }

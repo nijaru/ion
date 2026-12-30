@@ -834,6 +834,47 @@ async fn startup_identity_is_published_once_and_footer_shows_model_and_workspace
         assert!(rows[0].contains(text), "{rows:?}");
     }
     assert!(!rows[0].contains("qwen") && !rows[0].contains("ion-tui"));
+    assert!(!rows[0].contains("commands"));
+
+    let rule = |app: &mut TuiApp, w| {
+        app.step(crate::TermEvent::Resize(w, 18), None).unwrap();
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        frame
+            .cells()
+            .chunks(usize::from(w))
+            .map(|line| line.iter().map(|c| c.ch).collect::<String>())
+            .find(|line| line.contains("commands") || line.contains("/providers"))
+    };
+    for mode in [crate::Mode::Inline, crate::Mode::Fullscreen] {
+        app.set_mode(mode);
+        assert!(
+            rule(&mut app, 80)
+                .unwrap()
+                .contains("Enter send · / commands · Ctrl+L model")
+        );
+        assert!(
+            rule(&mut app, 42)
+                .unwrap()
+                .contains("/ commands · Ctrl+L model")
+        );
+        assert_eq!(
+            rule(&mut app, 22).unwrap().trim_matches(['─', ' ']),
+            "/ commands"
+        );
+        app.ui.composer.insert("draft");
+        assert!(rule(&mut app, 80).is_none());
+        app.ui.composer.take();
+    }
+    app.session
+        .snapshot
+        .settings
+        .as_mut()
+        .unwrap()
+        .model_available = false;
+    assert!(rule(&mut app, 22).unwrap().contains("/providers"));
+    app.activate(TurnId(1));
+    assert!(rule(&mut app, 80).is_none());
 
     session.close().await.unwrap();
 }
