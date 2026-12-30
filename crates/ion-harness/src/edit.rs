@@ -346,6 +346,23 @@ fn concurrent_change_after_staging_preserves_the_external_edit_and_reports_the_p
 
 #[cfg(test)]
 #[test]
+fn directory_sync_failure_keeps_the_renamed_file_and_cleanup_error() {
+    let names = ["first".to_string(), "second".to_string()];
+    let result = Diff::default().observed(
+        names.to_vec(),
+        &names,
+        &[(0, false), (0, false)],
+        Err((2, ToolError::Cleanup("sync failed".into()))),
+    );
+    let Err(ToolError::Observed { source, evidence }) = result else {
+        panic!("lost directory sync failure");
+    };
+    assert!(matches!(*source, ToolError::Cleanup(_)));
+    assert_eq!(evidence.published(), names);
+}
+
+#[cfg(test)]
+#[test]
 #[allow(clippy::unwrap_used)]
 fn unpublished_overflow_preserves_the_complete_published_diff() {
     let dir = tempfile::tempdir().unwrap();

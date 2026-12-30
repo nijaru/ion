@@ -1402,6 +1402,21 @@ async fn interrupted_edit(partial: bool) {
         })
         .unwrap();
     assert_eq!(published, &["main.txt"][..usize::from(partial)]);
+    if partial {
+        let artifact = entries
+            .iter()
+            .find_map(|r| match &r.entry {
+                Entry::ToolResult { artifact, .. } => artifact.as_ref(),
+                _ => None,
+            })
+            .unwrap();
+        let bytes = history.artifact_slice(&artifact.id, 0, 4096).unwrap();
+        let diff = std::str::from_utf8(&bytes).unwrap();
+        assert!(
+            diff.contains("main.txt") && !diff.contains("usage.txt"),
+            "{diff}"
+        );
+    }
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     let mut reopened = Pty::open(&mut cli.cmd(["--session", "repair.db"]));
     reopened.ready().await;
@@ -1439,6 +1454,15 @@ async fn interrupted_edit(partial: bool) {
         messages.contains("edit (repair): interrupted; verify partial effects before retrying"),
         "{messages}"
     );
+    let compacted = history.page(Seq(0), 64).unwrap();
+    let modified = compacted
+        .iter()
+        .find_map(|r| match &r.entry {
+            Entry::Compaction { files, .. } => Some(files.modified.as_slice()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(modified, published);
     say(&mut conn, "DONE_CHECKING").await;
     reopened.until_idle("DONE_CHECKING").await;
     reopened.send("/quit\r").await;
