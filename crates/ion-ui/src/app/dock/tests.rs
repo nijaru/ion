@@ -30,6 +30,7 @@ fn changes_keeps_adjacent_commands_and_revision_on_a_second_phone_hint() {
                 id: id(2),
                 before: Some(id(1)),
                 after: Some(id(3)),
+                context: "Bash before: #1 failed · after: #3 ok".into(),
             },
             label: "file.rs".into(),
             available: true,

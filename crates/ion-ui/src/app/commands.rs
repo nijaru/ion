@@ -241,6 +241,7 @@ pub(super) enum Choice {
         id: ion_session::ItemId,
         before: Option<ion_session::ItemId>,
         after: Option<ion_session::ItemId>,
+        context: String,
     },
     Command(ion_session::ItemId),
     Job(uuid::Uuid),

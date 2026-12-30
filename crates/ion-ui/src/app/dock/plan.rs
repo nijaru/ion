@@ -196,7 +196,7 @@ impl Space {
                 && menu.screen.model_list().is_some_and(|models| {
                     !models.facts.is_empty() || (w < 36 && menu.screen.default_model().is_some())
                 }))
-            || menu.screen.detail(detail_room).is_some()
+            || menu.description(detail_room).is_some()
             || detail != 0)
             && room > 0;
         let description_rows: u16 = if !describe {
@@ -209,8 +209,10 @@ impl Space {
             crate::display::spans(id, detail_room)
                 .take(usize::from(max))
                 .count() as u16
-        } else if matches!(menu.screen, MenuScreen::SearchProviders(_))
-            && menu.warning.is_none()
+        } else if matches!(
+            menu.screen,
+            MenuScreen::SearchProviders(_) | MenuScreen::Changes
+        ) && menu.warning.is_none()
             && !has_status
             && let Some(text) = menu.description(detail_room)
         {

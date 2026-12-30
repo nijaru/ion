@@ -270,8 +270,9 @@ impl Menu {
     pub fn description(&self, room: u16) -> Option<&str> {
         self.screen
             .detail(room)
-            .or_else(|| match self.picker.selected()?.id {
+            .or_else(|| match &self.picker.selected()?.id {
                 Choice::Setting(setting) => Some(setting.description()),
+                Choice::PublishedChange { context, .. } if !context.is_empty() => Some(context),
                 _ => None,
             })
     }
@@ -307,7 +308,12 @@ impl Menu {
         let query = self.query.to_lowercase();
         self.all_rows
             .iter()
-            .filter(|row| query.is_empty() || row.label.to_lowercase().contains(&query))
+            .filter(|row| {
+                query.is_empty()
+                    || row.label.to_lowercase().contains(&query)
+                    || matches!(&row.id, Choice::PublishedChange { context, .. }
+                        if context.to_lowercase().contains(&query))
+            })
             .cloned()
             .collect()
     }

@@ -183,15 +183,35 @@ fn review_reopened_shipping_repair_without_sending() {
     pty.wait_visible("Recorded edits and writes");
     let frame = pty.parser.screen().contents();
     assert!(
-        frame.lines().any(|line| line.contains(&format!("#{edit} "))
-            && line.contains("shipping.sh")
-            && line.contains(&format!("bash results: {before} before · {after} after"))),
+        frame
+            .lines()
+            .any(|line| line.contains(&format!("#{edit} ")) && line.contains("shipping.sh"))
+            && frame.contains(&format!("Bash before: {before} · after: {after}")),
         "{frame}"
     );
     assert!(
         frame.contains("← bash before") && frame.contains("→ bash after"),
         "{frame}"
     );
+    let (height, width) = pty.parser.screen().size();
+    pty.resize(42, 20);
+    pty.send("failed");
+    pty.wait_visible("Esc clear");
+    let frame = pty.parser.screen().contents();
+    assert!(
+        frame
+            .lines()
+            .any(|l| l.contains("›") && l.contains("shipping.sh") && !l.contains('…')),
+        "{frame}"
+    );
+    let text = frame.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains(&format!("Bash before: {before} · after: {after}")),
+        "{frame}"
+    );
+    pty.send("\x1b[27u");
+    pty.wait_visible("Type to filter");
+    pty.resize(width, height);
     pty.send("shipping");
     pty.wait_visible("Esc clear");
     for (key, result) in [("\x1b[D", &before), ("\x1b[C", &after)] {

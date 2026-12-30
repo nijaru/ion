@@ -67,27 +67,24 @@ impl TuiApp {
                 while commands.peek().is_some_and(|(id, _)| *id > item.id) {
                     after = commands.next();
                 }
-                let mut label = format!("#{:<4} {tool}  {}", item.id.seq.0, path.escape_debug());
+                let mut label = format!("#{}  {tool}  {}", item.id.seq.0, path.escape_debug());
                 if *status != ion_session::ToolStatus::Ok {
                     label.push_str(&format!(" · published before {status:?}"));
                 }
-                match (commands.peek(), &after) {
+                let context = match (commands.peek(), &after) {
                     (Some((_, prev)), Some((_, next))) => {
-                        label.push_str(&format!("  ·  bash results: {prev} before · {next} after"));
+                        format!("Bash before: {prev} · after: {next}")
                     }
-                    (Some((_, prev)), None) => {
-                        label.push_str(&format!("  ·  bash result: {prev} before"))
-                    }
-                    (None, Some((_, next))) => {
-                        label.push_str(&format!("  ·  bash result: {next} after"))
-                    }
-                    (None, None) => {}
-                }
+                    (Some((_, prev)), None) => format!("Bash before: {prev}"),
+                    (None, Some((_, next))) => format!("Bash after: {next}"),
+                    (None, None) => String::new(),
+                };
                 Some(PickerRow {
                     id: Choice::PublishedChange {
                         id: item.id,
                         before: commands.peek().map(|(id, _)| *id),
                         after: after.as_ref().map(|(id, _)| *id),
+                        context,
                     },
                     label,
                     available: true,
@@ -222,6 +219,25 @@ fn revision_follows_the_selected_publication_not_an_agent_report() {
             && !screen.contains("← bash before"),
         "{screen}"
     );
+    app.step(crate::TermEvent::Resize(42, 20), None).unwrap();
+    let screen = paint(&mut app);
+    let rows: Vec<String> = screen
+        .chars()
+        .collect::<Vec<_>>()
+        .chunks(42)
+        .map(|line| line.iter().collect())
+        .collect();
+    let selected = rows
+        .iter()
+        .position(|line| line.contains("›") && line.contains("file.rs"))
+        .unwrap();
+    assert!(!rows[selected].contains('…'), "{rows:?}");
+    assert!(
+        rows[selected + 1].contains("Bash after: #2 failed"),
+        "{rows:?}"
+    );
+    app.step(crate::TermEvent::Resize(80, 12), None).unwrap();
+    paint(&mut app);
     app.key(Key::Left);
     assert_eq!(app.mode(), Mode::Inline);
     app.key(Key::Right);
