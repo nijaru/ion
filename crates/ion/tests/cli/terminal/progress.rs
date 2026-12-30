@@ -1331,6 +1331,127 @@ assert call_tool("bash", {"command":"printf y >> runs; test $(cat limit.txt) = 1
 }
 
 #[tokio::test]
+async fn interrupted_repair_reopens_with_only_the_published_prefix() {
+    for partial in [false, true] {
+        interrupted_edit(partial).await;
+    }
+}
+
+async fn interrupted_edit(partial: bool) {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let dir = cli.path().join("docs");
+    fs::create_dir(&dir).unwrap();
+    let first = cli.path().join("main.txt");
+    let second = dir.join("usage.txt");
+    fs::write(&first, "old").unwrap();
+    fs::write(&second, "old").unwrap();
+    // Block either rename without delaying preparation of the entire edit.
+    let guard = fs::File::open(if partial { &dir } else { cli.path() }).unwrap();
+    guard.lock().unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "repair.db"]));
+    tty.ready().await;
+    tty.send("Fix both files\r").await;
+    let (mut conn, _) = request(&sock).await;
+    let edits = json!([{"old_text":"old","new_text":"new"}]);
+    let args = json!({"path":"main.txt","edits":edits,
+        "additional_files":[{"path":"docs/usage.txt","edits":edits}]});
+    super::agents::calls(&mut conn, &[("repair", "edit", args)]).await;
+    timeout(WAIT, async {
+        while if partial {
+            fs::read(&first).unwrap() != b"new"
+        } else {
+            fs::read_dir(&dir).unwrap().count() == 1
+        } {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tty.send("check scope\rreview diff\x1b[13;3udraft only")
+        .await;
+    tty.until_frame("unclaimed inputs during publication", |frame| {
+        frame.contains("Steer: check scope")
+            && frame.contains("Follow-up: review diff")
+            && frame.contains("draft only")
+    })
+    .await;
+    tty.send("\x03").await;
+    tty.until_idle("Turn stopped").await;
+    let screen = tty.parser.screen().contents();
+    assert!(
+        screen.contains("check scope")
+            && screen.contains("review diff")
+            && screen.contains("draft only")
+            && !screen.contains("Follow-up:"),
+        "{screen}"
+    );
+    // Discard the restored draft explicitly. Reopening must not send it.
+    tty.send("\x03/quit\r").await;
+    tty.done().await;
+    drop(guard);
+    let history = SqliteHistory::open(cli.path().join("repair.db")).unwrap();
+    assert_eq!(tool_statuses(&history), [ToolStatus::Interrupted]);
+    let entries = history.page(Seq(0), 32).unwrap();
+    let published = entries
+        .iter()
+        .find_map(|r| match &r.entry {
+            Entry::ToolResult { evidence, .. } => Some(evidence.published()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(published, &["main.txt"][..usize::from(partial)]);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    let mut reopened = Pty::open(&mut cli.cmd(["--session", "repair.db"]));
+    reopened.ready().await;
+    reopened.send("Report only\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let messages = req["messages"].as_array().unwrap();
+    let users: Vec<_> = messages
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(users, ["Fix both files", "Report only"]);
+    let result = messages
+        .iter()
+        .find(|m| m["tool_call_id"] == "repair")
+        .unwrap();
+    assert_eq!(
+        result["content"]
+            .as_str()
+            .unwrap()
+            .contains("Published \"main.txt\""),
+        partial,
+        "{result}"
+    );
+    say(&mut conn, "REPAIR_CHECKED").await;
+    reopened.until_idle("REPAIR_CHECKED").await;
+    reopened.send("/compact\r").await;
+    let (mut conn, _) = request(&sock).await;
+    say(&mut conn, "Reviewed the repair.").await;
+    reopened.until_visible("Context compacted").await;
+    reopened.send("What remains?\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let messages = req["messages"].to_string();
+    assert!(
+        messages.contains("edit (repair): interrupted; verify partial effects before retrying"),
+        "{messages}"
+    );
+    say(&mut conn, "DONE_CHECKING").await;
+    reopened.until_idle("DONE_CHECKING").await;
+    reopened.send("/quit\r").await;
+    reopened.done().await;
+    assert_eq!(
+        fs::read(first).unwrap(),
+        if partial { b"new" } else { b"old" }
+    );
+    assert_eq!(fs::read(second).unwrap(), b"old");
+    assert_eq!(tool_statuses(&history), [ToolStatus::Interrupted]);
+}
+
+#[tokio::test]
 async fn failed_edit_identifies_the_missing_parent_before_a_coordinated_retry() {
     let sock = listen().await;
     let cli = Cli::new();

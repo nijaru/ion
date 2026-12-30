@@ -51,6 +51,13 @@ impl Target {
             .transpose()
     }
 
+    pub(super) fn permissions(&self) -> Result<Option<fs::Permissions>, ToolError> {
+        self.metadata()?
+            .as_ref()
+            .map(super::replacement_permissions)
+            .transpose()
+    }
+
     pub fn stage(&self, bytes: &[u8], cancel: &CancellationToken) -> Result<Staged<'_>, ToolError> {
         let parent = self
             .path
@@ -58,17 +65,22 @@ impl Target {
             .ok_or_else(|| ToolError::InvalidArgs("path has no parent".into()))?;
         let mut tmp = NamedTempFile::new_in(parent)?;
         write_stage(tmp.as_file_mut(), bytes, cancel)?;
-        if let Some(meta) = self.metadata()? {
-            tmp.as_file()
-                .set_permissions(super::replacement_permissions(&meta)?)?;
+        let permissions = self.permissions()?;
+        if let Some(mode) = &permissions {
+            tmp.as_file().set_permissions(mode.clone())?;
         }
         tmp.as_file().sync_all()?;
-        Ok(Staged { target: self, tmp })
+        Ok(Staged {
+            target: self,
+            tmp,
+            permissions,
+        })
     }
 }
 
 pub(crate) struct Staged<'a> {
-    target: &'a Target,
+    pub(super) target: &'a Target,
+    pub(super) permissions: Option<fs::Permissions>,
     tmp: NamedTempFile,
 }
 
@@ -87,7 +99,7 @@ impl Staged<'_> {
             .truncate(false)
             .open(dir.join(format!("{slot:02x}.lock")))?;
         let _guard = super::lock_publication(lock, cancel)?;
-        self.target.verify_base(base, cancel)?;
+        self.verify(base, cancel)?;
         check_cancel(cancel)?;
         self.tmp
             .persist(&self.target.path)

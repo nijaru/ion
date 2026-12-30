@@ -120,29 +120,43 @@ impl Target {
         }
     }
 
+    pub(super) fn permissions(&self) -> Result<Option<fs::Permissions>, ToolError> {
+        self.open()?
+            .map(|file| {
+                // renameat checks the directory, not whether we can write the target.
+                let permissions = super::replacement_permissions(&file.metadata()?)?;
+                accessat(
+                    &self.dir,
+                    self.name.as_os_str(),
+                    Access::WRITE_OK,
+                    AtFlags::empty(),
+                )
+                .map_err(io::Error::from)?;
+                Ok(permissions)
+            })
+            .transpose()
+    }
+
     pub fn stage(&self, bytes: &[u8], cancel: &CancellationToken) -> Result<Staged<'_>, ToolError> {
         let mut tmp = Stage::new(&self.dir)?;
         write_stage(&mut tmp.file, bytes, cancel)?;
-        if let Some(file) = self.open()? {
-            // renameat checks the directory, not whether we can write the target.
-            let permissions = super::replacement_permissions(&file.metadata()?)?;
-            accessat(
-                &self.dir,
-                self.name.as_os_str(),
-                Access::WRITE_OK,
-                AtFlags::empty(),
-            )
-            .map_err(io::Error::from)?;
-            tmp.file.set_permissions(permissions)?;
+        let permissions = self.permissions()?;
+        if let Some(mode) = &permissions {
+            tmp.file.set_permissions(mode.clone())?;
         }
         tmp.file.sync_all()?;
-        Ok(Staged { target: self, tmp })
+        Ok(Staged {
+            target: self,
+            tmp,
+            permissions,
+        })
     }
 }
 
 pub(crate) struct Staged<'a> {
-    target: &'a Target,
+    pub(super) target: &'a Target,
     tmp: Stage<'a>,
+    pub(super) permissions: Option<fs::Permissions>,
 }
 
 impl Staged<'_> {
@@ -162,7 +176,7 @@ impl Staged<'_> {
         )
         .map_err(io::Error::from)?;
         let guard = super::lock_publication(dir.into(), cancel)?;
-        self.target.verify_base(base, cancel)?;
+        self.verify(base, cancel)?;
         check_cancel(cancel)?;
         renameat(
             &self.target.dir,
@@ -239,6 +253,46 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn publication_respects_permissions_changed_after_staging() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+
+        let digest = format!("{:x}", Sha256::digest(b"old"));
+        for base in [None, Some(digest.as_str())] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("file");
+            fs::write(&path, b"old").unwrap();
+            let cancel = CancellationToken::new();
+            let target = Target::new(&path, false, &cancel).unwrap();
+            let staged = target.stage(b"new", &cancel).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+            let err = staged.publish(base, &cancel).unwrap_err();
+            assert!(err.to_string().contains("read-only"));
+            assert_eq!(fs::read(&path).unwrap(), b"old");
+            assert!(fs::metadata(&path).unwrap().permissions().readonly());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn preflight_rejects_a_writable_mode_change_or_new_destination() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let cancel = CancellationToken::new();
+        let target = Target::new(&path, false, &cancel).unwrap();
+        let create = target.stage(b"new", &cancel).unwrap();
+        fs::write(&path, b"external").unwrap();
+        assert!(create.verify(None, &cancel).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let replace = target.stage(b"new", &cancel).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(replace.verify(None, &cancel).is_err());
+        assert!(replace.publish(None, &cancel).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"external");
+    }
 
     #[test]
     fn competing_processes_cannot_publish_the_same_base_twice() {

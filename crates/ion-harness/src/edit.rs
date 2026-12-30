@@ -128,10 +128,19 @@ impl Tool for EditTool {
                     .map_err(|err| failed(err.into()))?;
                 paths.push((path, label));
             }
-            mutate_many(paths, false, ctx, move |targets, labels, ctx| {
+            match mutate_many(paths, false, ctx, move |targets, labels, ctx| {
                 edit(&targets, files, labels, ctx)
             })
             .await
+            {
+                // Once any rename succeeds, Diff::observed returns the
+                // published prefix instead of a bare cancellation.
+                Err(ToolError::Cancelled) => Ok(ToolOutput {
+                    outcome: ion_agent::ToolOutcome::Interrupted,
+                    ..text("Edit interrupted before publication; no files changed.".into())
+                }),
+                result => result,
+            }
         })
     }
 }
@@ -210,43 +219,23 @@ fn edit(
     // Recheck the entire set after staging, then again immediately before
     // each rename. External editors do not participate in our queue.
     if targets.len() > 1 {
-        for (i, (target, (_, digest))) in targets.iter().zip(&staged).enumerate() {
-            target
-                .verify_base(Some(digest), &ctx.cancel)
+        for (i, (stage, digest)) in staged.iter().enumerate() {
+            stage
+                .verify(Some(digest), &ctx.cancel)
                 .map_err(|err| preflight_error(err, &labels[i], true))?;
         }
     }
-    diff.observed(paths, &cuts, publish(staged, labels, &ctx.cancel))
+    diff.observed(paths, labels, &cuts, publish(staged, &ctx.cancel))
 }
 
 fn publish(
     staged: Vec<(file::Staged<'_>, String)>,
-    labels: &[String],
     cancel: &ion_agent::CancellationToken,
 ) -> Result<(), (usize, ToolError)> {
     for (i, (stage, digest)) in staged.into_iter().enumerate() {
         if let Err(err) = stage.publish(Some(&digest), cancel) {
-            if let ToolError::Cleanup(msg) = err {
-                return Err((
-                    i + 1,
-                    ToolError::Cleanup(format!(
-                        "Published {}; directory sync failed: {msg}",
-                        labels[..=i].join(", ")
-                    )),
-                ));
-            }
-            if i == 0 {
-                return Err((0, err));
-            }
-            // Never roll back over a subsequent external edit.
-            return Err((
-                i,
-                ToolError::Failed(format!(
-                    "Published {}. Stopped before {}: {err}. Re-read before retrying.",
-                    labels[..i].join(", "),
-                    labels[i]
-                )),
-            ));
+            // Directory sync is the only failure after rename.
+            return Err((i + usize::from(matches!(err, ToolError::Cleanup(_))), err));
         }
     }
     Ok(())
@@ -329,7 +318,7 @@ fn concurrent_change_after_staging_preserves_the_external_edit_and_reports_the_p
         .collect();
     std::fs::write(&paths[1], "external").unwrap();
     let names = ["a".into(), "b".into(), "c".into()];
-    let result = publish(staged, &names, &cancel);
+    let result = publish(staged, &cancel);
     let diff = Diff {
         bytes: b"a\nb\nc\n".to_vec(),
         preview_truncated: true,
@@ -338,6 +327,7 @@ fn concurrent_change_after_staging_preserves_the_external_edit_and_reports_the_p
     let out = diff
         .observed(
             names.to_vec(),
+            &names,
             &[(2, false), (4, false), (6, false)],
             result,
         )
@@ -382,6 +372,7 @@ fn unpublished_overflow_preserves_the_complete_published_diff() {
     let out = diff
         .observed(
             vec!["a".into(), "b".into()],
+            &["a".into(), "b".into()],
             &cuts,
             Err((1, ToolError::Failed("stopped before b".into()))),
         )
@@ -402,6 +393,7 @@ impl Diff {
     fn observed(
         mut self,
         mut paths: Vec<String>,
+        labels: &[String],
         cuts: &[(usize, bool)],
         result: Result<(), (usize, ToolError)>,
     ) -> Result<ToolOutput, ToolError> {
@@ -411,9 +403,12 @@ impl Diff {
                 return Err(err);
             }
             paths.truncate(count);
-            if matches!(err, ToolError::Cleanup(_)) {
+            let published = labels[..count].join(", ");
+            if let ToolError::Cleanup(msg) = err {
                 return Err(ToolError::Observed {
-                    source: Box::new(err),
+                    source: Box::new(ToolError::Cleanup(format!(
+                        "Published {published}; directory sync failed: {msg}"
+                    ))),
                     evidence: ion_session::ToolEvidence::publication(paths),
                 });
             }
@@ -421,9 +416,16 @@ impl Diff {
             let (end, clipped) = cuts[count - 1];
             self.bytes.truncate(end);
             self.raw_truncated = clipped;
-            self.feedback = err.to_string();
+            self.feedback = format!(
+                "Published {published}. Stopped before {}: {err}. Re-read before retrying.",
+                labels[count]
+            );
             self.preview_truncated = false;
-            outcome = ion_agent::ToolOutcome::Failure;
+            outcome = if matches!(err, ToolError::Cancelled) {
+                ion_agent::ToolOutcome::Interrupted
+            } else {
+                ion_agent::ToolOutcome::Failure
+            };
         }
         // The marker can overwrite an earlier file's tail. Wait until we know
         // which prefix was published before making room for it.

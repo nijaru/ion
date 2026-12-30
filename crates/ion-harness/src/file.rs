@@ -115,6 +115,24 @@ fn read_options(path: &Path, cap: u64, nofollow: bool) -> io::Result<Option<Vec<
     ))
 }
 
+impl Staged<'_> {
+    pub(super) fn verify(
+        &self,
+        base: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolError> {
+        self.target.verify_base(base, cancel)?;
+        // A digest cannot detect chmod while staging the rest of an edit
+        // or waiting for the publication lock.
+        if self.target.permissions()? != self.permissions {
+            return Err(ToolError::Failed(
+                "target permissions or existence changed during staging".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Target {
     pub fn publish(
         &self,
@@ -136,11 +154,7 @@ impl Target {
         Ok(out)
     }
 
-    pub(super) fn verify_base(
-        &self,
-        base: Option<&str>,
-        cancel: &CancellationToken,
-    ) -> Result<(), ToolError> {
+    fn verify_base(&self, base: Option<&str>, cancel: &CancellationToken) -> Result<(), ToolError> {
         if let Some(base) = base {
             let mut file = self.open()?.ok_or_else(|| {
                 ToolError::Failed("base digest requires an existing target".into())

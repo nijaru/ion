@@ -399,6 +399,20 @@ async fn text_mutations_reject_binary_input_before_changing_disk() {
 }
 
 #[tokio::test]
+async fn cancelled_edit_before_staging_reports_no_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    fs::write(&path, "old").unwrap();
+    let context = ctx(dir.path());
+    context.cancel.cancel();
+    let args = json!({"path":"file","edits":[{"old_text":"old","new_text":"new"}]});
+    let out = EditTool::default().execute(args, context).await.unwrap();
+    assert_eq!(out.outcome, ion_agent::ToolOutcome::Interrupted);
+    assert!(out.evidence.published().is_empty());
+    assert_eq!(fs::read(path).unwrap(), b"old");
+}
+
+#[tokio::test]
 async fn coordinated_edits_stage_every_file_before_publishing_any() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
