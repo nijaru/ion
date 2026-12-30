@@ -389,6 +389,24 @@ impl SqliteJournal {
     ) -> Result<ArtifactRef, JournalError> {
         self.writable()?;
         let staged = artifact::stage(id, reader, complete, promised)?;
+        self.commit_artifact(staged)
+    }
+
+    /// Store a tool capture, reusing an existing verified payload when possible.
+    /// Small captures use the supplied fresh ID. Always use the returned reference.
+    pub fn seal_capture(
+        &mut self,
+        fresh: ArtifactId,
+        reader: impl std::io::Read,
+        complete: bool,
+        promised: Option<u64>,
+    ) -> Result<ArtifactRef, JournalError> {
+        self.writable()?;
+        let staged = artifact::stage(fresh, reader, complete, promised)?;
+        self.commit_artifact(staged.for_capture(&self.head.session))
+    }
+
+    fn commit_artifact(&mut self, staged: artifact::Staged) -> Result<ArtifactRef, JournalError> {
         self.writable()?;
         let tx = self
             .db

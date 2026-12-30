@@ -393,7 +393,7 @@ impl Owner {
             let mut reader = capture.file.take(capture.bytes as u64);
             match &mut self.db {
                 JournalStore::Sqlite(db) => {
-                    return Ok(Some(db.seal_artifact(
+                    return Ok(Some(db.seal_capture(
                         id,
                         reader,
                         complete,
@@ -417,7 +417,7 @@ impl Owner {
         };
         match &mut self.db {
             JournalStore::Mem(db) => Ok(Some(db.write_artifact(id, raw, complete)?)),
-            JournalStore::Sqlite(db) => Ok(Some(db.write_artifact(id, &raw, complete)?)),
+            JournalStore::Sqlite(db) => Ok(Some(db.seal_capture(id, &raw[..], complete, None)?)),
         }
     }
 }

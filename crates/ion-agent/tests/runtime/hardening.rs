@@ -381,6 +381,89 @@ async fn batch_shares_bound_each_tool_output() {
 }
 
 #[tokio::test]
+async fn identical_captures_share_bytes_not_observations_across_restart_and_fork() {
+    use ion_session::SqliteHistory;
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("parent.db");
+    let child = dir.path().join("child.db");
+    let capture = fn_tool(spec("capture"), |_: Value, _| async {
+        let mut file = tempfile::tempfile()?;
+        file.write_all(&vec![42; 100_000])?;
+        Ok(ToolOutput {
+            capture: Some(ToolCapture::new(file, 100_000, true)),
+            model_view: "child result".into(),
+            ..Default::default()
+        })
+    });
+    let wrapper = fn_tool(spec("wrapper"), |_: Value, ctx: ToolContext| async move {
+        ctx.invoke_tool("capture", json!({})).await?;
+        Ok(ToolOutput {
+            raw: Some(vec![42; 100_000]),
+            model_view: "parent error".into(),
+            outcome: ToolOutcome::Failure,
+            ..Default::default()
+        })
+    });
+    let rt = Runtime::builder(
+        ScriptedProvider::new([
+            calls(vec![call("a", "wrapper", json!({}))]),
+            say("done"),
+            calls(vec![call("b", "capture", json!({}))]),
+            say("checked"),
+        ]),
+        model(),
+    )
+    .tools(vec![Arc::new(wrapper), Arc::new(capture)])
+    .build()
+    .unwrap();
+    for text in ["first", "second"] {
+        let s = rt.open_or_create(&path).await.unwrap();
+        s.prompt(text).await.unwrap();
+        s.close().await.unwrap();
+    }
+    let history = SqliteHistory::open(&path).unwrap();
+    let cut = history.fork_cut(history.rev().unwrap()).unwrap();
+    SqliteJournal::fork_journal(&path, &child, SessionId("child".into()), &cut).unwrap();
+    for path in [path, child] {
+        let history = SqliteHistory::open(&path).unwrap();
+        let results: Vec<_> = history
+            .page(Seq(0), 64)
+            .unwrap()
+            .into_iter()
+            .filter_map(|r| match r.entry {
+                Entry::ChildToolObserved {
+                    artifact: Some(a),
+                    status,
+                    model_view,
+                    ..
+                }
+                | Entry::ToolResult {
+                    artifact: Some(a),
+                    status,
+                    model_view,
+                    ..
+                } => Some((a, status, model_view)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 3);
+        let span = &results[0].0;
+        assert!(results.iter().all(|r| &r.0 == span));
+        assert_eq!(results[0].1, ToolStatus::Ok);
+        assert_eq!(results[1].1, ToolStatus::Error);
+        assert!(results[1].2.contains("parent error"));
+        assert_eq!(results[2].1, ToolStatus::Ok);
+        assert_eq!(
+            history.artifact_slice(&span.id, 65_534, 4).unwrap(),
+            [42; 4]
+        );
+        SqliteJournal::open_existing(path).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn custom_raw_output_obeys_the_memory_capture_limit() {
     let cap = 2 * 1024 * 1024;
     let tool = fn_tool(spec("capture"), move |_: Value, _| async move {

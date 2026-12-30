@@ -52,6 +52,29 @@ pub(super) fn stage(
     })
 }
 
+impl Staged {
+    /// Use the existing primary key and verified reseal path, not a second
+    /// content index. Don't surface arbitrary caller-supplied IDs in model
+    /// stubs or expose a cross-session fingerprint of the captured bytes.
+    pub(super) fn for_capture(mut self, session: &crate::SessionId) -> Self {
+        use std::fmt::Write;
+
+        if self.span.bytes >= CHUNK as u64 {
+            let key = Sha256::new()
+                .chain_update(session.0.as_bytes())
+                .chain_update([u8::from(self.span.complete)])
+                .chain_update(self.span.sha256)
+                .finalize();
+            let mut id = String::from("capture-");
+            for byte in key {
+                let _ = write!(id, "{byte:02x}");
+            }
+            self.span.id = ArtifactId(id);
+        }
+        self
+    }
+}
+
 pub(super) fn write(db: &Connection, staged: Staged) -> Result<ArtifactRef, JournalError> {
     let Staged { span, chunks } = staged;
     if let Some(old) = metadata(db, &span.id)? {

@@ -256,6 +256,13 @@ or success. Replay uses the recorded descriptions, not the current catalog.
 Only [records without facts](../crates/ion-session/src/facts/legacy.rs) use
 historical name and argument conventions.
 
+An artifact ID identifies stored bytes, not a tool call. In a saved session,
+identical tool captures of at least 64 KiB with the same completeness flag
+share one verified payload. Earlier records keep their original IDs. Each
+observation still owns its status, model preview, command receipt and log
+path. Terminal previews belong to the transcript item because different tools
+can show different portions of the same bytes.
+
 An observation carries model text, optional captured output and bounded
 `ToolEvidence`. A display summary never replaces the model text. Only a
 publication receipt adds paths to the changes list.

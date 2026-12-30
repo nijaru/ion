@@ -249,6 +249,58 @@ fn writer_lease_rejects_symlinks() {
 }
 
 #[test]
+fn capture_reuse_preserves_explicit_ids_and_checks_existing_bytes() {
+    let mut j = SqliteJournal::in_memory(SessionId("test".into())).unwrap();
+    let payload = vec![7; 70_000];
+    let id = |name: &str| ArtifactId(name.into());
+    let full = j
+        .seal_capture(id("full"), &payload[..], true, Some(70_000))
+        .unwrap();
+    let mut other = SqliteJournal::in_memory(SessionId("other".into())).unwrap();
+    let elsewhere = other
+        .seal_capture(id("full"), &payload[..], true, None)
+        .unwrap();
+    assert_ne!(full.id, elsewhere.id);
+    let small = j
+        .seal_capture(id("small"), &payload[..20], true, None)
+        .unwrap();
+    assert_eq!(small.id, id("small"));
+    assert_eq!(
+        j.seal_capture(id("again"), &payload[..], true, None)
+            .unwrap(),
+        full
+    );
+    assert!(artifact::metadata(&j.db, &id("again")).unwrap().is_none());
+    assert!(
+        j.seal_capture(id("short"), &payload[..], true, Some(70_001))
+            .is_err()
+    );
+    let partial = j
+        .seal_capture(id("prefix"), &payload[..], false, None)
+        .unwrap();
+    assert_ne!(full.id, partial.id);
+    assert!(!partial.complete);
+    assert_eq!(
+        j.seal_capture(id("more"), &payload[..], false, None)
+            .unwrap(),
+        partial
+    );
+    let explicit = j.write_artifact(id("explicit"), &payload, true).unwrap();
+    assert_eq!(explicit.id, id("explicit"));
+    assert!(j.write_artifact(explicit.id, b"changed", true).is_err());
+
+    j.db.execute(
+        "UPDATE artifact_chunks SET data = zeroblob(length(data)) WHERE chunk_idx = 1",
+        [],
+    )
+    .unwrap();
+    assert!(
+        j.seal_capture(id("corrupt"), &payload[..], true, None)
+            .is_err()
+    );
+}
+
+#[test]
 fn artifact_reads_verify_chunks_and_sealing_checks_length() {
     let mut db = SqliteJournal::in_memory(SessionId("test".into())).unwrap();
     let id = ArtifactId("art".into());
