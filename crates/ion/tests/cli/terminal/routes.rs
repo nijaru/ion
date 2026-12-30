@@ -2108,15 +2108,27 @@ async fn web_settings_advertise_only_the_selected_network_tools() {
     );
     tty.ready().await;
     // A selected but unavailable tool is not an off preference.
+    // Unavailable is also visible before the filter selects Web search.
+    let selected = |frame: &str, state: &str| {
+        frame.lines().any(|line| {
+            line.trim_start().starts_with("› Web search ") && line.trim_end().ends_with(state)
+        })
+    };
     tty.send("/settings\rweb").await;
-    tty.until_visible("Unavailable").await;
-    tty.send("\r").await;
-    tty.until_frame("search preference off", |frame| {
-        frame.contains("Web search disabled") && frame.contains("Off")
+    tty.until_frame("filtered web search", |frame| {
+        selected(frame, "Unavailable")
     })
     .await;
     tty.send("\r").await;
-    tty.until_visible("Unavailable").await;
+    tty.until_frame("search preference off", |frame| {
+        frame.contains("Web search disabled") && selected(frame, "Off")
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_frame("search preference on", |frame| {
+        selected(frame, "Unavailable")
+    })
+    .await;
     // A staged edit cannot affect disclosure until the owner accepts it.
     tty.send("\x15search providers\r").await;
     tty.until_frame("native status", |frame| {
