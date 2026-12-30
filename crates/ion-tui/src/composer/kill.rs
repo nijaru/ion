@@ -60,6 +60,11 @@ impl Ring {
 }
 
 impl Composer {
+    /// Cut text survives submission, but belongs only to this editor.
+    pub(super) fn has_cuts(&self) -> bool {
+        !self.kills.entries.is_empty()
+    }
+
     pub(super) fn kill(&mut self, to: usize, previous: Edit) {
         let range = to.min(self.caret)..to.max(self.caret);
         if range.is_empty() {

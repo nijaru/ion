@@ -1858,6 +1858,52 @@ async fn switching_does_not_strand_a_draft_in_an_unreachable_journal() {
 }
 
 #[tokio::test]
+async fn resume_preserves_cut_text_only_in_its_original_session() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", sock.local_addr().unwrap())]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    for name in ["alpha", "beta"] {
+        seeded(
+            cli.path(),
+            &dir,
+            name,
+            "question",
+            &format!("{name} reply"),
+            SystemClock::default(),
+        )
+        .await;
+    }
+    let a = dir.join("alpha.db");
+    let mut tty = Pty::open(&mut cli.cmd(["--session", a.to_str().unwrap()]));
+    tty.ready().await;
+    tty.until_visible("alpha reply").await;
+    tty.send("finish the migration\x15/resume\r").await;
+    select_session(&mut tty, "beta.db").await;
+    tty.until_visible("beta reply").await;
+    tty.send("\x19marker").await;
+    tty.until_visible("marker").await;
+    assert!(
+        !tty.parser
+            .screen()
+            .contents()
+            .contains("finish the migration")
+    );
+    tty.send("\x15/resume\r").await;
+    select_session(&mut tty, "alpha.db").await;
+    tty.until_frame("alpha restored", |s| {
+        s.contains("alpha reply") && !s.contains("Sessions · folder")
+    })
+    .await;
+    tty.send("\x19").await;
+    tty.until_visible("finish the migration").await;
+    assert_eq!(journal_inputs(&a), ["question"]);
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn resume_keeps_unsent_input_with_its_journal() {
     let sock = listen().await;
     let cli = Cli::new();

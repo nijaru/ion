@@ -89,8 +89,7 @@ impl TuiApp {
             // Keep edits, undo and refused input, never the workspace recall list
             // when persistent input history is active. When persistence is off,
             // retain accepted command/template recall in memory for this session.
-            editor.park_history(keep_commands);
-            if editor.has_draft() || editor.history().next().is_some() {
+            if editor.park_history(keep_commands) {
                 self.ui.drafts.insert(binding, editor);
             }
             if let Some(status) = &mut self.ui.status {

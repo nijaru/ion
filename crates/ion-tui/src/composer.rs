@@ -625,12 +625,14 @@ impl Composer {
 
     /// Drop reloadable recall when parking the composer, without losing unsent
     /// work or accepted command/template invocations when persistence is off.
-    pub fn park_history(&mut self, keep_commands: bool) {
+    /// Return whether the editor still has session-local state to preserve.
+    pub fn park_history(&mut self, keep_commands: bool) -> bool {
         self.history.retain(|(entry, source)| {
             *source == Origin::Refused
                 || (keep_commands && !entry.literal && entry.text.trim_start().starts_with('/'))
         });
         self.reindex_preview();
+        self.has_draft() || self.has_cuts() || !self.history.is_empty()
     }
 
     pub fn history(&self) -> impl Iterator<Item = &HistoryEntry> {
