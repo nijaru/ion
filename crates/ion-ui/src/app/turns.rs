@@ -409,7 +409,9 @@ impl TuiApp {
     }
 
     pub(super) fn delivery(&self, follow_up: bool) -> Delivery {
-        if self.can_queue_start() {
+        // Enter may start an independent retry while finishing. Alt+Enter
+        // explicitly depends on the previous task joining successfully.
+        if self.can_queue_start() && !(follow_up && self.session.task_pending) {
             Delivery::Start
         } else if follow_up || !self.can_steer() {
             Delivery::FollowUp

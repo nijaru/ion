@@ -1564,6 +1564,61 @@ fn failed_automatic_summary_does_not_cancel_a_successful_turns_follow_up() {
 }
 
 #[test]
+fn alt_enter_while_finishing_waits_for_a_successful_join() {
+    use ion_session::TurnOutcome;
+    for outcome in [
+        TurnOutcome::MaxTokens,
+        TurnOutcome::Stopped,
+        TurnOutcome::Completed,
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        let turn = TurnId(1);
+        let rev = ion_session::Seq(2);
+        app.activate(turn);
+        app.session.task_pending = true;
+        app.notice(Notice::TurnSettled {
+            turn,
+            continuation: None,
+            rev,
+            outcome: outcome.clone(),
+        })
+        .unwrap();
+        app.ui.composer.insert("publish the report");
+        app.key(crate::Key::AltEnter);
+        assert_eq!(app.queued(), 1);
+        assert_eq!(app.next_action(), None);
+        let success = outcome == TurnOutcome::Completed;
+        commands::joined(
+            &mut app,
+            Ok(ion_agent::TurnSummary {
+                turn,
+                rev,
+                outcome,
+                agent_error: None,
+                reply: None,
+                text: String::new(),
+                answer_start: None,
+                usage: Default::default(),
+            }),
+        )
+        .unwrap();
+        app.session.task_pending = false;
+        if success {
+            assert_eq!(
+                app.next_action(),
+                Some(Action::Submit {
+                    intent: Intent::FollowUp,
+                    text: "publish the report".into(),
+                })
+            );
+        } else {
+            assert_eq!(app.ui.composer.text(), "publish the report");
+        }
+        assert_eq!(app.next_action(), None);
+    }
+}
+
+#[test]
 fn unsuccessful_join_returns_dependent_input_instead_of_sending_it() {
     use ion_session::TurnOutcome;
     for outcome in [
