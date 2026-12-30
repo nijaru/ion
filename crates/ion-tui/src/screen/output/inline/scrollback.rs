@@ -54,7 +54,7 @@ impl Viewport {
         }
     }
 
-    fn resize(&mut self, history: &mut Vec<Line>, w: usize, h: usize) {
+    fn resize(&mut self, history: &mut Vec<Line>, w: usize, h: usize, trim: bool) {
         // Reflow whole logical lines, including a line straddling the top of
         // the viewport. Do not pull completed history back on a height grow.
         let old_top = history.len();
@@ -98,7 +98,10 @@ impl Viewport {
             text.clear();
         }
         assert!(text.is_empty());
-        while rows.len() > floor + h && rows.len() > self.y + 1 && rows.last().unwrap().used() == 0
+        while trim
+            && rows.len() > floor + h
+            && rows.len() > self.y + 1
+            && rows.last().unwrap().used() == 0
         {
             rows.pop();
         }
@@ -126,10 +129,10 @@ impl Terminal {
     fn resize(&mut self, w: u16, h: u16) {
         (self.w, self.h) = (w.into(), h.into());
         if let Some(primary) = &mut self.primary {
-            primary.resize(&mut self.history, self.w, self.h);
-            self.view.resize(&mut Vec::new(), self.w, self.h);
+            primary.resize(&mut self.history, self.w, self.h, true);
+            self.view.resize(&mut Vec::new(), self.w, self.h, true);
         } else {
-            self.view.resize(&mut self.history, self.w, self.h);
+            self.view.resize(&mut self.history, self.w, self.h, true);
         }
     }
 
@@ -235,6 +238,16 @@ impl Terminal {
                 self.view.rows.fill(Line::blank(self.w))
             }
             b'K' | b'J' if args.is_empty() => {
+                // tmux treats ED from home as a screen clear, saving the
+                // occupied prefix of the primary viewport to native history.
+                if cmd == b'J'
+                    && self.primary.is_none()
+                    && self.view.y == 0
+                    && self.view.x == 0
+                    && let Some(last) = self.view.rows.iter().rposition(|r| r.used() != 0)
+                {
+                    self.history.extend_from_slice(&self.view.rows[..=last]);
+                }
                 let row = &mut self.view.rows[self.view.y];
                 row.cells[self.view.x..].fill(' ');
                 row.soft = false;

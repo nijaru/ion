@@ -182,7 +182,7 @@ struct Pending {
     dock: Option<Dock>,
     marks: Vec<(usize, u8)>,
     publication: Option<Transaction>,
-    park: Option<(usize, usize)>,
+    park: Option<(usize, usize, usize)>,
     min_width: u16,
     osc: bool,
 }
@@ -278,6 +278,7 @@ pub struct ShadowDiff<W> {
     modes: Modes,
     dock: Option<Dock>,
     inline_origin: Option<(u16, u16)>,
+    reflow_width: Option<u16>,
     receipt: Option<PublicationStatus>,
     phase: Phase,
     row_bytes: usize,
@@ -288,6 +289,13 @@ pub struct ShadowDiff<W> {
 impl<W: Write> ShadowDiff<W> {
     pub fn with_palette(mut self, palette: Option<crate::palette::Palette>) -> Self {
         self.palette = palette;
+        self
+    }
+
+    /// The terminal rewraps hard rows on shrink. Budget the inline frame
+    /// for a resize down to this many columns before the next notification.
+    pub fn with_reflow(mut self, width: u16) -> Self {
+        self.reflow_width = Some(width.max(1));
         self
     }
 
@@ -306,6 +314,7 @@ impl<W: Write> ShadowDiff<W> {
             modes,
             dock: None,
             inline_origin: None,
+            reflow_width: None,
             inline_mark: InlineMark::fresh(),
             shadow: None,
             retired: None,
@@ -453,11 +462,11 @@ impl<W: Write> ShadowDiff<W> {
         }
 
         while p.off < p.buf.len() {
-            if let Some((start, end)) = p.park {
+            if let Some((start, erase, end)) = p.park {
                 p.check_geometry(&self.out, self.probe);
                 if p.min_height.is_some() && (start..end).contains(&p.off) {
                     // If a CSI is incomplete, CAN cancels it before the next command.
-                    if p.off == start || p.off == end - 3 {
+                    if p.off == start || p.off == erase {
                         p.off = end;
                     } else {
                         p.off = end - 1;
@@ -483,9 +492,9 @@ impl<W: Write> ShadowDiff<W> {
                     .publication_boundary(&self.dock, self.phase != Phase::Complete)
                     .min(p.off + self.row_bytes);
             }
-            if let Some((start, after)) = p.park {
+            if let Some((start, erase, _)) = p.park {
                 // Recheck the size before the cursor move and again before the erase.
-                for boundary in [start, after - 3] {
+                for boundary in [start, erase] {
                     if p.off < boundary {
                         end = end.min(boundary);
                     }
@@ -616,7 +625,11 @@ impl<W: Write> ShadowDiff<W> {
         if self.geometry == (0, 0) || geometry(w, h) != frame.size() {
             self.set_geometry(frame.size());
         }
-        let resized = self.resized_inline();
+        let surface = match self.surface {
+            Surface::Inline(n) => Surface::Inline(self.paint_rows(&frame, n)),
+            surface => surface,
+        };
+        let resized = self.resized_inline(surface);
         if !resized && self.shadow() == Some(&frame) {
             if self.reuse_frames {
                 self.retired = Some(frame);
@@ -632,7 +645,7 @@ impl<W: Write> ShadowDiff<W> {
             (dock.parked
                 && !dock.position_lost
                 && !self.dock_moved(dock)
-                && matches!(self.surface, Surface::Inline(n) if n <= dock.rows))
+                && matches!(surface, Surface::Inline(n) if n <= dock.rows))
             .then_some(dock.top)
         });
         let mut move_cursor = |buf: &mut Vec<u8>, x: u16, y: u16| -> io::Result<()> {
@@ -651,7 +664,7 @@ impl<W: Write> ShadowDiff<W> {
             Ok(())
         };
         let mut splice = None;
-        let mut dock = match self.surface {
+        let mut dock = match surface {
             Surface::Inline(n) => {
                 if let Some((dock, change)) = self.splice_dock(&mut buf, n, &frame)? {
                     splice = Some(change);

@@ -126,6 +126,12 @@ fn open(mode: Mode) -> io::Result<(Shutdown, Terminal, ShadowDiff<impl Write>, T
     let out = ShadowDiff::with_modes(tty.output()?, tty.modes());
     #[cfg(unix)]
     let out = out.with_palette(tty.palette());
+    #[cfg(unix)]
+    let out = if std::env::var_os("TMUX").is_some_and(|s| !s.is_empty()) {
+        out.with_reflow(22)
+    } else {
+        out
+    };
     let mut out = out;
     out.set_inline_origin(tty.initial_cursor());
     out.probe_geometry(Terminal::probe);

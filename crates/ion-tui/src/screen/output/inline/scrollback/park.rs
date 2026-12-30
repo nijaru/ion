@@ -116,7 +116,8 @@ fn interrupt_stream(w: u16, h: u16, probe: bool, returning: bool, cut: usize) ->
     let mut out = ShadowDiff::new(Writer {
         buf: Vec::new(),
         allowance: usize::MAX,
-    });
+    })
+    .with_reflow(24);
     out.set_geometry((80, 24));
     out.set_inline_origin(Some((0, 2)));
     out.enter_inline(4).unwrap();
@@ -195,7 +196,7 @@ fn resize_during_any_unfinished_park_leaves_shell_rows_intact() {
         .chain(["other-shell-row"])
         .collect();
     let to_top = b"\x1b[2A\r";
-    let erase = b"\x1b[J";
+    let erase = b"\x1b[24M";
     for n in 1..BEGIN.len() + to_top.len() + erase.len() {
         let mut term = Terminal::new(80, 24);
         term.feed(format!("{shell}\r\nother-shell-row\r\n").as_bytes());
@@ -216,7 +217,10 @@ fn resize_during_any_unfinished_park_leaves_shell_rows_intact() {
         out.set_geometry((24, 24));
         out.out.allowance = usize::MAX;
         out.drain().unwrap();
-        assert!(!out.out.buf.windows(3).any(|w| w == erase), "cut at {n}");
+        assert!(
+            !out.out.buf.windows(erase.len()).any(|w| w == erase),
+            "cut at {n}"
+        );
         out.enter_alt(|| None).unwrap();
         term.feed(&std::mem::take(&mut out.out.buf));
         out.leave_alt(Some(4)).unwrap();

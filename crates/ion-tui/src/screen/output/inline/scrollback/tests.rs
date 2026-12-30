@@ -118,7 +118,7 @@ fn dock_growth_and_shrink_keep_multiline_history_contiguous() {
     out.enter_alt(|| None).unwrap();
     out.paint(Frame::new(24, 16)).unwrap();
     out.leave_alt(Some(4)).unwrap();
-    assert!(!out.resized_inline());
+    assert!(!out.resized_inline(out.surface));
     repaint(&mut out, 4);
     out.enter_inline(7).unwrap();
     repaint(&mut out, 7);
@@ -299,11 +299,86 @@ fn oversized_padding_clips_rows_on_both_surfaces() {
 }
 
 #[test]
+fn reflow_that_keeps_trailing_blank_rows_cannot_scroll_out_the_draft() {
+    let mut term = Terminal::new(80, 24);
+    term.feed(b"saved\r\n");
+    let mut out = start(&term, Some((0, 1))).with_reflow(22);
+    for w in [80, 42, 22, 80, 22, 80] {
+        // Like tmux grid_reflow, retain blank lines below the footer.
+        term.w = usize::from(w);
+        term.view.resize(&mut term.history, term.w, term.h, false);
+        out.set_geometry((w, 24));
+        out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+        let mut frame = Frame::new(w, 24);
+        for y in [20, 22, 23] {
+            frame.put_str(0, y, &"─".repeat(w.into()), Style::default());
+        }
+        frame.put_str(1, 21, "unsent", Style::default());
+        frame.set_cursor(Some((7, 21)));
+        out.paint(frame).unwrap();
+        term.drain(&mut out);
+        let lines = content(&term);
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert_eq!(lines[0], "saved");
+        assert_eq!(lines[2], " unsent");
+        assert_eq!(term.cursor().0, 7);
+        assert_eq!(line(&term.view.rows[term.view.y]), " unsent");
+    }
+    // The terminal has scrolled the original row and some empty lines
+    // into history. Reuse all remaining space starting at viewport row 0.
+    let history = term.history.len();
+    publish(&mut out, &["next"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    assert_eq!(term.history.len(), history);
+    assert_eq!(line(&term.view.rows[0]), "next");
+    assert_eq!(
+        content(&term),
+        ["saved", "next", "dock", "dock", "dock", "dock"]
+    );
+}
+
+#[test]
+fn reflow_padding_does_not_expose_frame_rows_outside_the_dock() {
+    let mut term = Terminal::new(80, 24);
+    let mut out = start(&term, Some((0, 0))).with_reflow(22);
+    let mut frame = Frame::new(80, 24);
+    frame.put_str(0, 19, "outside", Style::default());
+    frame.put_str(0, 20, &"─".repeat(80), Style::default());
+    frame.set_cursor(Some((1, 21)));
+    out.paint(frame).unwrap();
+    term.drain(&mut out);
+    assert_eq!(content(&term), ["─".repeat(80)]);
+}
+
+#[test]
+fn clearing_a_dock_at_home_never_publishes_the_draft() {
+    let mut term = Terminal::new(80, 24);
+    let mut out = start(&term, Some((0, 0)));
+    for (w, h) in [(80, 24), (42, 17), (22, 18), (80, 24)] {
+        term.resize(w, h);
+        out.set_geometry((w, h));
+        out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+        let mut f = Frame::new(w, h);
+        f.put_str(1, h - 2, "unsent", Style::default());
+        f.set_cursor(Some((7, h - 2)));
+        out.paint(f).unwrap();
+        term.drain(&mut out);
+        assert_eq!(content(&term), [" unsent"]);
+    }
+    out.enter_alt(|| Some(term.cursor())).unwrap();
+    term.drain(&mut out);
+    out.leave_alt(Some(4)).unwrap();
+    term.drain(&mut out);
+    assert!(content(&term).is_empty());
+}
+
+#[test]
 fn width_shrink_clears_live_reasoning_above_the_draft() {
     for probe in [false, true] {
         let mut term = Terminal::new(80, 24);
         term.feed(b"prompt-end\r\n");
-        let mut out = start(&term, Some((0, 1)));
+        let mut out = start(&term, Some((0, 1))).with_reflow(41);
         out.enter_inline(6).unwrap();
         for text in [
             "Thinking… with a longer temporary preview that wraps at 41",
@@ -357,7 +432,7 @@ fn full_width_dock_reflows_on_shrink_without_leaving_hairlines() {
     for dsr in [false, true] {
         let rows = (0..20).map(|i| format!("row {i:02}")).collect::<Vec<_>>();
         let mut term = Terminal::new(80, 24);
-        let mut out = start(&term, Some((0, 0)));
+        let mut out = start(&term, Some((0, 0))).with_reflow(38);
         for batch in rows.chunks(8) {
             publish(
                 &mut out,
@@ -404,7 +479,7 @@ fn coalesced_resize_recovers_primary_dock_on_both_surfaces() {
             out.leave_alt(Some(4)).unwrap();
             term.drain(&mut out);
         }
-        assert!(out.resized_inline());
+        assert!(out.resized_inline(out.surface));
         out.clear_resized_dock(|| dsr.then(|| term.cursor()))
             .unwrap();
         publish(&mut out, &["new-1", "new-2"]);

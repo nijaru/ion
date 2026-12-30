@@ -82,12 +82,25 @@ fn add(app: &mut TuiApp, s: &str) {
 
 #[test]
 fn cropping_a_rule_above_the_caret_does_not_erase_committed_text() {
+    for probe in [true, false] {
+        for top in [1, 4, 10, 14, 18] {
+            for w in [22, 32, 41, 60, 80, 96] {
+                for h in [5, 6, 7, 8, 12, 15, 17, 18, 19, 20, 21, 22, 23, 24, 28] {
+                    cropped_dock(top, w, h, probe);
+                }
+            }
+        }
+    }
+}
+
+fn cropped_dock(top: u16, w: u16, h: u16, probe: bool) {
     let writer = Rc::new(RefCell::new(Out::default()));
     let mut out = ShadowDiff::new(Writer(writer.clone()));
-    let mut term = vt100::Parser::new(24, 80, 0);
-    term.process(b"prompt-end\r\n");
+    let mut term = vt100::Parser::new(24, 80, 24);
+    let saved = (0..top).map(|n| format!("saved-{n}")).collect::<Vec<_>>();
+    term.process(format!("{}\r\n", saved.join("\r\n")).as_bytes());
     out.set_geometry((80, 24));
-    out.set_inline_origin(Some((0, 1)));
+    out.set_inline_origin(Some((0, top)));
     out.enter_inline(6).unwrap();
     let mut f = ion_tui::Frame::new(80, 24);
     f.put_str(0, 20, &"─".repeat(80), Default::default());
@@ -95,13 +108,21 @@ fn cropping_a_rule_above_the_caret_does_not_erase_committed_text() {
     f.set_cursor(Some((6, 21)));
     out.paint(f).unwrap();
     term.process(&std::mem::take(&mut writer.borrow_mut().buf));
-    term.screen_mut().set_size(24, 41);
+    term.screen_mut().set_size(h, w);
     let (y, x) = term.screen().cursor_position();
-    assert_eq!((x, y), (6, 4));
-    out.set_geometry((41, 24));
-    out.clear_resized_dock(|| Some((x, y))).unwrap();
+    assert_eq!((x, y), (6, (top + 3).min(h - 1)));
+    out.set_geometry((w, h));
+    if (w, h) == (80, 24) {
+        out.invalidate_geometry((w, h));
+    }
+    out.clear_resized_dock(|| probe.then_some((x, y))).unwrap();
     term.process(&writer.borrow().buf);
-    assert_eq!(term.screen().contents(), "prompt-end");
+    term.screen_mut().set_scrollback(24);
+    assert_eq!(
+        term.screen().contents(),
+        saved[..usize::from(top.min(h))].join("\n"),
+        "{w}×{h} top={top} probe={probe}"
+    );
 }
 
 #[test]
@@ -159,11 +180,14 @@ fn resize_retries_only_undelimited_rows_with_a_known_anchor() {
         );
         assert_eq!(rest.matches("SECONDROW").count(), 1);
         if width == 22 && !accept_lf {
-            assert!(!rest.contains("A\r\x1b[J"), "{rest:?}");
+            assert!(
+                !rest.contains("A\r\x1b[10M") && !rest.contains("A\r\x1b[J"),
+                "{rest:?}"
+            );
         } else if width == 22 {
             // The unprobed resize reserves four more rows from the cleared
             // anchor between the two publication delimiters.
-            let (first, second) = rest.split_once("\x1b[J\r\n\r\n\r\n\r\n").unwrap();
+            let (first, second) = rest.split_once("\x1b[10M\r\n\r\n\r\n\r\n").unwrap();
             assert_eq!(first.matches('\n').count(), 1);
             assert_eq!(second.matches('\n').count(), 1);
         }

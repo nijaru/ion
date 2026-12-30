@@ -183,6 +183,7 @@ impl Pty {
                 if case == "palette-disabled" { "1" } else { "" },
             )
             .env_remove("CLICOLOR")
+            .env_remove("TMUX")
             .env(
                 "COLORTERM",
                 if case.starts_with("palette") {
@@ -350,7 +351,14 @@ fn inline_resize_clears_old_dock() {
     for h in [8, 36] {
         pty.resize(80, h);
         let out = pty.until("\x1b[6;11H\x1b[?25h");
-        let clear = out.find("\x1b[?2026h\x1b[2A\r\x1b[J").unwrap();
+        // With no cursor report the height cut can remove the entire
+        // dock. Reserve below the last surviving row instead of erasing it.
+        let transition = if h == 8 {
+            "\x1b[?2026h\x1b[8;1H\r\n\r\n\r\n\r\n\r\n\x1b[4;1H"
+        } else {
+            "\x1b[?2026h\x1b[2A\r\x1b[36M"
+        };
+        let clear = out.find(transition).unwrap_or_else(|| panic!("{out:?}"));
         assert!(clear < out.find("old-draft").unwrap());
         assert!(!out.contains("\x1b[2J") && !out.contains("\x1b[3J"));
         assert!(!out.contains("ion\x1b[0m"));
@@ -359,7 +367,7 @@ fn inline_resize_clears_old_dock() {
     let out = pty.until("\x1b[34;11H\x1b[?25h");
     // No cursor report: reserve all five rows from the cleared line before CUP.
     assert!(
-        out.contains("\x1b[3A\r\x1b[J\r\n\r\n\r\n\r\n\x1b[32;1H"),
+        out.contains("\x1b[2A\r\x1b[36M\r\n\r\n\r\n\r\n\x1b[32;1H"),
         "{out:?}"
     );
     pty.send("\x03");
@@ -488,7 +496,7 @@ fn resize_probe_leaves_cursor_shaped_paste_intact() {
     pty.send("\x1b[200~draft\x1b[1;1R");
     let out = pty.until("\x1b[22;2H\x1b[?25h");
     assert!(
-        out.contains("\x1b[3A\r\x1b[J\r\n\r\n\r\n\r\n\x1b[20;1H"),
+        out.contains("\x1b[2A\r\x1b[24M\r\n\r\n\r\n\r\n\x1b[20;1H"),
         "{out:?}"
     );
     pty.send("tail\x1b[201~");

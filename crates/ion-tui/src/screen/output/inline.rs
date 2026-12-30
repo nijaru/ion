@@ -51,6 +51,18 @@ impl Splice {
     }
 }
 
+// ED from home saves the whole viewport to scrollback in tmux, including
+// unsent input. Delete lines instead when we might be on the first row.
+// DL stops at the bottom margin and leaves the cursor at column zero.
+fn erase_tail(buf: &mut Vec<u8>, top: Option<u16>, height: u16) -> io::Result<()> {
+    if top.is_some_and(|y| y > 0) {
+        buf.extend_from_slice(b"\x1b[J");
+    } else {
+        write!(buf, "\x1b[{}M", height.max(1))?;
+    }
+    Ok(())
+}
+
 impl<W: Write> ShadowDiff<W> {
     pub fn inline_mark(&self) -> super::InlineMark {
         self.inline_mark
@@ -121,6 +133,11 @@ impl<W: Write> ShadowDiff<W> {
     fn rollback_proven(&self, dock: &Dock, report: Option<(u16, u16)>) -> bool {
         let width = usize::from(self.geometry.0.max(1));
         let Some(rollback) = dock.rollback else {
+            // If cropping could have removed the entire dock, even the
+            // last visible line may belong to the preceding transcript.
+            if dock.top >= self.geometry.1 && self.may_crop(dock, report.map(|(_, y)| y)) {
+                return false;
+            }
             // A completed draft can also have a caret beyond the new margin.
             // A clamped column is not evidence that it moved down a line.
             return usize::from(dock.x) < width
@@ -200,7 +217,7 @@ impl<W: Write> ShadowDiff<W> {
             Dock::at(
                 self.geometry,
                 dock.rows.min(h),
-                y.saturating_sub(self.reported_offset(dock, y)),
+                y.saturating_sub(self.erase_offset(dock, Some(y))),
             )
         } else {
             Dock::at(self.geometry, dock.rows, dock.top)
@@ -218,12 +235,13 @@ impl<W: Write> ShadowDiff<W> {
         } else {
             position(&mut buf, 0, next.top)?;
         }
-        buf.extend_from_slice(b"\x1b[J");
+        let erase = buf.len();
+        erase_tail(&mut buf, offset.is_none().then_some(next.top), h)?;
         let end = buf.len();
         next.parked = true;
         self.queue(buf, None, None, Some(next), Vec::new(), None);
         if let Some(p) = &mut self.pending {
-            p.park = Some((start, end));
+            p.park = Some((start, erase, end));
         }
         self.drain()
     }
@@ -247,25 +265,60 @@ impl<W: Write> ShadowDiff<W> {
         dock.position_lost || self.min_height.is_some() || dock.size != self.geometry
     }
 
-    pub(super) fn resized_inline(&self) -> bool {
-        matches!((self.surface, &self.dock), (Surface::Inline(rows), Some(dock))
+    // Reflow can push the draft into history even with blank rows below
+    // it: tmux keeps that trailing space. Borrow just enough of the blank
+    // suffix as leading dock rows. Publication can reuse those blanks
+    // while they're still in the viewport, not after they scroll out.
+    pub(super) fn paint_rows(&self, frame: &super::Frame, rows: u16) -> u16 {
+        let (Some(width), Some(dock)) = (self.reflow_width, &self.dock) else {
+            return rows;
+        };
+        let (w, h) = frame.size();
+        let rows = rows.min(h);
+        // Most paints already have enough headroom even if every row
+        // fills the width. Don't scan the frame twice on that path.
+        let extra = usize::from(rows) * usize::from(w.div_ceil(width).saturating_sub(1));
+        if extra <= usize::from(dock.top)
+            || rows == h
+            || self.dock_moved(dock)
+            || frame.cursor().is_none()
+        {
+            return rows;
+        }
+        let cost = frame.reflow_rows(h - rows..h, width);
+        let target = (cost.min(usize::from(h)) as u16).saturating_sub(dock.top);
+        // A caller may keep unrelated content above its requested suffix.
+        let padding = (h.saturating_sub(target)..h - rows)
+            .rev()
+            .take_while(|&y| frame.painted_width(y) == 0)
+            .count();
+        rows + padding as u16
+    }
+
+    pub(super) fn resized_inline(&self, surface: Surface) -> bool {
+        matches!((surface, &self.dock), (Surface::Inline(rows), Some(dock))
             if dock.rows != rows.min(self.geometry.1.max(1)) || self.dock_moved(dock))
     }
 
-    fn erase_dock(&self, buf: &mut Vec<u8>, dock: &Dock, y: Option<u16>) -> io::Result<()> {
-        if self.dock_moved(dock) {
-            // The emulator can move the cursor with the dock as rows reflow or scroll.
-            let offset =
-                y.map_or_else(|| self.dock_offset(dock), |y| self.reported_offset(dock, y));
+    fn erase_dock(
+        &self,
+        buf: &mut Vec<u8>,
+        dock: &Dock,
+        y: Option<u16>,
+    ) -> io::Result<Option<u16>> {
+        let top = if self.dock_moved(dock) {
+            let offset = self.erase_offset(dock, y);
             if offset != 0 {
                 write!(buf, "\x1b[{offset}A")?;
             }
             buf.push(b'\r');
+            y.map(|y| y.saturating_sub(offset))
         } else {
             position(buf, 0, dock.top)?;
-        }
-        buf.extend_from_slice(b"\x1b[J");
-        Ok(())
+            Some(dock.top)
+        };
+        erase_tail(buf, top, self.geometry.1)?;
+        Ok(top)
     }
 
     pub(super) fn open_dock(&mut self, buf: &mut Vec<u8>, rows: u16) -> io::Result<Dock> {
@@ -288,19 +341,27 @@ impl<W: Write> ShadowDiff<W> {
         Ok(Dock::bottom(self.geometry, rows))
     }
 
-    fn reported_offset(&self, dock: &Dock, y: u16) -> u16 {
-        // If the dock still fits vertically, a cropping terminal leaves the
-        // caret in place. Counting predicted wraps would erase published rows.
-        // A height cut through the dock can itself scroll the caret back up.
-        if dock.rollback.is_none()
-            && self.geometry.0 < dock.size.0
-            && dock.x < self.geometry.0
-            && y == dock.cursor
-            && dock.top + dock.rows <= self.geometry.1
-        {
-            return y.saturating_sub(dock.top);
+    fn may_crop(&self, dock: &Dock, y: Option<u16>) -> bool {
+        self.reflow_width.is_none()
+            && dock.rollback.is_none()
+            // A reported caret beyond the new right margin has already
+            // passed rollback_proven's clamped-column check.
+            && y.is_none_or(|y| {
+                dock.x < self.geometry.0 && y == dock.cursor.min(self.geometry.1.saturating_sub(1))
+            })
+    }
+
+    fn erase_offset(&self, dock: &Dock, y: Option<u16>) -> u16 {
+        // Cropping can leave the caret unchanged even if the bottom of
+        // the dock was cut off. Without evidence of a move, speculative
+        // wraps above the caret could erase a committed reply.
+        if self.may_crop(dock, y) {
+            return dock
+                .cursor
+                .min(self.geometry.1.saturating_sub(1))
+                .saturating_sub(dock.top);
         }
-        self.dock_offset(dock).min(y)
+        self.dock_offset(dock).min(y.unwrap_or(u16::MAX))
     }
 
     fn dock_offset(&self, dock: &Dock) -> u16 {
@@ -395,11 +456,10 @@ impl<W: Write> ShadowDiff<W> {
             position(buf, 0, next.top)?;
             return Ok(next);
         }
-        self.erase_dock(buf, dock, cursor_y)?;
-        let top = if let Some(y) = cursor_y {
-            // Only the emulator knows how many physical rows survived reflow.
-            y.saturating_sub(self.reported_offset(dock, y))
+        let top = if let Some(top) = self.erase_dock(buf, dock, cursor_y)? {
+            top
         } else if dock.size.0 != self.geometry.0
+            || (dock.cursor >= h && self.may_crop(dock, None))
             || matches!(dock.rollback, Some(Rollback::Prose(_)))
         {
             // Reflow can push the first cleared line below h - rows, especially
@@ -473,7 +533,8 @@ impl<W: Write> ShadowDiff<W> {
         buf.extend_from_slice(b"\x1b[?25l\x1b[0m");
         position(&mut buf, 0, top)?;
         let anchor = buf.len();
-        buf.extend_from_slice(b"\x1b[J\x1b[?7h");
+        erase_tail(&mut buf, Some(top), h)?;
+        buf.extend_from_slice(b"\x1b[?7h");
         let payload = buf.len();
         let mut cells = usize::from(pad.min(w - 1));
         buf.resize(payload + cells, b' ');
@@ -519,7 +580,7 @@ impl<W: Write> ShadowDiff<W> {
         let (w, h) = self.geometry;
         let w = geometry(w, h).0;
         let mut buf = self.update();
-        let resized = self.resized_inline();
+        let resized = self.resized_inline(self.surface);
         // When a live preview becomes history, consume its rows from the top.
         // The bottom-aligned suffix stays where it was, including the draft.
         let consume = self
@@ -556,7 +617,7 @@ impl<W: Write> ShadowDiff<W> {
                         .truncate(usize::from(dock.rows.saturating_sub(1)));
                 }
             } else {
-                buf.extend_from_slice(b"\x1b[J");
+                erase_tail(&mut buf, Some(top), h)?;
             }
         }
         let pad = pad.min(w);

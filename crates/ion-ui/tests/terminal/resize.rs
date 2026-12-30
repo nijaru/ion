@@ -235,7 +235,7 @@ fn narrow_inspection_preserves_draft_and_evidence() {
 
     pty.send("\x1bc");
     let enter = pty.wait_visible("Recorded edits and writes");
-    assert_one_presentation(&enter, "\x1b[J", "Recorded edits");
+    assert_one_presentation(&enter, "\x1b[24M", "Recorded edits");
     pty.send("\r");
     pty.wait_visible("History · Esc back");
     inspect_sizes(&mut pty, |frame| {
@@ -346,9 +346,9 @@ fn scrollback(pty: &mut Pty) -> Vec<String> {
     rows
 }
 
-fn check_resize(out: &str, marker: &str) {
+fn check_resize(out: &str, height: u16, marker: &str) {
     untouched(out);
-    assert_one_presentation(out, "\x1b[J", marker);
+    assert_one_presentation(out, &format!("\x1b[{height}M"), marker);
 }
 
 fn assert_one_presentation(out: &str, transition: &str, marker: &str) {
@@ -387,7 +387,14 @@ fn capped_stream_resizes_without_publishing_the_preview_or_draft() {
         (32, 12, Some("Preview limited")),
         (100, 24, None),
     ] {
-        check_resize(&pty.resize(w, h), "KEEPDRAFT");
+        let out = pty.resize(w, h);
+        if h == 12 {
+            // The entire 36-row viewport's dock was below the crop.
+            untouched(&out);
+            assert_one_presentation(&out, "\x1b[12;1H\r\n", "KEEPDRAFT");
+        } else {
+            check_resize(&out, h, "KEEPDRAFT");
+        }
         if let Some(marker) = next {
             pty.signal("-USR2");
             untouched(&pty.wait_visible(marker));
@@ -430,15 +437,15 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     pty.wait_for("KEEPDRAFT");
 
     // Width shrink: the dock repositions, scrollback rows stay untouched.
-    check_resize(&pty.resize(60, 24), "KEEPDRAFT");
+    check_resize(&pty.resize(60, 24), 24, "KEEPDRAFT");
 
     // Width grow: same guarantee.
-    check_resize(&pty.resize(100, 24), "KEEPDRAFT");
+    check_resize(&pty.resize(100, 24), 24, "KEEPDRAFT");
 
     // Disclosure never switches buffers or reprints unrelated prompts.
     pty.send("\x0f");
     untouched(&pty.wait_for("Tool output expanded"));
-    check_resize(&pty.resize(64, 20), "KEEPDRAFT");
+    check_resize(&pty.resize(64, 20), 20, "KEEPDRAFT");
     pty.send("\x0f");
     pty.wait_visible("Tool output collapsed");
 
@@ -448,7 +455,7 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     pty.wait_for("HEAD-LIVE");
     pty.send("MIDRAFT");
     pty.wait_for("MIDRAFT");
-    check_resize(&pty.resize(44, 24), "MIDRAFT");
+    check_resize(&pty.resize(44, 24), 24, "MIDRAFT");
     pty.signal("-USR2");
     pty.wait_for("TAIL-LIVE");
     pty.signal("-USR2");
@@ -461,7 +468,7 @@ fn resize_matrix_keeps_native_scrollback_draft_and_live_tail() {
     pty.wait_for("HEAD-LIVE");
     pty.send("\x0f");
     untouched(&pty.wait_for("Tool output expanded"));
-    check_resize(&pty.resize(48, 22), "HEAD-LIVE");
+    check_resize(&pty.resize(48, 22), 22, "HEAD-LIVE");
     pty.send("\x0f");
     pty.wait_visible("Tool output collapsed");
     pty.send("KEPT2");
