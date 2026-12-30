@@ -66,18 +66,28 @@ async fn transcript_find_scans_the_journal_and_jumps_to_a_match() {
     // The marker is spelled so the command text itself never contains it.
     tty.send(
         "!{ i=0; while [ $i -lt 20000 ]; do if [ \"$i\" -eq 500 ]; then \
-         printf 'FINDME_%s\\n' 'DEEP''_MARKER'; else printf 'pad line %s\\n' \"$i\"; fi; \
+         printf 'FIRST_%s\\n' 'DEEP''_MARKER'; elif [ \"$i\" -eq 850 ]; then \
+         printf 'SECOND_%s\\n' 'DEEP''_MARKER'; else printf 'pad line %s\\n' \"$i\"; fi; \
          i=$((i+1)); done; }\r",
     )
     .await;
     ended(&h, 1).await;
-    // Wait until the artifact capture is clipped so the viewer is fully live.
-    tty.until("Ctrl+O: ≥").await;
+    tty.until_visible("Ctrl+O: ≥").await;
     tty.send("\x1b[102;6udeep_marker").await;
-    tty.until("1/1").await;
-    // Enter jumps to the hit; the matching row becomes visible.
+    // Find selects the nearest hit automatically. A terminal diff may only
+    // emit the changed digit, so check the count and row in the same frame.
+    let hits = [("1/2", "FIRST_DEEP_MARKER"), ("2/2", "SECOND_DEEP_MARKER")];
+    let visible = |frame: &str, (count, marker): (&str, &str)| {
+        frame.contains(count) && frame.contains(marker)
+    };
+    tty.until_frame("initial search hit", |frame| {
+        hits.iter().any(|&hit| visible(frame, hit))
+    })
+    .await;
+    let next = usize::from(visible(&tty.parser.screen().contents(), hits[0]));
     tty.send("\r").await;
-    tty.until("FINDME_DEEP_MARKER").await;
+    tty.until_frame("next search hit", |frame| visible(frame, hits[next]))
+        .await;
     tty.send("\x1b").await;
     tty.until("\x1b[?1049l").await;
     tty.send("/quit\r").await;
