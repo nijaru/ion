@@ -813,6 +813,25 @@ fn summarize_diff<'a>(
     (rows, extra)
 }
 
+/// Inline publication waits for its previews together. Multiple wrappers can
+/// publish more child edits than fit in the cache. Split between declarations,
+/// not inside a run of siblings that must be sorted together.
+pub(crate) fn publication_prefix(batch: &[Item]) -> &[Item] {
+    let cap = super::artifact::CAPACITY;
+    let Some(next) = batch.get(cap) else {
+        return batch;
+    };
+    let prefix = &batch[..cap];
+    if let Some(occ) = occurrence(next)
+        && let Some(i) = prefix
+            .iter()
+            .rposition(|item| occurrence(item).is_none_or(|other| other.seq != occ.seq))
+    {
+        return &prefix[..=i];
+    }
+    prefix
+}
+
 fn occurrence(item: &Item) -> Option<ion_session::OccurrenceId> {
     match item.kind {
         ItemKind::Tool {
@@ -1104,7 +1123,7 @@ pub(super) fn group_child(
     cap: usize,
 ) -> Rows {
     let req = detail.request(item);
-    let captured = req.as_ref().and_then(|r| artifacts.get(&r.artifact.id));
+    let captured = req.as_ref().and_then(|r| artifacts.get(&r.item));
     let mut rows = Rows::default();
     render_into(&mut rows, &item.kind, w, detail, captured, cap);
     rows

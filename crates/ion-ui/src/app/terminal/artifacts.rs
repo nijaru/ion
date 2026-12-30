@@ -72,9 +72,7 @@ impl Loaded {
                 log.found(&req, found);
             }
             Self::Preview(req, preview) => {
-                app.session
-                    .viewport
-                    .artifact_loaded(req.item, req.artifact.id, preview);
+                app.session.viewport.artifact_loaded(req.item, preview);
             }
         }
         app.session.scheduler.immediate();

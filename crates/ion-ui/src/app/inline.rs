@@ -4,7 +4,9 @@ use std::{collections::VecDeque, io::Write};
 use ion_session::{Item, ItemKind};
 use ion_tui::screen::{InlineMark, PublicationUnit};
 
-use crate::view::{Compact, Detail, GroupRows, ItemGroup, item_group, render_group, tool_batch};
+use crate::view::{
+    Compact, Detail, GroupRows, ItemGroup, item_group, publication_prefix, render_group, tool_batch,
+};
 
 use super::{PublicationStatus, ShadowDiff, TuiApp, TuiError, WriteStatus, footer};
 
@@ -89,7 +91,7 @@ impl TuiApp {
     fn batch_has_diff(&self, start: usize) -> bool {
         let items = self.session.transcript.items();
         let batch = if self.ui.tool_display.grouped {
-            tool_batch(items, start)
+            publication_prefix(tool_batch(items, start))
         } else {
             &items[start..=start]
         };
@@ -284,10 +286,13 @@ impl TuiApp {
         let diffs = self.ui.tool_display.inline_diffs;
         let (rows, end) = if group == ItemGroup::Tool && self.ui.tool_display.grouped {
             let batch = tool_batch(items, self.session.next_item);
+            // Check the entire group before taking a bounded prefix: later
+            // results can still change the order of siblings.
+            let pending = self.pending_batch(batch);
+            let batch = publication_prefix(batch);
             let end = self.session.next_item + batch.len();
             let mut waiting = false;
-            // A large batch must not evict its own previews while loading;
-            // bound in-flight reads so cached items don't starve items 33..128.
+            // Bound outstanding reads independently of the preview cache.
             let detail = Detail::Branch { last: false, diffs };
             let mut in_flight = 0usize;
             for req in batch.iter().filter_map(|item| detail.request(item)) {
@@ -299,7 +304,7 @@ impl TuiApp {
                     }
                 }
             }
-            if self.pending_batch(batch) || waiting {
+            if pending || waiting {
                 return false;
             }
             (
@@ -323,7 +328,7 @@ impl TuiApp {
             }
             let preview = req
                 .as_ref()
-                .and_then(|req| self.session.viewport.artifacts.get(&req.artifact.id));
+                .and_then(|req| self.session.viewport.artifacts.get(&req.item));
             (
                 Compact::new(item, self.ui.terminal_size, lead, detail, preview),
                 self.session.next_item + 1,

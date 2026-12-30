@@ -21,7 +21,7 @@ pub use tool::ToolDisplay;
 pub(crate) use {
     live::{LiveGeometry, LiveRows, LiveWindow},
     project::{Compact, ItemGroup, has_reasoning, item_group, last_group, tool_batch},
-    tool::{Detail, GroupRows, render_group},
+    tool::{Detail, GroupRows, publication_prefix, render_group},
 };
 
 use artifact::Artifacts;
@@ -751,20 +751,13 @@ impl Viewport {
         self.cache
             .get((item.id, w, detail, thinking, lead_blank, None), || {
                 let req = detail.request(item);
-                let artifact = req
-                    .as_ref()
-                    .and_then(|r| self.artifacts.get(&r.artifact.id));
+                let artifact = req.as_ref().and_then(|r| self.artifacts.get(&r.item));
                 Projection::new(item, w, detail, thinking, lead_blank, artifact)
             })
     }
 
-    pub(crate) fn artifact_loaded(
-        &mut self,
-        id: ItemId,
-        artifact: ion_session::ArtifactId,
-        preview: Option<artifact::Preview>,
-    ) {
-        self.artifacts.insert(artifact, preview);
+    pub(crate) fn artifact_loaded(&mut self, id: ItemId, preview: Option<artifact::Preview>) {
+        self.artifacts.insert(id, preview);
         self.cache.invalidate(id);
         self.artifact_version += 1;
     }

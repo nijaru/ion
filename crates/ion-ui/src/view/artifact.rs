@@ -1,7 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 
-use ion_session::{ArtifactId, ArtifactRef, Item, ItemId, ItemKind};
+use ion_session::{ArtifactRef, Item, ItemId, ItemKind};
 
+pub(super) const CAPACITY: usize = 256;
 pub(crate) const LIMIT: usize = 64 * 1024;
 pub(crate) const TAIL: usize = 8 * 1024;
 
@@ -14,10 +15,12 @@ pub(crate) struct Preview {
 
 #[derive(Default)]
 pub(crate) struct Artifacts {
-    values: HashMap<ArtifactId, Option<Preview>>,
-    order: VecDeque<ArtifactId>,
+    // A shared capture can have different preview policies and cached layouts
+    // per transcript item. The viewport scopes these IDs to one session.
+    values: HashMap<ItemId, Option<Preview>>,
+    order: VecDeque<ItemId>,
     requests: VecDeque<Request>,
-    pending: Option<ArtifactId>,
+    pending: Option<ItemId>,
     enabled: bool,
 }
 
@@ -26,18 +29,15 @@ impl Artifacts {
         self.enabled = true;
     }
 
-    pub fn get(&self, id: &ArtifactId) -> Option<&Preview> {
+    pub fn get(&self, id: &ItemId) -> Option<&Preview> {
         self.values.get(id).and_then(Option::as_ref)
     }
 
     pub fn request(&mut self, req: Request) -> bool {
-        let a = &req.artifact;
-        if !self.enabled || self.values.contains_key(&a.id) {
+        if !self.enabled || self.values.contains_key(&req.item) {
             return false;
         }
-        if self.pending.as_ref() != Some(&a.id)
-            && !self.requests.iter().any(|r| r.artifact.id == a.id)
-        {
+        if self.pending != Some(req.item) && !self.requests.iter().any(|r| r.item == req.item) {
             self.requests.push_back(req);
         }
         true
@@ -45,17 +45,17 @@ impl Artifacts {
 
     pub fn next(&mut self) -> Option<Request> {
         let req = self.requests.pop_front()?;
-        self.pending = Some(req.artifact.id.clone());
+        self.pending = Some(req.item);
         Some(req)
     }
 
-    pub fn insert(&mut self, id: ArtifactId, preview: Option<Preview>) {
+    pub fn insert(&mut self, id: ItemId, preview: Option<Preview>) {
         self.pending = None;
-        if self.values.insert(id.clone(), preview).is_some() {
+        if self.values.insert(id, preview).is_some() {
             self.order.retain(|old| *old != id);
         }
         self.order.push_back(id);
-        if self.order.len() > 256
+        if self.order.len() > CAPACITY
             && let Some(old) = self.order.pop_front()
         {
             self.values.remove(&old);

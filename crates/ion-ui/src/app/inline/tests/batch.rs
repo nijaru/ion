@@ -91,6 +91,73 @@ fn live_batch_completions_replace_the_declared_branch_in_place() {
 }
 
 #[test]
+fn grouped_publication_finishes_when_child_edits_outnumber_cached_previews() {
+    let mut app = TuiApp::new(100, 32);
+    app.ui.tool_display.grouped = true;
+    app.ui.tool_display.inline_diffs = true;
+    app.session.viewport.artifacts.enable();
+    app.notice(Notice::Committed(batch_record(TURN, &["codemode"; 3])))
+        .unwrap();
+    for i in 0..257 {
+        let seq = Seq(2 + 2 * i);
+        app.notice(Notice::Committed(Record {
+            seq,
+            entry: Entry::ChildToolIntent {
+                turn: TURN,
+                generation: 1,
+                parent: OccurrenceId {
+                    seq: Seq(1),
+                    idx: (i / 128) as u16,
+                },
+                tool: "edit".into(),
+                facts: None,
+                args: serde_json::json!({}),
+                replay: ReplayPolicy::Unsafe,
+            },
+        }))
+        .unwrap();
+        app.notice(Notice::Committed(Record {
+            seq: Seq(seq.0 + 1),
+            entry: Entry::ChildToolObserved {
+                turn: TURN,
+                occ: OccurrenceId { seq, idx: 0 },
+                status: ToolStatus::Ok,
+                model_view: String::new(),
+                evidence: ion_session::ToolEvidence::publication(vec![format!("{i}.rs")]),
+                artifact: Some(ion_session::ArtifactRef {
+                    id: ion_session::ArtifactId("shared".into()),
+                    bytes: 100_000,
+                    complete: true,
+                    sha256: [0; 32],
+                }),
+            },
+        }))
+        .unwrap();
+    }
+    for call in 1..=3 {
+        tool(&mut app, 1, call, "codemode");
+    }
+    app.session.next_item = 1;
+    let mut loaded = std::collections::HashSet::new();
+    for _ in 0..20 {
+        if app.stage_publication(ItemGroup::Tool) {
+            let p = app.session.publication.take().unwrap();
+            assert!(p.end > app.session.next_item);
+            app.session.next_item = p.end;
+            if p.end == app.transcript().items().len() {
+                break;
+            }
+        }
+        while let Some(req) = app.session.viewport.artifacts.next() {
+            assert!(loaded.insert(req.item), "group evicted its own preview");
+            app.session.viewport.artifact_loaded(req.item, None);
+        }
+    }
+    assert_eq!(loaded.len(), 257);
+    assert_eq!(app.session.next_item, app.transcript().items().len());
+}
+
+#[test]
 fn paged_replay_orders_branches_but_changes_keeps_publication_ids() {
     let mut app = TuiApp::new(100, 32);
     let term = Terminal(vt100::Parser::new(32, 100, 128).into());

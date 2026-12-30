@@ -757,7 +757,7 @@ fn stopping_a_stream_keeps_the_remaining_search_hit_in_view() {
     assert_eq!(app.session.search.as_ref().unwrap().len(), 1);
 }
 
-fn capture(app: &mut TuiApp, bytes: u64) -> ion_session::ArtifactId {
+fn capture(app: &mut TuiApp, bytes: u64) {
     use ion_session::{ArtifactId, ArtifactRef};
     let id = ArtifactId("capture".into());
     app.notice(Notice::Committed(Record {
@@ -774,7 +774,7 @@ fn capture(app: &mut TuiApp, bytes: u64) -> ion_session::ArtifactId {
             status: ToolStatus::Ok,
             model_view: "ordinary output".into(),
             artifact: Some(ArtifactRef {
-                id: id.clone(),
+                id,
                 bytes,
                 sha256: [0; 32],
                 complete: true,
@@ -785,7 +785,6 @@ fn capture(app: &mut TuiApp, bytes: u64) -> ion_session::ArtifactId {
         },
     }))
     .unwrap();
-    id
 }
 
 fn screen(app: &mut TuiApp) -> String {
@@ -969,14 +968,13 @@ fn help_renders_history_and_output_actions() {
 #[test]
 fn history_search_refreshes_when_an_artifact_arrives() {
     let mut app = TuiApp::new(80, 8);
-    let id = capture(&mut app, 16);
+    capture(&mut app, 16);
     app.set_mode(Mode::Viewer);
     keys(&mut app, b"\x1b[102;6uneedle\r");
     assert_eq!(app.session.search.as_ref().unwrap().len(), 0);
 
     app.session.viewport.artifact_loaded(
         app.session.transcript.items()[0].id,
-        id,
         Some(crate::view::artifact::Preview {
             text: "needle in capture".into(),
             tail: None,

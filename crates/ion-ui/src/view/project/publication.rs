@@ -88,7 +88,7 @@ impl Compact {
             .iter()
             .map(|item| {
                 let req = detail.request(item)?;
-                artifacts.get(&req.artifact.id).cloned()
+                artifacts.get(&req.item).cloned()
             })
             .collect();
         Self::stage(items, layout.into(), lead, detail, previews)

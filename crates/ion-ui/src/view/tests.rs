@@ -1322,6 +1322,62 @@ fn long_tool_targets_leave_room_for_plain_text_status() {
 }
 
 #[test]
+fn shared_capture_refreshes_each_history_row_with_its_own_preview() {
+    let span = ion_session::ArtifactRef {
+        id: ion_session::ArtifactId("shared".into()),
+        bytes: 100_000,
+        sha256: [0; 32],
+        complete: true,
+    };
+    for names in [["bash", "reader"], ["reader", "bash"]] {
+        let items = names
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let mut k = kind(name, ToolStatus::Ok, "pending");
+                if let ItemKind::Tool { artifact, .. } = &mut k {
+                    *artifact = Some(span.clone());
+                }
+                item(i as u64 + 1, k)
+            })
+            .collect::<Vec<_>>();
+        let mut view = super::Viewport::default();
+        let session = ion_session::SessionId("test".into());
+        view.rows(&session, &items, &[], 80, 30, true);
+        view.artifacts.enable();
+        view.rows(&session, &items, &[], 80, 30, true);
+        for _ in 0..2 {
+            let req = view
+                .artifacts
+                .next()
+                .expect("each row needs its own preview");
+            view.artifact_loaded(
+                req.item,
+                Some(Preview {
+                    text: if req.bash {
+                        "shell head"
+                    } else {
+                        "reader head"
+                    }
+                    .into(),
+                    tail: req.bash.then(|| "shell tail".into()),
+                    clipped: true,
+                }),
+            );
+        }
+        let rows = view.rows(&session, &items, &[], 80, 30, true).join("\n");
+        for marker in ["shell head", "reader head", "shell tail"] {
+            assert_eq!(rows.matches(marker).count(), 1, "{rows}");
+        }
+        // Item IDs are local to a session. Reusing a viewport must not carry
+        // a previous session's loaded text into these same revision numbers.
+        let other = ion_session::SessionId("other".into());
+        let rows = view.rows(&other, &items, &[], 80, 30, true).join("\n");
+        assert!(!rows.contains("shell head") && !rows.contains("reader head"));
+    }
+}
+
+#[test]
 fn history_keeps_committed_failure_alongside_captured_output() {
     let err = "Child session closed early";
     let mut kind = kind(
@@ -1332,7 +1388,7 @@ fn history_keeps_committed_failure_alongside_captured_output() {
     let id = ion_session::ArtifactId("captured".into());
     if let ItemKind::Tool { artifact, .. } = &mut kind {
         *artifact = Some(ion_session::ArtifactRef {
-            id: id.clone(),
+            id,
             bytes: 40,
             sha256: [0; 32],
             complete: false,
@@ -1350,7 +1406,6 @@ fn history_keeps_committed_failure_alongside_captured_output() {
         let separate = text == "partial output" && tail.is_none();
         view.artifact_loaded(
             items[0].id,
-            id.clone(),
             Some(Preview {
                 text,
                 tail,
