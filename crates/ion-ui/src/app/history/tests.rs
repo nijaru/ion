@@ -148,11 +148,24 @@ fn transcript_drag_across_one_wide_glyph_is_not_a_click() {
 
 #[test]
 fn transcript_drag_rejoins_soft_wraps_but_keeps_hard_breaks() {
-    use crate::Pointer::*;
     let text = "@https://example.org/abcdefghijklmnopqrstuvwxyz  next word\nlast!";
+    assert_drag_copy(text, 24, text);
+}
+
+#[test]
+fn transcript_drag_keeps_tab_spacing_at_a_soft_wrap() {
+    let text = "@abcdefghijklmnop\t!";
+    // Two margins and the prompt rail leave 19, 20, or 36 content cells.
+    assert_drag_copy(text, 23, "@abcdefghijklmnop  !");
+    assert_drag_copy(text, 24, "@abcdefghijklmnop   !");
+    assert_drag_copy(text, 40, "@abcdefghijklmnop   !");
+}
+
+fn assert_drag_copy(text: &str, w: u16, expected: &str) {
+    use crate::Pointer::*;
     let (_dir, _, records) = text_session(&[text.into()]);
     for mode in [Mode::Viewer, Mode::Fullscreen] {
-        let mut app = TuiApp::new(24, 22);
+        let mut app = TuiApp::new(w, 22);
         for rec in &records {
             app.notice(Notice::Committed(rec.clone())).unwrap();
         }
@@ -161,9 +174,40 @@ fn transcript_drag_rejoins_soft_wraps_but_keeps_hard_breaks() {
         let frame = out.shadow().unwrap();
         for (kind, ch) in [(Down, '@'), (Drag, '!'), (Up, '!')] {
             let i = frame.cells().iter().position(|c| c.ch == ch).unwrap();
-            pointer(&mut app, kind, (i % 24) as u16, (i / 24) as u16);
+            pointer(
+                &mut app,
+                kind,
+                (i % usize::from(w)) as u16,
+                (i / usize::from(w)) as u16,
+            );
         }
-        assert_eq!(app.session.copy.as_deref(), Some(text));
+        assert_eq!(app.session.copy.as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn log_drag_across_one_wide_glyph_is_not_a_click() {
+    use crate::Pointer::*;
+    let mut app = TuiApp::new(80, 8);
+    capture(&mut app, 5);
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"o");
+    let log = app.session.log.as_mut().unwrap();
+    log.loaded(&log.request().unwrap().clone(), Ok("A界B".into()));
+    let mut frame = crate::Frame::new(80, 8);
+    log.paint(&mut frame);
+    for (a, b) in [(1, 2), (2, 1), (1, 1)] {
+        log.pointer(Down, a, 1, frame.size());
+        log.pointer(Drag, b, 1, frame.size());
+        let mut painted = crate::Frame::new(80, 8);
+        log.paint(&mut painted);
+        assert!(
+            painted.cells()[81..83]
+                .iter()
+                .all(|c| c.style.reverse == (a != b))
+        );
+        log.pointer(Up, b, 1, frame.size());
+        assert_eq!(log.take_copy().as_deref(), (a != b).then_some("界"));
     }
 }
 

@@ -104,13 +104,21 @@ impl Row {
         }
     }
 
-    pub(super) fn join(&mut self, text: &str, last: Range<usize>, r: Range<usize>) {
+    pub(super) fn join(&mut self, text: &str, last: Range<usize>, r: Range<usize>, inner: u16) {
         if text[last.end..r.start].contains('\n') {
             return;
         }
         let end = last.end;
         // Restore spaces lost to reflow or indistinguishable from frame padding.
-        let trailing = text[last].bytes().rev().take_while(|&b| b == b' ').count();
+        let line = &text[last];
+        let body = line.trim_end_matches([' ', '\t']);
+        let padding = &line[body.len()..];
+        let trailing = if padding.contains('\t') {
+            // Tabs expand from the preceding content column, capped at the rail's inner edge.
+            width(line, inner) - width(body, inner)
+        } else {
+            padding.len()
+        };
         self.continuation.gap = Some(r.start - end + trailing);
         self.wrap = if end == r.start
             && !text[..end].ends_with(char::is_whitespace)
@@ -377,7 +385,7 @@ impl Rows {
             let at = source(i, r.start - start);
             let mut row = prefixed(first);
             if let Some(last) = prev {
-                row.join(text, last, r.clone());
+                row.join(text, last, r.clone(), inner);
             }
             prev = Some(r.clone());
             // Wrapping already chose grapheme boundaries. Printable ASCII

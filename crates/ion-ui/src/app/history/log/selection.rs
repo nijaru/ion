@@ -8,14 +8,15 @@ use super::{Log, Page};
 
 pub(super) struct Selection {
     anchor: Range<usize>,
-    focus: Range<usize>,
+    anchor_x: u16,
+    focus: Option<Range<usize>>,
     dragging: bool,
 }
 
 impl Selection {
     pub fn range(&self) -> Option<Range<usize>> {
-        (self.anchor != self.focus)
-            .then(|| self.anchor.start.min(self.focus.start)..self.anchor.end.max(self.focus.end))
+        let focus = self.focus.as_ref()?;
+        Some(self.anchor.start.min(focus.start)..self.anchor.end.max(focus.end))
     }
 }
 
@@ -52,10 +53,10 @@ impl Log {
             self.selection = if x >= w || y != at || row >= rows.rows.len() {
                 None
             } else {
-                let point = cell(text, rows, row, x, w);
                 Some(Selection {
-                    focus: point.clone(),
-                    anchor: point,
+                    anchor: cell(text, rows, row, x, w),
+                    anchor_x: x,
+                    focus: None,
                     dragging: true,
                 })
             };
@@ -64,11 +65,13 @@ impl Log {
         let Some(s) = self.selection.as_mut().filter(|s| s.dragging) else {
             return false;
         };
-        s.focus = if row < rows.rows.len() {
+        let focus = if row < rows.rows.len() {
             cell(text, rows, row, x, w)
         } else {
             text.len()..text.len()
         };
+        // Both columns of a wide glyph map to the same byte range.
+        s.focus = (focus != s.anchor || x != s.anchor_x && !focus.is_empty()).then_some(focus);
         if kind == Pointer::Up {
             s.dragging = false;
             if let Some(r) = s.range() {

@@ -37,7 +37,7 @@ impl Line<'_> {
             Row::default()
         };
         if let Some(last) = self.previous {
-            row.join(&self.text, last, self.range.clone());
+            row.join(&self.text, last, self.range.clone(), self.inner);
         }
         let line = &self.text[self.range];
         if printable_ascii(line) {
