@@ -722,6 +722,40 @@ fn help_shows_draft_aliases_and_contextual_actions() {
 }
 
 #[test]
+fn picker_word_delete_keeps_whitespace_clusters_whole() {
+    use crate::app::commands::MenuScreen;
+
+    let mut app = TuiApp::new(80, 24);
+    app.open_menu(MenuScreen::Prompts, vec![], None);
+    for separator in ["  ", "\u{600} ", " \u{301}"] {
+        app.step(TermEvent::Paste(format!("keep.me{separator}last  ")), None)
+            .unwrap();
+        app.key(Key::Ctrl('w'));
+        assert_eq!(app.session.menu.as_ref().unwrap().query, "keep.me");
+        app.key(Key::Ctrl('w'));
+        assert_eq!(app.session.menu.as_ref().unwrap().query, "");
+    }
+}
+
+#[test]
+fn image_path_backspace_removes_one_visible_character() {
+    use crate::app::attachment::Attachment;
+
+    for suffix in ["e\u{301}", "👍🏽", "👩‍💻", "🇯🇵", "界"] {
+        let mut app = TuiApp::new(80, 24);
+        feed(&mut app, b"draft\x1biicon");
+        feed(&mut app, suffix.as_bytes());
+        feed(&mut app, b"\x7f.png\r");
+        assert_eq!(app.next_action(), Some(Action::AttachImage));
+        assert!(
+            matches!(&app.session.attachment, Some(Attachment::Path { text, .. }) if text == "icon.png"),
+            "{suffix}"
+        );
+        assert_eq!(app.ui.composer.text(), "draft");
+    }
+}
+
+#[test]
 fn image_path_paste_accepts_line_endings_and_rejects_bad_edits_atomically() {
     use crate::{TermEvent, app::attachment::Attachment};
     for ending in ["\r", "\n", "\r\n"] {

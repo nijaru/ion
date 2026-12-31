@@ -35,10 +35,7 @@ impl Composer {
         }
         let trimmed = line.trim_start();
         let n = span(trimmed.split_word_bounds(), false);
-        self.snap(
-            self.boundary(self.caret + line.len() - trimmed.len() + n),
-            true,
-        )
+        self.snap(self.caret + line.len() - trimmed.len() + n, true)
     }
 }
 

@@ -49,6 +49,17 @@ pub(super) const OLDER: Key = PROMPTS;
 pub(super) const MOVE_UP: Key = DEQUEUE;
 pub(super) const ACCEPT: Key = SEND;
 
+/// Single-line fields edit at the end, but delete the same units as the composer.
+pub(super) fn backspace(text: &mut String) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let Some((start, _)) = text.grapheme_indices(true).next_back() else {
+        return false;
+    };
+    text.truncate(start);
+    true
+}
+
 pub(super) fn label(key: Key) -> String {
     match key {
         Key::Char(c) => c.to_string(),

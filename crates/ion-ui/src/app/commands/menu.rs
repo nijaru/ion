@@ -1,4 +1,4 @@
-use crate::app::keys::CLEAR;
+use crate::app::keys::{CLEAR, backspace};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Choice, Key, Menu, MenuScreen, PickerRow, TuiApp, models};
@@ -492,16 +492,21 @@ impl Menu {
                 return;
             }
             Key::Backspace if self.filterable() => {
-                if let Some((i, _)) = self.query.grapheme_indices(true).next_back() {
-                    self.query.truncate(i);
-                }
+                backspace(&mut self.query);
             }
             CLEAR if self.filterable() => self.query.clear(),
             Key::Ctrl('w') if self.filterable() => {
-                let text = self.query.trim_end();
-                let n = text
-                    .rsplit_once(char::is_whitespace)
-                    .map_or(0, |(head, _)| head.trim_end().len());
+                // Keep the picker's whitespace-delimited words, but don't
+                // split a cluster containing a space and a combining mark.
+                let space = |(_, g): &(usize, &str)| g.contains(char::is_whitespace);
+                let n = self
+                    .query
+                    .grapheme_indices(true)
+                    .rev()
+                    .skip_while(space)
+                    .skip_while(|g| !space(g))
+                    .find(|g| !space(g))
+                    .map_or(0, |(i, g)| i + g.len());
                 self.query.truncate(n);
             }
             _ => self.navigate(|picker| {

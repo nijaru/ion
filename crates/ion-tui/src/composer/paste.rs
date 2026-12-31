@@ -135,17 +135,4 @@ impl Composer {
             }
         });
     }
-
-    pub(super) fn snap(&self, at: usize, right: bool) -> usize {
-        match self.neighbors(at).1 {
-            Some(fold) if fold.raw.start < at => {
-                if right {
-                    fold.raw.end
-                } else {
-                    fold.raw.start
-                }
-            }
-            _ => at,
-        }
-    }
 }

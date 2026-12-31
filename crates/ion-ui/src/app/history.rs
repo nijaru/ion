@@ -1,6 +1,5 @@
 use ion_session::{Item, Seq};
 use std::time::{Duration, Instant};
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Key, Viewport,
@@ -531,8 +530,7 @@ impl TuiApp {
         match key {
             key if Shortcut::Back.matches(key) => self.close_search(),
             Key::Backspace => {
-                if let Some((i, _)) = search.query.grapheme_indices(true).next_back() {
-                    search.query.truncate(i);
+                if super::keys::backspace(&mut search.query) {
                     search.query_changed();
                 }
             }

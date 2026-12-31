@@ -306,6 +306,23 @@ fn undo_groups_typing_but_not_navigation_paste_or_newlines() {
 }
 
 #[test]
+fn word_movement_and_cuts_never_split_a_grapheme_at_a_word_boundary() {
+    // Unicode Prepend joins the following character, even across a word break.
+    for unit in ["\u{600}界", "\u{600}👍", "\u{600} \u{301}"] {
+        let mut c = Composer::default();
+        c.insert(&format!("keep {unit}"));
+        c.key(Key::WordLeft);
+        assert_eq!(c.caret(), "keep ".len(), "{unit:?}");
+        c.key(Key::WordRight);
+        assert_eq!(c.caret(), c.text().len());
+        c.key(Key::Ctrl('w'));
+        assert_eq!(c.text(), "keep ");
+        c.key(Key::Ctrl('y'));
+        assert_eq!(c.text(), format!("keep {unit}"));
+    }
+}
+
+#[test]
 fn word_motion_makes_progress_at_unicode_segment_edges() {
     let mut c = Composer::default();
     c.insert("ג' foo.rs");

@@ -4,7 +4,6 @@ use std::{
 };
 
 use ion_session::transcript::search_case;
-use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     super::{query, shortcuts::Shortcut},
@@ -104,9 +103,7 @@ impl Find {
     pub fn input(&mut self, key: Key) -> bool {
         match key {
             Key::Backspace => {
-                if let Some((start, _)) = self.query.grapheme_indices(true).next_back() {
-                    self.query.truncate(start);
-                }
+                crate::app::keys::backspace(&mut self.query);
             }
             key if Shortcut::Clear.matches(key) => self.query.clear(),
             _ => return false,

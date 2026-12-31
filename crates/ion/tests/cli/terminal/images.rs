@@ -36,7 +36,7 @@ async fn rejected_path_paste_cannot_attach_the_previous_image() {
     let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("first", sock.local_addr().unwrap())]);
-    for name in ["old.png", "correct.png"] {
+    for name in ["old.png", "correct.png", "correcte.png"] {
         fs::write(cli.path().join(name), STANDARD.decode(PNG).unwrap()).unwrap();
     }
     let mut tty = Pty::open(&mut cli.cmd(["--session", "draft.db", "--fullscreen"]));
@@ -45,7 +45,8 @@ async fn rejected_path_paste_cannot_attach_the_previous_image() {
     tty.until_visible("Image path: old.png").await;
     tty.send("\x1b[200~bad\npath\x1b[201~\r").await;
     tty.until_visible("Edit the image path").await;
-    tty.send("\x15correct.png\r").await;
+    // Deleting e + combining accent must not select the real sibling file.
+    tty.send("\x15correcte\u{301}\x7f.png\r").await;
     tty.until_visible("Attached: correct.png").await;
     tty.send("\x1bi\r").await;
     let (mut conn, req) = request(&sock).await;

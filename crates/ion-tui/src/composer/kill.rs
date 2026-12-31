@@ -108,7 +108,7 @@ impl Composer {
                     f
                 }),
             );
-            self.caret = self.boundary(inserted.end);
+            self.caret = self.snap(inserted.end, true);
         }
         // Literal protection belongs to the restored prefix, not to an
         // argument yanked into a command the user already typed.

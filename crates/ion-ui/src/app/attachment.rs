@@ -145,8 +145,9 @@ impl TuiApp {
             }) => match key {
                 Key::Char(c) => self.image_path(c.encode_utf8(&mut [0; 4])),
                 Key::Backspace => {
-                    path.pop();
-                    *rejected = false;
+                    if backspace(path) {
+                        *rejected = false;
+                    }
                 }
                 CLEAR => {
                     path.clear();

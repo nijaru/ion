@@ -326,7 +326,7 @@ impl Composer {
             }
             _ => Literal::No,
         };
-        self.caret = self.snap(self.boundary(at), true);
+        self.caret = self.snap(at, true);
     }
 
     fn clear_undo(&mut self) {
@@ -352,7 +352,7 @@ impl Composer {
         self.text = text;
         self.projection.rebuild(&self.text, &self.folds);
         self.protect_prompt();
-        self.caret = self.boundary(caret);
+        self.caret = self.snap(caret, true);
     }
 
     pub fn restore_command(&mut self, text: String) -> Result<(), String> {
@@ -548,19 +548,30 @@ impl Composer {
         )
     }
 
-    fn boundary(&self, at: usize) -> usize {
+    fn snap(&self, at: usize, forward: bool) -> usize {
         // Folded pastes are atomic even when their hidden bytes would
         // combine with an adjacent grapheme in the raw prompt.
         let (left, right) = self.neighbors(at);
         let start = left.map_or(0, |f| f.raw.end);
         let end = right.map_or(self.text.len(), |f| f.raw.start);
-        if at >= end || at == start {
+        if let Some(fold) = right
+            && at > fold.raw.start
+        {
+            return if forward {
+                fold.raw.end
+            } else {
+                fold.raw.start
+            };
+        }
+        if at == end || at == start {
             return at;
         }
         let text = &self.text[start..end];
         let mut cursor = unicode_segmentation::GraphemeCursor::new(at - start, text.len(), true);
         if cursor.is_boundary(text, 0) == Ok(true) {
             at
+        } else if !forward {
+            start + cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
         } else {
             start
                 + cursor
