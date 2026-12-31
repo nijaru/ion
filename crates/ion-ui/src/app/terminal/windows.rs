@@ -100,6 +100,10 @@ impl Terminal {
         self.modes.clone()
     }
 
+    pub fn discard_typeahead(&mut self) -> io::Result<bool> {
+        self.has_typeahead()
+    }
+
     pub fn has_typeahead(&self) -> io::Result<bool> {
         event::poll(Duration::ZERO)
     }

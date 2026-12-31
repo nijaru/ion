@@ -279,6 +279,14 @@ impl Terminal {
         Ok(true)
     }
 
+    pub fn discard_typeahead(&mut self) -> io::Result<bool> {
+        // An expired Esc can still join a delayed "[200~". While discarding
+        // input, keep that prefix pending instead of rearming the composer
+        // before the rest of the paste arrives.
+        self.deadline = None;
+        self.has_typeahead()
+    }
+
     pub fn has_typeahead(&self) -> io::Result<bool> {
         // AsyncFd readiness can lag a host call. Check the actual descriptor
         // as well as any partial paste or key sequence in the decoder.

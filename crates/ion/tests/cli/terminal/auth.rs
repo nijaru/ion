@@ -22,6 +22,7 @@ async fn prompt_with_key(tty: &mut Pty, sock: &TcpListener, key: &str) {
     let (mut conn, hdr, req) = crate::auth::request(sock, "/v1/chat/completions").await;
     assert_eq!(hdr["authorization"], format!("Bearer {key}"));
     assert_eq!(decode(&req)["model"], "first");
+    assert!(!decode(&req).to_string().contains("early-marker"));
     respond(
         &mut conn,
         &[
@@ -31,6 +32,36 @@ async fn prompt_with_key(tty: &mut Pty, sock: &TcpListener, key: &str) {
     )
     .await;
     tty.until_clean("key accepted", Some(key)).await;
+}
+
+#[tokio::test]
+async fn login_typeahead_never_becomes_a_prompt_or_a_message() {
+    for (prefix, tail) in [
+        ("early-marker\r", ""),
+        ("\x1b", "[200~early-marker\x1b[201~\r"),
+        ("\x1b[200~early-marker", "-tail\x1b[201~\r"),
+    ] {
+        let sock = listen().await;
+        let cli = Cli::new();
+        let home = save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+        let store = AuthStore::new(home);
+        store.save_api_key("local", OLD_KEY.into()).await.unwrap();
+        let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--read-only"]));
+        tty.ready().await;
+        tty.send(&format!("/login local\r{prefix}")).await;
+        if !tail.is_empty() {
+            tty.until_visible("Discarding early input").await;
+            tty.send(tail).await;
+        }
+        tty.until_visible("Early input discarded").await;
+        assert!(!tty.parser.screen().contents().contains("early-marker"));
+        assert_eq!(store.api_key("local").unwrap().as_deref(), Some(OLD_KEY));
+        login_key(&mut tty, "local").await;
+        tty.until_visible("Saved API key for local").await;
+        prompt_with_key(&mut tty, &sock, KEY).await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
 }
 
 #[tokio::test]

@@ -167,6 +167,7 @@ async fn interact<W: Write, H: TuiHost>(
     let picking = app.sessions_scope().is_some();
     let mut branch = None;
     let mut review_typeahead = false;
+    let mut discard_auth_input = false;
     let mut quota = crate::app::footer::QuotaRefresh::default();
     app.session.viewport.artifacts.enable();
     loop {
@@ -189,6 +190,9 @@ async fn interact<W: Write, H: TuiHost>(
                 app.session.stalled_paste = stalled;
                 app.session.scheduler.immediate();
             }
+        }
+        if discard_auth_input {
+            discard_auth_input = discard_early_input(app, tty, events)?;
         }
         app.poll_input_history();
         let before = app.ui_prefs();
@@ -279,6 +283,11 @@ async fn interact<W: Write, H: TuiHost>(
                 Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
                 result => result?,
             },
+            Outcome::Login(..) | Outcome::AddProvider
+                if !events.is_empty() || tty.has_typeahead()? =>
+            {
+                discard_auth_input = discard_early_input(app, tty, events)?;
+            }
             Outcome::AddProvider => {
                 if !auth::can_prompt(session, app, "adding a provider").await? {
                     continue;
@@ -445,6 +454,33 @@ async fn interact<W: Write, H: TuiHost>(
             _ = tokio::time::sleep_until((now + tick).into()) => {}
         }
     }
+}
+
+// The hidden prompt reads the terminal directly. It cannot consume bytes
+// already decoded here, and replaying them after login could send a key to
+// the model. Refuse the handoff and drain through the existing decoder so
+// a split paste stays quarantined until its terminator or explicit cancel.
+fn discard_early_input(
+    app: &mut TuiApp,
+    tty: &mut Terminal,
+    events: &mut VecDeque<crate::TermEvent>,
+) -> Result<bool, TuiError> {
+    for event in events.drain(..) {
+        if matches!(event, crate::TermEvent::Resize(..)) {
+            app.step(event, None)?;
+        }
+    }
+    let pending = tty.discard_typeahead()?;
+    let warning = if pending {
+        "Discarding early input · Ctrl+C to clear"
+    } else {
+        "Early input discarded · retry and wait for the prompt"
+    };
+    if app.session.warning.as_deref() != Some(warning) {
+        app.session.warning = Some(warning.into());
+        app.session.scheduler.immediate();
+    }
+    Ok(pending)
 }
 
 fn finish_compaction(app: &mut TuiApp, out: Result<ion_agent::CompactOutcome, RuntimeError>) {
