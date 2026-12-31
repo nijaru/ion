@@ -39,7 +39,7 @@ pub fn discover(opts: SkillOptions<'_>) -> Discovery {
         .cwd
         .canonicalize()
         .unwrap_or_else(|_| opts.cwd.to_owned());
-    let root = crate::instructions::git_root(&cwd);
+    let root = crate::instructions::workspace_root(&cwd);
     // A shared user root is not a project override, even for workspaces under ~.
     let user_home = opts
         .user_home
@@ -47,7 +47,7 @@ pub fn discover(opts: SkillOptions<'_>) -> Discovery {
     let dirs = std::iter::once(cwd.join(".ion/skills"))
         .chain(
             cwd.ancestors()
-                .take_while(|dir| root.is_none_or(|root| dir.starts_with(root)))
+                .take_while(|dir| dir.starts_with(root))
                 .filter(|dir| Some(*dir) != user_home.as_deref())
                 .map(|dir| dir.join(".agents/skills")),
         )

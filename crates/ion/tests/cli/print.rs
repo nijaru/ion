@@ -718,6 +718,46 @@ async fn tools_and_reasoning_are_reflected_in_the_provider_request() {
 }
 
 #[tokio::test]
+async fn standalone_workspace_inherits_only_explicit_and_user_skills() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let cwd = cli.path().join("project");
+    for (dir, name) in [
+        (cli.path(), "parent"),
+        (&cwd, "local"),
+        (&cli.user_home(), "shared"),
+    ] {
+        let skills = dir.join(".agents/skills");
+        fs::create_dir_all(&skills).unwrap();
+        fs::write(
+            skills.join(format!("{name}.md")),
+            format!("---\ndescription: {name} skill\n---\nBody"),
+        )
+        .unwrap();
+        fs::write(dir.join("AGENTS.md"), format!("{name} guide")).unwrap();
+    }
+    let args = ["-p", "test", "--cwd", "project"];
+    for (extra, inherit_skill, inherit_guide) in [
+        (&[][..], false, false),
+        (&["--skill", "../.agents/skills/parent.md"][..], true, false),
+        (&[][..], true, true),
+    ] {
+        if inherit_guide {
+            fs::create_dir(cli.path().join(".git")).unwrap();
+        }
+        let (_, req) = capture(&cli, &sock, &[&args[..], extra].concat(), "").await;
+        let system = msgs(&req)[0]["content"].as_str().unwrap();
+        assert!(system.contains("local guide"));
+        assert!(system.contains("local skill"));
+        assert!(system.contains("shared skill"));
+        assert_eq!(system.contains("parent skill"), inherit_skill);
+        assert_eq!(system.contains("parent guide"), inherit_guide);
+    }
+}
+
+#[tokio::test]
 async fn system_prompt_uses_files_literal_addenda_and_discovered_skills() {
     let sock = listen().await;
     let cli = Cli::new();

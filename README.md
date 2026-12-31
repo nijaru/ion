@@ -875,7 +875,9 @@ into the prompt.
 
 Ion discovers skills in workspace `.ion/skills`, ancestor `.agents/skills` directories
 up to the Git root, `$ION_HOME/skills`, and `~/.agents/skills`. Changing `ION_HOME`
-doesn't move the shared `~/.agents/skills` directory. Each root accepts Markdown
+doesn't move the shared `~/.agents/skills` directory. Outside Git, Ion checks
+only the working directory for project skills. Use `--skill PATH` to include
+a parent directory's skills explicitly. Each root accepts Markdown
 files at the top level and `SKILL.md` in subdirectories. Give each skill a
 `description` in YAML frontmatter. Without a `name`, Ion uses the filename stem
 or the directory name for `SKILL.md`. Names must be a single word of at most 128 bytes.
