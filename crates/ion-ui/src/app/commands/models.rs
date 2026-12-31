@@ -565,6 +565,19 @@ impl TuiApp {
         } else {
             Discovery::Refreshing
         };
+        // Native discovery can add models, but must not silently change
+        // an already displayed provider between native and peer execution
+        // or replace the peer command. Keep the old choices until reopened.
+        let models = &browser.models;
+        if (models.agents != snapshot.agents || models.agent_owners != snapshot.agent_owners)
+            && menu.all_rows.iter().filter_map(provider_id).any(|p| {
+                models.agents.contains(p) != snapshot.agents.contains(p)
+                    || models.agent_owners.get(p) != snapshot.agent_owners.get(p)
+            })
+        {
+            menu.warning = Some("Model ownership changed on disk; reopen /model".into());
+            return;
+        }
         // Cycle order can include placeholders for unresolved patterns. Only
         // promote real catalog rows into the favorites prefix.
         let catalog_ids: std::collections::HashSet<_> =
@@ -577,11 +590,7 @@ impl TuiApp {
         let browse_len = scoped.len() + snapshot.rows.len();
         let default = snapshot.default_model.take().map(Choice::Model);
         browser.models.agents = std::mem::take(&mut snapshot.agents);
-        // Keep the initial owner identity snapshot for already-displayed ACP
-        // providers so a background refresh cannot silently bless a disk edit.
-        for (provider, owner) in std::mem::take(&mut snapshot.agent_owners) {
-            browser.models.agent_owners.entry(provider).or_insert(owner);
-        }
+        browser.models.agent_owners = std::mem::take(&mut snapshot.agent_owners);
         let (rest, facts) = catalog(snapshot, menu.active.as_ref(), default.as_ref());
         let mut rows = Choice::rows(scoped, Choice::Model);
         rows.extend(rest);

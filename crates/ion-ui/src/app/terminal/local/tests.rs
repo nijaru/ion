@@ -1914,16 +1914,9 @@ async fn acp_command_or_bridge_edit_on_disk_blocks_stale_model_switch() {
         let mut app = TuiApp::new(80, 24);
         app.start_models("");
         let token = app.models_request().expect("models request");
-        let initial = ChangingPeerHost.models().await.unwrap();
-        app.model_rows(&ChangingPeerHost, token, Ok(initial), None);
-        // Simulate a background refresh observing the edited identity on disk while
-        // the rows stay identical: it must not overwrite the displayed owner.
-        let mut refreshed = ChangingPeerHost.models().await.unwrap();
-        refreshed
-            .agent_owners
-            .insert("peer".into(), "owner-after-disk-edit".into());
+        let mut initial = ChangingPeerHost.models().await.unwrap();
         if staged {
-            refreshed.facts.insert(
+            initial.facts.insert(
                 "peer/model".into(),
                 crate::ModelFacts {
                     controls: Some(crate::ModelMeta::default()),
@@ -1931,11 +1924,29 @@ async fn acp_command_or_bridge_edit_on_disk_blocks_stale_model_switch() {
                 },
             );
         }
+        app.model_rows(&ChangingPeerHost, token, Ok(initial), None);
+        let mut refreshed = ChangingPeerHost.models().await.unwrap();
+        if staged {
+            refreshed
+                .agent_owners
+                .insert("peer".into(), "owner-after-disk-edit".into());
+        } else {
+            refreshed.agents.clear();
+            refreshed.agent_owners.clear();
+        }
         app.model_rows(&ChangingPeerHost, token, Ok(refreshed), Some(Ok(())));
+        assert_eq!(
+            app.session.menu.as_ref().unwrap().selected_owner(),
+            crate::ExpectedOwner::Peer(Some("owner-at-menu-open".into()))
+        );
         if staged {
             app.render(Instant::now(), &mut ShadowDiff::new(Vec::new()))
                 .unwrap();
             app.key(Key::Right);
+            assert!(matches!(
+                app.session.menu.as_ref().unwrap().screen,
+                MenuScreen::Thinking
+            ));
         }
         app.render(Instant::now(), &mut ShadowDiff::new(Vec::new()))
             .unwrap();
