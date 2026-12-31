@@ -290,6 +290,40 @@ async fn measured_history_above_the_byte_fallback_stays_in_the_model_window() {
 }
 
 #[tokio::test]
+async fn completed_answer_over_window_is_kept_and_compacted_before_next_prompt() {
+    let mut answer = say("original answer");
+    answer.usage = Some(Usage {
+        input: 100_001,
+        output: 3,
+        ..Default::default()
+    });
+    let script = Arc::new(ScriptedProvider::new([answer, say("next answer")]));
+    let summaries = Arc::new(ScriptedProvider::new([say("first turn")]));
+    let s = Runtime::builder(script.clone(), model())
+        .compaction(CompactionPolicy {
+            context_window: Some(100_000),
+            keep_recent_tokens: 0,
+            summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
+            ..Default::default()
+        })
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let first = s.prompt("first").await.unwrap();
+    assert_eq!(first.text, "original answer");
+    assert_eq!(first.outcome, TurnOutcome::Completed);
+    assert_eq!(script.requests().len(), 1);
+    assert_eq!(s.prompt("next").await.unwrap().text, "next answer");
+    assert_eq!(script.requests().len(), 2);
+    let requests = summaries.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].messages[0].text().contains("original answer"));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn reported_token_threshold_uses_the_summary_model_and_preserves_the_active_request() {
     let mut first = say("verified output");
     first.usage = Some(Usage {

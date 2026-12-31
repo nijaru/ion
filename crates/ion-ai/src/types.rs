@@ -430,6 +430,15 @@ pub struct Response {
     pub response_id: Option<String>,
 }
 
+impl Response {
+    /// Some providers can emit tool blocks even with a normal stop reason.
+    pub fn has_tool_calls(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, ContentPart::ToolCall { .. }))
+    }
+}
+
 pub fn is_silent_overflow(resp: &Response, context_window: u64) -> bool {
     let Some(usage) = resp.usage.filter(|_| context_window > 0) else {
         return false;
@@ -438,7 +447,17 @@ pub fn is_silent_overflow(resp: &Response, context_window: u64) -> bool {
         .input
         .max(usage.cache_read.saturating_add(usage.cache_write));
     match resp.stop {
-        StopReason::EndTurn => input > context_window,
+        // Usage is an estimate for the next request, not a reason to discard
+        // a completed answer and repeat inference against a different input.
+        StopReason::EndTurn => {
+            input > context_window
+                && (resp.has_tool_calls()
+                    || resp
+                        .parts
+                        .iter()
+                        .filter_map(ContentPart::text)
+                        .all(|s| s.trim().is_empty()))
+        }
         StopReason::MaxTokens => usage.output == 0 && input >= context_window,
         _ => false,
     }
@@ -561,6 +580,16 @@ mod tests {
         assert!(!is_silent_overflow(&resp, 0));
         assert!(!is_silent_overflow(&resp, 100));
         assert!(is_silent_overflow(&resp, 99));
+        resp.parts.push(ContentPart::Text("answer".into()));
+        assert!(!is_silent_overflow(&resp, 99));
+        resp.parts.push(ContentPart::ToolCall {
+            id: "1".into(),
+            name: "edit".into(),
+            args: serde_json::json!({}),
+            replay: None,
+        });
+        assert!(is_silent_overflow(&resp, 99));
+        resp.parts.clear();
         resp.stop = StopReason::MaxTokens;
         assert!(is_silent_overflow(&resp, 100));
         assert!(!is_silent_overflow(&resp, 101));
