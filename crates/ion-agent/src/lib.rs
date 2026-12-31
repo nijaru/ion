@@ -74,7 +74,7 @@ mod native {
         ArtifactId, ArtifactRef, Authority, Clock, ContextConfig, Entry, ExecutionId, InstantMs,
         JournalError, KeyReceipt, LiveTail, MachineError, OccurrenceId, PromptOrigin, Record,
         ReplayPolicy, RequestKey, Seq, SessionId, SqliteHistory, ToolStatus, TurnId, TurnOutcome,
-        WallMs,
+        UserPrompt, WallMs,
     };
     pub use tokio_util::sync::CancellationToken;
 }

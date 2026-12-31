@@ -453,7 +453,7 @@ mod tests {
         };
         let entry = Entry::TurnStarted {
             turn: TurnId(1),
-            origin: crate::PromptOrigin::User,
+            origin: Default::default(),
             key: None,
             input: msg,
             wall_ms: crate::WallMs(1),

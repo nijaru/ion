@@ -411,7 +411,7 @@ impl TurnMachine {
                     head,
                     key,
                     input,
-                    crate::PromptOrigin::User,
+                    crate::UserPrompt::Standard,
                     authority,
                     wall_ms,
                 )
@@ -433,7 +433,7 @@ impl TurnMachine {
                     head,
                     None,
                     input,
-                    crate::PromptOrigin::UserImage,
+                    crate::UserPrompt::RequireImage,
                     authority,
                     wall_ms,
                 )
@@ -488,7 +488,7 @@ impl TurnMachine {
         head: &JournalHead,
         key: Option<RequestKey>,
         input: Message,
-        origin: crate::PromptOrigin,
+        prompt: crate::UserPrompt,
         authority: Authority,
         wall_ms: WallMs,
     ) -> Result<Step, MachineError> {
@@ -497,6 +497,7 @@ impl TurnMachine {
         }
         let mut step = Proposal::new(head, Vec::new());
         let turn = head.next_turn;
+        let origin = crate::PromptOrigin::User(prompt);
         step.start(turn, key, input, origin, authority, wall_ms)?;
         step.receipt = Some(turn);
         step.model(turn, AttemptId(1));
@@ -761,7 +762,7 @@ impl Proposal {
         authority: Authority,
         wall_ms: WallMs,
     ) -> Result<(), MachineError> {
-        if !authority.valid() || !input.is_user_input() {
+        if !authority.valid() || !origin.accepts(&input, key.as_ref()) {
             return Err(invalid("invalid authority or input"));
         }
         if turn.0 == u64::MAX {

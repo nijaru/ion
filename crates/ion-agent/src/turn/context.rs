@@ -131,7 +131,7 @@ impl Envelope {
                 room: room.unwrap_or_else(|| Room::new(0)),
                 input_bytes,
                 tokens,
-                image_required: a.prompt == Some(ion_session::PromptOrigin::UserImage),
+                image_required: a.user_prompt() == Some(ion_session::UserPrompt::RequireImage),
                 pruned: a.context_pruned || prune.is_some(),
                 compact,
                 split: compact

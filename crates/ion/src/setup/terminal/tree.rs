@@ -203,7 +203,7 @@ fn branch(
             let Entry::TurnStarted { input, origin, .. } = &rec.entry else {
                 continue;
             };
-            if *origin != PromptOrigin::Continuation {
+            if matches!(origin, PromptOrigin::User(_)) {
                 let text = input.text();
                 if !text.trim().is_empty() {
                     prompts.insert(rec.seq, text);

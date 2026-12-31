@@ -85,7 +85,7 @@ impl SessionActor {
         let cancel = self.token()?;
         let Group { calls, budget } = group;
         let turn = active.turn;
-        let compact = active.is_user_prompt()
+        let compact = active.user_prompt().is_some()
             && !active.compaction_scheduled()
             && self.profile.summarizer_available();
         let active_tools = calls

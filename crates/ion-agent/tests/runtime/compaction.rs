@@ -477,7 +477,7 @@ async fn compact_tool_waits_for_settlement_and_continues_once() {
         })
         .collect();
     let [
-        (ion_session::PromptOrigin::User, original),
+        (ion_session::PromptOrigin::User(_), original),
         (ion_session::PromptOrigin::Continuation, generated),
     ] = inputs.as_slice()
     else {

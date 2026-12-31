@@ -8,7 +8,9 @@ use super::{
     ActiveTurnSummary, Entry, JournalError, JournalHead, QueuedCall, Record, ReplayPolicy,
     Scheduled, TurnOutcome, next_seq, transition,
 };
-use crate::{AttemptId, OccurrenceId, Seq, SessionId, ToolStatus, TurnId};
+use crate::{
+    AttemptId, OccurrenceId, PromptOrigin, Seq, SessionId, ToolStatus, TurnId, UserPrompt,
+};
 
 impl JournalHead {
     pub(crate) fn empty(session: SessionId) -> Self {
@@ -94,16 +96,7 @@ pub(crate) fn apply_entry(
             let (prompt, operator, facts) = match &rec.entry {
                 Entry::TurnStarted {
                     input, origin, key, ..
-                } if input.is_user_input()
-                    && (*origin == crate::PromptOrigin::User || key.is_none())
-                    && (*origin != crate::PromptOrigin::UserImage
-                        || input
-                            .parts
-                            .iter()
-                            .any(|p| matches!(p, ion_ai::ContentPart::Image(_)))) =>
-                {
-                    (Some(*origin), None, Arc::default())
-                }
+                } if origin.accepts(input, key.as_ref()) => (Some(*origin), None, Arc::default()),
                 Entry::OperatorStarted { call, facts, .. }
                     if ion_ai::validate_tool_args(&call.args).is_ok() =>
                 {
@@ -607,11 +600,11 @@ impl ActiveTurnSummary {
         self.mail.check(mail)
     }
 
-    pub fn is_user_prompt(&self) -> bool {
-        matches!(
-            self.prompt,
-            Some(crate::PromptOrigin::User | crate::PromptOrigin::UserImage)
-        )
+    pub fn user_prompt(&self) -> Option<UserPrompt> {
+        match self.prompt? {
+            PromptOrigin::User(prompt) => Some(prompt),
+            PromptOrigin::Continuation => None,
+        }
     }
 
     pub fn is_operator(&self) -> bool {

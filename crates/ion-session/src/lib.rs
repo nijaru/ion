@@ -29,7 +29,8 @@ pub use journal::{
     ActiveTurnSummary, AgentBinding, AgentErrorKind, AgentExecution, AgentUpdate, CheckpointFiles,
     CommitOutcome, CommitPlan, CompactRequest, Entry, ExecutionNote, Journal, JournalError,
     JournalHead, KeyReceipt, MemJournal, OperatorCall, PendingIntent, PromptOrigin, QueuedCall,
-    Record, ReplayPolicy, Scratchpad, ToolStatus, TurnOutcome, fold_head, validate_tool_batch,
+    Record, ReplayPolicy, Scratchpad, ToolStatus, TurnOutcome, UserPrompt, fold_head,
+    validate_tool_batch,
 };
 pub use machine::{
     AppliedStep, Authority, Committed, DispatchedCall, Effect, Event, ExecutionId, MachineError,

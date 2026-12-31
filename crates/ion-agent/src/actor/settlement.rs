@@ -245,7 +245,7 @@ mod tests {
         };
         let mut slot = None;
         let mut baseline = 0;
-        runs.committed(&[start(1, PromptOrigin::User)]);
+        runs.committed(&[start(1, PromptOrigin::default())]);
         Task::succeed(&mut slot, Succession::Acquire, &mut baseline, 0);
         let old = slot.as_mut().unwrap();
         let joined = old.joined.subscribe();

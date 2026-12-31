@@ -38,7 +38,7 @@ impl Updates {
         match &rec.entry {
             Entry::TurnStarted {
                 input,
-                origin: ion_session::PromptOrigin::User | ion_session::PromptOrigin::UserImage,
+                origin: ion_session::PromptOrigin::User(_),
                 ..
             }
             | Entry::SteerAdmitted { input, .. }

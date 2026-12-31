@@ -693,7 +693,7 @@ impl TuiApp {
         match &rec.entry {
             Entry::TurnStarted {
                 input: msg,
-                origin: ion_session::PromptOrigin::User | ion_session::PromptOrigin::UserImage,
+                origin: ion_session::PromptOrigin::User(_),
                 ..
             }
             | Entry::SteerAdmitted { input: msg, .. } => {

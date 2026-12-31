@@ -56,6 +56,61 @@ fn user_admission_rejects_provider_parts_even_in_raw_plans() {
 }
 
 #[test]
+fn image_requirement_is_an_admission_property_not_a_media_guess() {
+    let image = ion_ai::ImageData {
+        media_type: "image/png".into(),
+        data_b64: "AQI=".into(),
+    };
+    let mut input = msg("inspect");
+    input.parts.push(ContentPart::Image(image.clone()));
+    for (event, expected, tag) in [
+        (
+            Event::Submit {
+                key: None,
+                input,
+                authority: auth("model"),
+                wall_ms: WallMs(1),
+            },
+            UserPrompt::Standard,
+            "user",
+        ),
+        (
+            Event::SubmitImage {
+                text: "inspect".into(),
+                image,
+                authority: auth("model"),
+                wall_ms: WallMs(1),
+            },
+            UserPrompt::RequireImage,
+            "user_image",
+        ),
+    ] {
+        let mut j = MemJournal::new(sid());
+        run(&mut j, event);
+        let records = j.all_records().unwrap();
+        assert_eq!(
+            serde_json::to_value(&records[0].entry).unwrap()["origin"],
+            tag
+        );
+        assert_eq!(
+            j.head().unwrap().active.unwrap().user_prompt(),
+            Some(expected)
+        );
+    }
+    let mut j = MemJournal::new(sid());
+    let mut raw = plan(&j, submit("no image")).unwrap().into_plan().unwrap();
+    let Entry::TurnStarted { origin, key, .. } = &mut raw.entries[0] else {
+        unreachable!()
+    };
+    *key = None;
+    *origin = PromptOrigin::User(UserPrompt::RequireImage);
+    assert!(matches!(
+        j.commit(raw),
+        Err(JournalError::InvalidTransition(_))
+    ));
+}
+
+#[test]
 fn supplied_facts_must_cover_exactly_the_proposed_calls() {
     let mut j = MemJournal::new(sid());
     let operator = || Event::Operator {

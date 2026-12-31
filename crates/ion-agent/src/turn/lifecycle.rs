@@ -340,7 +340,7 @@ mod tests {
     #[test]
     fn only_adjacent_completed_successors_in_one_commit_continue() {
         let mut runs = Lifecycle::default();
-        runs.committed(&[record(start(1, PromptOrigin::User))]);
+        runs.committed(&[record(start(1, PromptOrigin::default()))]);
         let ended = record(end(1, TurnOutcome::Completed));
         let next = record(start(2, PromptOrigin::Continuation));
         assert!(matches!(
@@ -356,7 +356,7 @@ mod tests {
 
         for records in [
             vec![record(end(1, TurnOutcome::Stopped)), next.clone()],
-            vec![ended.clone(), record(start(2, PromptOrigin::User))],
+            vec![ended.clone(), record(start(2, PromptOrigin::default()))],
             vec![ended.clone(), record(start(3, PromptOrigin::Continuation))],
             vec![
                 ended,
@@ -371,7 +371,7 @@ mod tests {
             ],
         ] {
             let mut runs = Lifecycle::default();
-            runs.committed(&[record(start(1, PromptOrigin::User))]);
+            runs.committed(&[record(start(1, PromptOrigin::default()))]);
             assert!(matches!(
                 runs.committed(&records).as_slice(),
                 [Change::End(_), Change::Start(_)]
@@ -403,7 +403,7 @@ mod tests {
     fn cleanup_failure_spans_continuations_and_releases_once() {
         let mut runs = Lifecycle::default();
         assert_eq!(
-            runs.committed(&[record(start(1, PromptOrigin::User))]),
+            runs.committed(&[record(start(1, PromptOrigin::default()))]),
             [Change::Start(TurnId(1))]
         );
         for id in 1..=2 {
@@ -444,7 +444,7 @@ mod tests {
         assert_eq!(runs.unsettled(), None);
         assert_eq!(runs.idle(Join::Clean), None);
         assert!((1..=3).all(|id| runs.contains(TurnId(id))));
-        runs.committed(&[record(start(4, PromptOrigin::User))]);
+        runs.committed(&[record(start(4, PromptOrigin::default()))]);
         assert!(!runs.contains(TurnId(3)));
     }
 
@@ -461,7 +461,7 @@ mod tests {
         .enumerate()
         {
             let id = i as u64 + 1;
-            runs.committed(&[record(start(id, PromptOrigin::User))]);
+            runs.committed(&[record(start(id, PromptOrigin::default()))]);
             runs.committed(&[record(end(id, outcome))]);
             assert_eq!(runs.idle(Join::Clean).unwrap().allow_follow_ups, i == 0);
         }
@@ -514,7 +514,7 @@ mod tests {
             })]
         );
         assert_eq!(runs.idle(Join::Clean), None);
-        runs.committed(&[record(start(8, PromptOrigin::User))]);
+        runs.committed(&[record(start(8, PromptOrigin::default()))]);
         let changes = runs.committed(&[record(end(8, TurnOutcome::Completed))]);
         let [Change::End(next)] = changes.as_slice() else {
             panic!("missing second summary");

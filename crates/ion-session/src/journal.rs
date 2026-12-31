@@ -112,14 +112,45 @@ pub(crate) enum Scheduled {
     AfterTurn(Option<String>),
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptOrigin {
-    #[default]
-    User,
-    /// An explicitly reviewed attachment, not eligible for text-only fallback.
-    UserImage,
     Continuation,
+    // The user submission itself supplies the journal tag.
+    #[serde(untagged)]
+    User(UserPrompt),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UserPrompt {
+    #[serde(rename = "user")]
+    Standard,
+    /// An explicitly reviewed attachment, not eligible for text-only fallback.
+    #[serde(rename = "user_image")]
+    RequireImage,
+}
+
+impl PromptOrigin {
+    pub(crate) fn accepts(self, input: &Message, key: Option<&RequestKey>) -> bool {
+        input.is_user_input()
+            && match self {
+                Self::User(UserPrompt::Standard) => true,
+                Self::User(UserPrompt::RequireImage) => {
+                    key.is_none()
+                        && input
+                            .parts
+                            .iter()
+                            .any(|p| matches!(p, ion_ai::ContentPart::Image(_)))
+                }
+                Self::Continuation => key.is_none(),
+            }
+    }
+}
+
+impl Default for PromptOrigin {
+    fn default() -> Self {
+        Self::User(UserPrompt::Standard)
+    }
 }
 
 /// A peer session belongs to one Ion journal, not to forks of its history.
@@ -424,7 +455,7 @@ impl Entry {
                 turn,
                 key,
                 input,
-                origin: PromptOrigin::User,
+                origin: PromptOrigin::User(UserPrompt::Standard),
                 ..
             } => key
                 .as_ref()

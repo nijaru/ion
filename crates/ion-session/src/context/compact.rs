@@ -555,7 +555,7 @@ fn instruction(entry: &Entry) -> Option<(&'static str, &Message)> {
     match entry {
         Entry::TurnStarted {
             input,
-            origin: crate::PromptOrigin::User | crate::PromptOrigin::UserImage,
+            origin: crate::PromptOrigin::User(_),
             ..
         } => Some(("User", input)),
         Entry::SteerAdmitted { input, .. } => Some(("Steering", input)),
