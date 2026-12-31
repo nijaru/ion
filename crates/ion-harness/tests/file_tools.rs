@@ -636,6 +636,32 @@ async fn multiline_edit_keeps_mixed_endings_in_context_and_on_the_changed_line()
 }
 
 #[tokio::test]
+async fn omitted_final_break_still_governs_insertions_on_that_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    for (header, local) in [("\n", "\r\n"), ("\r\n", "\n"), ("\r", "\r\n")] {
+        for prefix in ["", "before\n", "head\nbefore\n"] {
+            fs::write(
+                &path,
+                format!("head{header}before{header}first{local}last{local}"),
+            )
+            .unwrap();
+            let args = json!({"path":"file","edits":[{
+                "old_text":format!("{prefix}first"), "new_text":format!("{prefix}first\nsecond")
+            }]});
+            EditTool::default()
+                .execute(args, ctx(dir.path()))
+                .await
+                .unwrap();
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                format!("head{header}before{header}first{local}second{local}last{local}")
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn adjacent_changes_keep_each_lines_own_break() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("file");
@@ -651,6 +677,34 @@ async fn adjacent_changes_keep_each_lines_own_break() {
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             format!("RED{a}GREEN{b}tail")
+        );
+    }
+}
+
+#[tokio::test]
+async fn fuzzy_edits_count_inline_and_line_end_candidates_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    let edit = EditTool::default();
+    let args = json!({"path":"file","edits":[{"old_text":"\"Run\" ","new_text":"\"Launch\" "}]});
+    for other in ["Menu: “Run”", "\"Run\""] {
+        let src = format!("Click “Run” to start.\n{other}\n");
+        fs::write(&path, &src).unwrap();
+        let err = edit
+            .execute(args.clone(), ctx(dir.path()))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("matched 2 occurrences"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), src);
+    }
+    // A token prefix isn't a candidate. An exact separator still wins
+    // before fuzzy matching, even when another line would match loosely.
+    for (quotes, menu) in [("“Run”", "“Run”ner"), ("\"Run\"", "“Run”")] {
+        fs::write(&path, format!("Click {quotes} to start.\nMenu: {menu}\n")).unwrap();
+        edit.execute(args.clone(), ctx(dir.path())).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("Click \"Launch\" to start.\nMenu: {menu}\n")
         );
     }
 }

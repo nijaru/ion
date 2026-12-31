@@ -53,7 +53,7 @@ impl Tool for EditTool {
     }
 
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:edit:v4", &self.root)
+        crate::root_identity("ion-coding:edit:v5", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {

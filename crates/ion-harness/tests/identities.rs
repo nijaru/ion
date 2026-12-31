@@ -10,7 +10,7 @@ fn builtins_have_stable_identities_and_scope_custom_settings() {
     let tools: [(&dyn Tool, &str); 9] = [
         (&ReadTool::default(), "read:v2"),
         (&WriteTool::default(), "write:v3"),
-        (&EditTool::default(), "edit:v4"),
+        (&EditTool::default(), "edit:v5"),
         (&FindTool::default(), "find:v3"),
         (&GrepTool::default(), "grep:v3"),
         (&LsTool::default(), "ls:v3"),

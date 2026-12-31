@@ -48,8 +48,14 @@ pub(super) fn replace(
                 )));
             }
         };
-        let eol = local_ending(body, at.start);
         let matched = &body[at.clone()];
+        // The last matched line owns its break even when the fragment stops
+        // before it. A match ending in a break must not borrow the next one.
+        let eol = if matched.ends_with(['\r', '\n']) {
+            local_ending(body, at.start)
+        } else {
+            local_ending(body, at.end)
+        };
         let new = lf(without_bom(&e.new_text, bom));
         let new = if old == new {
             matched.to_owned()
@@ -133,54 +139,35 @@ fn ending(s: &str) -> Option<&str> {
 // byte. Once ambiguity is clear, bound the work spent on the diagnostic.
 const COUNT_LIMIT: usize = 100;
 
-enum Boundary {
-    Anywhere,
-    WholeLines,
-    LineEnd,
-}
-
-fn unique(
-    src: &str,
-    old: &str,
-    boundary: Boundary,
-    mut project: impl FnMut(Range<usize>) -> Option<Range<usize>>,
-) -> Result<Option<Range<usize>>, usize> {
-    if old.is_empty() {
-        return Ok(None);
-    }
-    let finder = memchr::memmem::Finder::new(old);
-    let src = src.as_bytes();
-    let mut from = 0;
+// A trailing separator can be absent at a line boundary or present
+// inside a line. Both forms compete for the same unique match.
+fn unique(src: &str, needle: &str, at_eol: Option<&str>) -> Result<Option<Range<usize>>, usize> {
     let mut span = None;
     let mut count = 0;
-    while let Some(i) = finder.find(&src[from..]).map(|i| i + from) {
-        let end = i + old.len();
-        // Advance to the next possible boundary, not past the match: two
-        // overlapping multiline matches still make the edit ambiguous.
-        from = i + 1;
-        match boundary {
-            Boundary::WholeLines => {
-                from = memchr::memchr(b'\n', &src[i..]).map_or(src.len(), |n| i + n + 1);
-                if (i > 0 && src[i - 1] != b'\n')
-                    || (!old.ends_with('\n') && !matches!(src.get(end), None | Some(b'\n')))
-                {
-                    continue;
-                }
-            }
-            Boundary::LineEnd if !matches!(src.get(end), None | Some(b'\n')) => {
-                // The last line may end at EOF rather than a newline.
+    let mut search = |old: &str, line_end: bool| -> Result<(), usize> {
+        let finder = memchr::memmem::Finder::new(old);
+        let src = src.as_bytes();
+        let mut from = 0;
+        while let Some(i) = finder.find(&src[from..]).map(|i| i + from) {
+            let end = i + old.len();
+            if line_end && !matches!(src.get(end), None | Some(b'\n')) {
+                // Jump to the next possible suffix, including one at EOF.
                 from = memchr::memchr(b'\n', &src[end..]).map_or(src.len() - old.len(), |n| i + n);
                 continue;
             }
-            _ => {}
-        }
-        if let Some(at) = project(i..end) {
             count += 1;
             if count == COUNT_LIMIT {
                 return Err(count);
             }
-            span = Some(at);
+            span = Some(i..end);
+            // Overlapping matches still make the edit ambiguous.
+            from = i + 1;
         }
+        Ok(())
+    };
+    search(needle, false)?;
+    if let Some(trimmed) = at_eol {
+        search(trimmed, true)?;
     }
     if count > 1 { Err(count) } else { Ok(span) }
 }
@@ -190,7 +177,6 @@ type Match = Option<(Range<usize>, bool)>;
 struct Document<'a> {
     lines: Cow<'a, str>,
     removed: Vec<usize>,
-    trimmed: Option<Lines>,
     fuzzy: Option<Lines>,
 }
 
@@ -205,7 +191,6 @@ impl<'a> Document<'a> {
         Self {
             lines,
             removed,
-            trimmed: None,
             fuzzy: None,
         }
     }
@@ -215,18 +200,11 @@ impl<'a> Document<'a> {
     }
 
     fn find(&mut self, old: &str) -> Result<Match, usize> {
-        let (span, fuzzy) = if let Some(span) = unique(&self.lines, old, Boundary::Anywhere, Some)?
-        {
+        let (span, fuzzy) = if let Some(span) = unique(&self.lines, old, None)? {
             (span, false)
         } else if let Some(span) = self
-            .trimmed
-            .get_or_insert_with(|| Lines::new(&self.lines, trim))
-            .find(old, trim)?
-        {
-            (span, true)
-        } else if let Some(span) = self
             .fuzzy
-            .get_or_insert_with(|| Lines::new(&self.lines, normalize))
+            .get_or_insert_with(|| Lines::new(&self.lines))
             .find_fuzzy(&self.lines, old)?
         {
             (span, true)
@@ -246,7 +224,7 @@ struct Lines {
 }
 
 impl Lines {
-    fn new(src: &str, normalize: fn(&str) -> Cow<'_, str>) -> Self {
+    fn new(src: &str) -> Self {
         let mut text = String::with_capacity(src.len());
         let mut spans = Vec::new();
         let mut pos = 0;
@@ -262,46 +240,43 @@ impl Lines {
         Self { text, spans }
     }
 
-    fn find(
-        &self,
-        old: &str,
-        normalize: fn(&str) -> Cow<'_, str>,
-    ) -> Result<Option<Range<usize>>, usize> {
-        let Some(needle) = normalized_lines(old, normalize) else {
-            return Ok(None);
-        };
-        let Some(at) = unique(&self.text, &needle, Boundary::WholeLines, Some)? else {
-            return Ok(None);
-        };
-        let line = memchr::memchr_iter(b'\n', &self.text.as_bytes()[..at.start]).count();
-        let n = memchr::memchr_iter(b'\n', needle.as_bytes()).count();
-        let end = if needle.ends_with('\n') {
-            self.spans[line + n - 1].1 + 1
-        } else {
-            self.spans[line + n].1
-        };
-        Ok(Some(self.spans[line].0..end))
-    }
-
     fn find_fuzzy(&self, src: &str, old: &str) -> Result<Option<Range<usize>>, usize> {
-        let Some(needle) = normalized_lines(old, normalize) else {
+        let mut needle = String::with_capacity(old.len());
+        for line in old.split_inclusive('\n') {
+            if let Some(body) = line.strip_suffix('\n') {
+                needle.push_str(&normalize(body));
+                needle.push('\n');
+            } else {
+                // Keep the final separator for inline matches, e.g. "foo "
+                // can match "foo bar" but not "foobar".
+                needle.extend(line.chars().map(fuzzy::fold));
+            }
+        }
+        let trimmed = needle.trim_end_matches(|c: char| c != '\n' && c.is_whitespace());
+        // Trimming a whitespace-only final line would shorten the context.
+        if trimmed.is_empty() || (trimmed.ends_with('\n') && !old.ends_with('\n')) {
+            return Ok(None);
+        }
+        let at_eol = (trimmed.len() != needle.len()).then_some(trimmed);
+        let Some(at) = unique(&self.text, &needle, at_eol)? else {
             return Ok(None);
         };
-        // A trailing space in a fragment can separate tokens. Only discard it
-        // at a line boundary, never to match a prefix of a longer identifier.
-        let needs_eol = !old.ends_with('\n') && old.ends_with(char::is_whitespace);
-        let mut start_map = None;
-        let mut end_map = None;
-        let boundary = if needs_eol {
-            Boundary::LineEnd
-        } else {
-            Boundary::Anywhere
+        let mut cache = None;
+        let start = self.original(src, at.start, false, &mut cache);
+        let end = self.original(src, at.end, true, &mut cache);
+        let Some((start, mut end)) = start.zip(end) else {
+            return Ok(None);
         };
-        unique(&self.text, &needle, boundary, |at| {
-            let a = self.original(src, at.start, false, &mut start_map)?;
-            let b = self.original(src, at.end, true, &mut end_map)?;
-            (a < b).then_some(a..b)
-        })
+        // Decide ownership of trailing whitespace *after* checking uniqueness.
+        // Whole-line replacements own the final line's padding; fragments
+        // and matches ending in a newline leave neighboring bytes alone.
+        if (start == 0 || src[..start].ends_with('\n')) && !old.ends_with('\n') {
+            let rest = src[end..].trim_start_matches([' ', '\t']);
+            if rest.is_empty() || rest.starts_with('\n') {
+                end = src.len() - rest.len();
+            }
+        }
+        Ok((start < end).then_some(start..end))
     }
 
     fn original(
@@ -316,8 +291,7 @@ impl Lines {
             .partition_point(|&(_, _, pos)| pos <= at)
             .checked_sub(1)?;
         let (a, b, norm) = self.spans[line];
-        // A match starting at a newline skips trimmed whitespace. Its end
-        // never owns whitespace on either side of a line break.
+        // A match starting at a newline skips trimmed whitespace.
         if !end && self.text.as_bytes().get(at) == Some(&b'\n') {
             return Some(b);
         }
@@ -332,25 +306,6 @@ impl Lines {
         }
         cached.as_ref().map(|(_, map)| a + map.at(at - norm))
     }
-}
-
-fn normalized_lines(src: &str, normalize: fn(&str) -> Cow<'_, str>) -> Option<String> {
-    let mut out = String::with_capacity(src.len());
-    for line in src.split_inclusive('\n') {
-        out.push_str(&normalize(line.strip_suffix('\n').unwrap_or(line)));
-        if line.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    // Don't match fewer lines than the replacement's unchanged context uses.
-    if out.is_empty() || (out.ends_with('\n') && !src.ends_with('\n')) {
-        return None;
-    }
-    Some(out)
-}
-
-fn trim(s: &str) -> Cow<'_, str> {
-    Cow::Borrowed(s.trim_end_matches([' ', '\t']))
 }
 
 fn normalize(s: &str) -> Cow<'_, str> {
@@ -394,16 +349,13 @@ fn preserve(src: &str, old: &str, new: &str, eol: &str) -> String {
             let start = op.old_range().start;
             let mut style = lines
                 .get(start)
-                .filter(|(_, end)| !end.is_empty())
                 .or_else(|| lines[..start].last())
-                .map_or(eol, |&(_, end)| end);
+                .map_or(eol, |&(_, end)| if end.is_empty() { eol } else { end });
             let mut replaced = lines[op.old_range()].iter();
             for line in &b[op.new_range()] {
                 if let Some(line) = line.strip_suffix('\n') {
-                    if let Some(&(_, end)) = replaced.next()
-                        && !end.is_empty()
-                    {
-                        style = end;
+                    if let Some(&(_, end)) = replaced.next() {
+                        style = if end.is_empty() { eol } else { end };
                     }
                     out.push_str(line);
                     append(&mut out, style);
