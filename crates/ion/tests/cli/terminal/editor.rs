@@ -35,6 +35,57 @@ async fn gone(pid: Pid) {
 }
 
 #[tokio::test]
+async fn suspend_with_buffered_shell_input_keeps_only_the_original_draft() {
+    let cli = Cli::new();
+    save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("original\x1ashell-marker\r").await;
+    tty.until_visible("Early input discarded").await;
+    let frame = tty.parser.screen().contents();
+    assert!(frame.contains("original") && !frame.contains("shell-marker"));
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn enter_buffered_before_external_edit_cannot_submit_the_replacement() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let editor = cli.path().join("replace.sh");
+    fs::write(
+        &editor,
+        "#!/bin/sh\ntouch edited\nprintf replacement > \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut tty = Pty::open(cli.cmd(["--no-session"]).env("VISUAL", editor));
+    tty.ready().await;
+    tty.send("original\x07\r").await;
+    tty.until_visible("Early input discarded").await;
+    assert!(tty.parser.screen().contents().contains("original"));
+    assert!(!cli.path().join("edited").exists());
+
+    tty.send("\x07").await;
+    tty.until_visible("replacement").await;
+    assert!(
+        !tty.parser
+            .screen()
+            .contents()
+            .contains("Early input discarded")
+    );
+    tty.send("\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let msg = req["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(msg["content"], "replacement");
+    say(&mut conn, "received").await;
+    tty.until_idle("received").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn external_edit_keeps_a_folded_shell_example_literal() {
     let sock = listen().await;
     let cli = Cli::new();

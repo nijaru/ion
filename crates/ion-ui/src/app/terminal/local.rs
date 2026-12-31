@@ -167,7 +167,7 @@ async fn interact<W: Write, H: TuiHost>(
     let picking = app.sessions_scope().is_some();
     let mut branch = None;
     let mut review_typeahead = false;
-    let mut discard_auth_input = false;
+    let mut discarding = false;
     let mut quota = crate::app::footer::QuotaRefresh::default();
     app.session.viewport.artifacts.enable();
     loop {
@@ -191,8 +191,8 @@ async fn interact<W: Write, H: TuiHost>(
                 app.session.scheduler.immediate();
             }
         }
-        if discard_auth_input {
-            discard_auth_input = discard_early_input(app, tty, events)?;
+        if discarding {
+            discarding = discard_early_input(app, tty, events)?;
         }
         app.poll_input_history();
         let before = app.ui_prefs();
@@ -235,6 +235,12 @@ async fn interact<W: Write, H: TuiHost>(
         let outcome = view.next(app, before, pending, picking).await;
         let idle = matches!(outcome, Outcome::Idle);
         match outcome {
+            action
+                if action.hands_off_terminal()
+                    && (!events.is_empty() || tty.has_typeahead()?) =>
+            {
+                discarding = discard_early_input(app, tty, events)?;
+            }
             Outcome::Idle | Outcome::Handled => {}
             Outcome::Review => review_typeahead = true,
             Outcome::Switch(next) => return Ok(Some(*next)),
@@ -272,6 +278,7 @@ async fn interact<W: Write, H: TuiHost>(
             }
             #[cfg(unix)]
             Outcome::Suspend => {
+                app.ui.status = None;
                 suspend(app, tty, out).await?;
                 // Only stop Ion, not a parent shell sharing our process group.
                 let stopped = signal_hook::low_level::raise(signal_hook::consts::SIGTSTP);
@@ -283,11 +290,6 @@ async fn interact<W: Write, H: TuiHost>(
                 Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
                 result => result?,
             },
-            Outcome::Login(..) | Outcome::AddProvider
-                if !events.is_empty() || tty.has_typeahead()? =>
-            {
-                discard_auth_input = discard_early_input(app, tty, events)?;
-            }
             Outcome::AddProvider => {
                 if !auth::can_prompt(session, app, "adding a provider").await? {
                     continue;
@@ -456,10 +458,10 @@ async fn interact<W: Write, H: TuiHost>(
     }
 }
 
-// The hidden prompt reads the terminal directly. It cannot consume bytes
-// already decoded here, and replaying them after login could send a key to
-// the model. Refuse the handoff and drain through the existing decoder so
-// a split paste stays quarantined until its terminator or explicit cancel.
+// A prompt, editor or shell cannot consume input already decoded by Ion.
+// Replaying it on return could send a key or submit an unseen replacement.
+// Refuse the handoff and drain through the decoder so a split paste stays
+// quarantined until its terminator or explicit cancel.
 fn discard_early_input(
     app: &mut TuiApp,
     tty: &mut Terminal,
@@ -471,13 +473,13 @@ fn discard_early_input(
         }
     }
     let pending = tty.discard_typeahead()?;
-    let warning = if pending {
+    let status = if pending {
         "Discarding early input · Ctrl+C to clear"
     } else {
-        "Early input discarded · retry and wait for the prompt"
+        "Early input discarded · retry and wait for the terminal to switch"
     };
-    if app.session.warning.as_deref() != Some(warning) {
-        app.session.warning = Some(warning.into());
+    if app.ui.status.as_deref() != Some(status) {
+        app.ui.status = Some(status.into());
         app.session.scheduler.immediate();
     }
     Ok(pending)

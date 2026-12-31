@@ -24,6 +24,17 @@ pub(super) enum Outcome<H> {
     Logout(String),
 }
 
+impl<H> Outcome<H> {
+    pub(super) fn hands_off_terminal(&self) -> bool {
+        match self {
+            #[cfg(unix)]
+            Self::Suspend => true,
+            Self::EditDraft | Self::Login(..) | Self::AddProvider => true,
+            _ => false,
+        }
+    }
+}
+
 impl<H: TuiHost> View<'_, H> {
     // Controls and preference writes must not wait for the in-flight
     // admission. Only dequeue ordinary work once its receipt has arrived.
