@@ -1534,7 +1534,9 @@ async fn model_rows_align_context_and_badges_even_when_some_facts_are_missing() 
     app.session.menu.as_mut().unwrap().active = Some(Choice::Model("local/c".into()));
     let token = app.models_request().unwrap();
     // Discovery adds context windows without changing the rows or their order.
-    app.model_rows(&ScopedHost, token, Ok(scoped(catalog.rows.clone())), None);
+    let mut initial = scoped(catalog.rows.clone());
+    initial.agents.clone_from(&catalog.agents);
+    app.model_rows(&ScopedHost, token, Ok(initial), None);
     for (id, n) in [
         ("local/c", 400_000),
         ("local/b", 1_000_000),
