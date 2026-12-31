@@ -23,6 +23,16 @@ pub(super) fn interrupted_column(buf: &[u8], entered: usize, w: u16) -> u16 {
     let Some(start) = buf[..entered].iter().rposition(|&b| b == 0x1b) else {
         return 0;
     };
+    // Relative paint sets the column before entering the row. Include
+    // that CHA when replaying a completed vertical move.
+    let start = if matches!(buf[entered - 1], b'A' | b'B') {
+        buf[..start]
+            .iter()
+            .rposition(|&b| b == 0x1b)
+            .unwrap_or(start)
+    } else {
+        start
+    };
     // A split scalar completes after the resize, not before reflow.
     let prefix = buf[start..]
         .utf8_chunks()
@@ -33,12 +43,11 @@ pub(super) fn interrupted_column(buf: &[u8], entered: usize, w: u16) -> u16 {
         let Some(run) = seq.strip_prefix('[') else {
             break;
         };
-        let Some(end) = run.find(['H', 'G', 'B', 'J', 'K', 'L', 'm']) else {
+        let Some(end) = run.find(['H', 'G', 'A', 'B', 'J', 'K', 'L', 'm']) else {
             break;
         };
         if matches!(run.as_bytes()[end], b'H' | b'G') {
-            // CUP and CHA both use one-based columns. A relative return
-            // paint enters each subsequent row at column zero with CUD.
+            // CUP and CHA both use one-based columns.
             let col = run[..end].rsplit(';').next().unwrap_or_default();
             let Ok(col) = col.parse::<u16>() else {
                 break;

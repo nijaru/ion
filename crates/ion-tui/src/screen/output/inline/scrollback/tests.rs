@@ -539,6 +539,42 @@ fn coalesced_resize_recovers_primary_dock_on_both_surfaces() {
 }
 
 #[test]
+fn typing_before_height_growth_is_reported_follows_the_relocated_caret() {
+    let mut term = Terminal::new(42, 20);
+    let shell: Vec<_> = (0..23).map(|i| format!("shell-{i:02}")).collect();
+    term.feed(format!("{}\r\n", shell.join("\r\n")).as_bytes());
+    let mut out = start(&term, Some(term.cursor()));
+    publish(&mut out, &["latest command", "latest answer"]);
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+
+    // tmux has pulled history into view but TIOCGWINSZ still says 42x20.
+    term.resize(96, 28);
+    let pulled = term.history.split_off(term.history.len() - 8);
+    term.view.rows.splice(..0, pulled);
+    term.view.rows.truncate(28);
+    term.view.y += 8;
+    let mut frame = out.shadow().unwrap().clone();
+    frame.put_str(4, 18, "!", Style::default());
+    frame.set_cursor(Some((5, 18)));
+    out.paint(frame).unwrap();
+    term.drain(&mut out);
+    let rows: Vec<_> = term.lines().filter(|s| !s.is_empty()).collect();
+    assert_eq!(rows[..shell.len()], shell);
+    assert_eq!(
+        rows[shell.len()..],
+        [
+            "latest command",
+            "latest answer",
+            "dock",
+            "dock",
+            "dock!",
+            "dock"
+        ]
+    );
+}
+
+#[test]
 fn history_parks_relative_to_the_caret_before_height_growth_is_reported() {
     for (painted, rapid) in [(true, false), (false, false), (true, true)] {
         let mut term = Terminal::new(42, 20);

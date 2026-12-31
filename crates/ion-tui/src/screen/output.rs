@@ -638,18 +638,26 @@ impl<W: Write> ShadowDiff<W> {
         }
         let (w, h) = frame.size();
         let mut buf = self.update();
-        // A fast round trip through history can finish before the PTY
-        // reports a resize. Leaving mode 1049 restores the primary caret,
-        // not necessarily the old absolute row. Use it for the return paint.
-        let mut restored = self.dock.as_ref().and_then(|dock| {
-            (dock.parked
-                && !dock.position_lost
-                && !self.dock_moved(dock)
-                && matches!(surface, Surface::Inline(n) if n <= dock.rows))
-            .then_some(dock.top)
+        // A multiplexer can pull history into view before the PTY reports
+        // growth. The caret moves with the dock; the old absolute row can
+        // now contain a reply. Follow it for edits and mode 1049 returns.
+        let mut anchor = self.dock.as_ref().and_then(|dock| {
+            let Surface::Inline(rows) = surface else {
+                return None;
+            };
+            if self.dock_moved(dock) {
+                return None;
+            }
+            if dock.parked {
+                (rows <= dock.rows).then_some(dock.top)
+            } else {
+                // Publication can retain lines without a completed paint.
+                // Only a displayed frame provides an editing caret.
+                (rows == dock.rows && self.shadow().is_some()).then_some(dock.cursor)
+            }
         });
         let mut move_cursor = |buf: &mut Vec<u8>, x: u16, y: u16| -> io::Result<()> {
-            let Some(at) = &mut restored else {
+            let Some(at) = &mut anchor else {
                 return position(buf, x, y);
             };
             // Complete the row move last so an interrupted write still
