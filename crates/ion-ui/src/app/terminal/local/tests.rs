@@ -1058,6 +1058,28 @@ fn busy_stdin_preserves_the_line_but_a_lost_receipt_does_not() {
 }
 
 #[test]
+fn discarded_paste_cannot_resubmit_a_restored_shell_command() {
+    let mut app = TuiApp::new(80, 24);
+    app.ui.composer.insert("!!generate report");
+    app.key(crate::Key::Enter);
+    let action = app.next_action().unwrap();
+    assert!(!app.holds_draft());
+    app.step(crate::TermEvent::PasteAborted, None).unwrap();
+    let busy = ion_session::JournalError::Busy("writer busy".into());
+    completed(&mut app, action, Err(busy.into())).unwrap();
+    assert_eq!(app.shell_draft(), Some(("generate report", false)));
+    app.key(crate::Key::Enter);
+    assert_eq!(app.next_action(), None);
+    app.step(crate::TermEvent::Paste(" revised".into()), None)
+        .unwrap();
+    app.key(crate::Key::Enter);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Shell("!!generate report revised".into()))
+    );
+}
+
+#[test]
 fn busy_shell_restores_the_command_without_releasing_dependent_work() {
     for draft in ["", "new draft"] {
         let mut app = TuiApp::new(80, 24);

@@ -8,6 +8,7 @@ use ion_agent::Notice;
 
 use super::{
     Action, Mode, TuiApp, TuiError,
+    attachment::Attachment,
     commands::{MenuScreen, Preference, SKILL, Setting},
     history::shortcuts::Shortcut,
 };
@@ -62,9 +63,7 @@ impl TuiApp {
         self.session.pointer_frame = None;
         self.session.drag = None;
         self.session.complete.invalidate_paint();
-        if let Some(super::attachment::Attachment::Ready { review, .. }) =
-            &mut self.session.attachment
-        {
+        if let Some(Attachment::Ready { review, .. }) = &mut self.session.attachment {
             review.invalidate();
         }
         if let Some(menu) = &mut self.session.menu {
@@ -81,9 +80,7 @@ impl TuiApp {
             }
             Surface::Draft => {
                 self.session.complete.acknowledge(out);
-                if let Some(super::attachment::Attachment::Ready { review, .. }) =
-                    &mut self.session.attachment
-                {
+                if let Some(Attachment::Ready { review, .. }) = &mut self.session.attachment {
                     review.acknowledge(out);
                 }
             }
@@ -165,14 +162,12 @@ impl TuiApp {
             self.ui.repeat_guard = None;
             let discarded = !matches!(event, TermEvent::Paste(_));
             self.session.discarded_in_overlay = discarded && surface != Surface::Draft;
-            if discarded
-                && surface == Surface::Draft
-                && !matches!(
-                    self.session.attachment,
-                    Some(super::attachment::Attachment::Path(_))
-                )
-            {
-                self.ui.composer.discard_paste();
+            if discarded && surface == Surface::Draft {
+                if let Some(Attachment::Path { rejected, .. }) = &mut self.session.attachment {
+                    *rejected = true;
+                } else {
+                    self.ui.composer.discard_paste();
+                }
             }
             self.ui.composer.cancel_jump();
         }
@@ -206,10 +201,7 @@ impl TuiApp {
                     true
                 }
                 Surface::Draft => {
-                    if matches!(
-                        self.session.attachment,
-                        Some(super::attachment::Attachment::Path(_))
-                    ) {
+                    if matches!(self.session.attachment, Some(Attachment::Path { .. })) {
                         self.image_path(&text);
                     } else {
                         self.ui.status = None;
@@ -498,7 +490,9 @@ impl TuiApp {
         }
         if matches!(key, SEND | QUEUE | SEND_IMAGE | SAVE)
             && (self.session.discarded_in_overlay
-                || (surface == Surface::Draft && self.ui.composer.paste_discarded()))
+                || (surface == Surface::Draft
+                    && self.ui.composer.paste_discarded()
+                    && !matches!(self.session.attachment, Some(Attachment::Path { .. }))))
         {
             if surface == Surface::Draft {
                 self.ui.status = Some("Edit the draft or paste again before sending".into());

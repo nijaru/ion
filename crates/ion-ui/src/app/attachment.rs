@@ -10,7 +10,11 @@ use ion_agent::{Run, RuntimeError, SessionClient};
 use ion_ai::{ImageData, ModelRef};
 
 pub(super) enum Attachment {
-    Path(String),
+    Path {
+        text: String,
+        // Keep rejected edits local to this field, not the underlying prompt.
+        rejected: bool,
+    },
     Ready {
         path: String,
         image: ImageData,
@@ -25,7 +29,7 @@ impl Attachment {
         let w = content_width(frame.size().0);
         let room = |fixed: &str| w.saturating_sub(crate::display::width(fixed, w) as u16);
         let text = match self {
-            Self::Path(path) => {
+            Self::Path { text: path, .. } => {
                 frame.set_cursor(None);
                 let mut tail = format!("▏ · {} attach · {} cancel", label(ACCEPT), label(BACK));
                 if room(&tail) < 20 {
@@ -93,18 +97,27 @@ impl TuiApp {
         } else if self.can_submit_prompt(false) {
             self.dismiss_complete();
             self.ui.status = None;
-            self.session.attachment = Some(Attachment::Path(String::new()));
+            self.session.attachment = Some(Attachment::Path {
+                text: String::new(),
+                rejected: false,
+            });
         }
     }
 
     pub(super) fn image_path(&mut self, text: &str) {
-        let Some(Attachment::Path(path)) = &mut self.session.attachment else {
+        let Some(Attachment::Path {
+            text: path,
+            rejected,
+        }) = &mut self.session.attachment
+        else {
             return;
         };
         let text = text.trim_end_matches(['\r', '\n']);
-        if path.len() + text.len() > 4096 || text.chars().any(char::is_control) {
+        if text.is_empty() || path.len() + text.len() > 4096 || text.chars().any(char::is_control) {
+            *rejected = true;
             self.ui.status = Some("Invalid image path · use one line up to 4096 bytes".into());
         } else {
+            *rejected = false;
             path.push_str(text);
             self.ui.status = None;
         }
@@ -126,12 +139,23 @@ impl TuiApp {
             return;
         }
         match &mut self.session.attachment {
-            Some(Attachment::Path(path)) => match key {
+            Some(Attachment::Path {
+                text: path,
+                rejected,
+            }) => match key {
                 Key::Char(c) => self.image_path(c.encode_utf8(&mut [0; 4])),
                 Key::Backspace => {
                     path.pop();
+                    *rejected = false;
                 }
-                CLEAR => path.clear(),
+                CLEAR => {
+                    path.clear();
+                    *rejected = false;
+                }
+                ACCEPT if *rejected => {
+                    self.ui.status =
+                        Some("Edit the image path or paste again before attaching".into());
+                }
                 ACCEPT if !path.is_empty() => self.session.actions.push_back(Action::AttachImage),
                 _ => {
                     self.ui.status = Some(format!(
@@ -196,7 +220,11 @@ impl TuiApp {
     }
 
     pub(super) async fn attach_image(&mut self) {
-        let Some(Attachment::Path(path)) = &self.session.attachment else {
+        let Some(Attachment::Path {
+            text: path,
+            rejected: false,
+        }) = &self.session.attachment
+        else {
             return;
         };
         let Some(settings) = &self.session.snapshot.settings else {

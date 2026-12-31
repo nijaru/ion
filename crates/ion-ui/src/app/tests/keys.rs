@@ -702,16 +702,34 @@ fn image_path_paste_accepts_line_endings_and_rejects_bad_edits_atomically() {
         assert!(app.ui.status.is_none());
         for event in [
             TermEvent::Paste("a\nb".into()),
+            TermEvent::Paste("\r\n".into()),
             TermEvent::Paste("x".repeat(4096)),
             TermEvent::PasteTooLarge,
             TermEvent::PasteAborted,
         ] {
             app.step(event, None).unwrap();
+            feed(&mut app, b"\x1b[C\r\r");
+            assert_eq!(app.next_action(), None);
             assert!(
-                matches!(&app.session.attachment, Some(Attachment::Path(p)) if p == "dir/photo.png")
+                matches!(&app.session.attachment, Some(Attachment::Path { text: p, rejected: true }) if p == "dir/photo.png")
             );
+            feed(&mut app, b"\x7fg");
         }
+        feed(&mut app, b"\r");
+        assert_eq!(app.next_action(), Some(Action::AttachImage));
     }
+}
+
+#[test]
+fn image_path_edits_cannot_clear_a_rejected_prompt_paste() {
+    let mut app = TuiApp::new(80, 24);
+    app.ui.composer.insert("draft");
+    app.step(TermEvent::PasteTooLarge, None).unwrap();
+    feed(&mut app, b"\x1biphoto.png\r");
+    assert_eq!(app.next_action(), Some(Action::AttachImage));
+    feed(&mut app, b"\x1bi\r");
+    assert_eq!(app.next_action(), None);
+    assert!(app.ui.composer.paste_discarded());
 }
 
 #[test]
@@ -720,7 +738,9 @@ fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
     let mut app = TuiApp::new(20, 12);
     feed(&mut app, b"draft\x1biwrong\x15photo.png\r");
     assert_eq!(app.next_action(), Some(Action::AttachImage));
-    assert!(matches!(&app.session.attachment, Some(Attachment::Path(p)) if p == "photo.png"));
+    assert!(
+        matches!(&app.session.attachment, Some(Attachment::Path { text: p, rejected: false }) if p == "photo.png")
+    );
     app.session.attachment = Some(Attachment::Ready {
         path: "photo.png".into(),
         image: ion_ai::ImageData {

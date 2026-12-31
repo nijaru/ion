@@ -32,6 +32,39 @@ async fn attach(tty: &mut Pty, path: &str) {
 }
 
 #[tokio::test]
+async fn rejected_path_paste_cannot_attach_the_previous_image() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    for name in ["old.png", "correct.png"] {
+        fs::write(cli.path().join(name), STANDARD.decode(PNG).unwrap()).unwrap();
+    }
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "draft.db", "--fullscreen"]));
+    tty.ready().await;
+    tty.send("keep draft\x1biold.png").await;
+    tty.until_visible("Image path: old.png").await;
+    tty.send("\x1b[200~bad\npath\x1b[201~\r").await;
+    tty.until_visible("Edit the image path").await;
+    tty.send("\x15correct.png\r").await;
+    tty.until_visible("Attached: correct.png").await;
+    tty.send("\x1bi\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "keep draft"
+    );
+    say(&mut conn, "received").await;
+    tty.until_idle("received").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let history = SqliteHistory::open(cli.path().join("draft.db")).unwrap();
+    assert_eq!(
+        inputs(&history),
+        [vec![ContentPart::Text("keep draft".into())]]
+    );
+}
+
+#[tokio::test]
 async fn image_review_is_reversible_and_only_explicit_send_includes_bytes() {
     for fullscreen in [false, true] {
         let sock = listen().await;

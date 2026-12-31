@@ -360,9 +360,10 @@ impl Composer {
         if self.has_draft() {
             return Err(text);
         }
-        self.take();
-        self.caret = text.len();
-        self.text = text;
+        // Restoration is not a submission or a new user edit. Preserve a
+        // discarded paste that arrived while admission was pending.
+        self.prepend_prompt(text);
+        self.literal = Literal::No;
         Ok(())
     }
 
