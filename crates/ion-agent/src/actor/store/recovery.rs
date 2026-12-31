@@ -422,6 +422,47 @@ fn messaging_runtime() -> (Runtime, tokio::sync::mpsc::UnboundedReceiver<ToolCon
 }
 
 #[tokio::test]
+async fn effort_admission_rejects_a_stopping_worker_before_it_joins() {
+    let (runtime, mut rx) = messaging_runtime();
+    let parent = runtime.open_memory().await.unwrap();
+    let _parent_run = submit(&parent).await;
+    let supervisor = rx.recv().await.unwrap();
+    let job = supervisor
+        .delegate(
+            crate::ChildSession {
+                tools: Some(vec!["hold".into()]),
+                ..crate::ChildSession::new("worker")
+            },
+            |_, _| crate::ToolOutput::default(),
+        )
+        .await
+        .unwrap();
+    let worker = rx.recv().await.unwrap();
+    // Cross the caller's readiness check, then delay delivery until the
+    // actor has committed the stop but the tool still owes cleanup.
+    let client = job.started(&supervisor.cancel).await.unwrap();
+    let hold = worker.scope.as_ref().unwrap().tracker().register().unwrap();
+    job.set_effort(ion_ai::Effort::Low, &supervisor.cancel)
+        .await
+        .unwrap();
+    job.request_stop();
+    worker.cancel.cancelled().await;
+    let result = client
+        .set_effort_for(Some(job.id()), Some(ion_ai::Effort::High))
+        .await;
+    let status = client.status_detail().await.unwrap();
+    drop(hold);
+    job.wait().await.unwrap();
+    parent
+        .close_with(crate::CloseMode::StopAndJoin)
+        .await
+        .unwrap();
+    assert!(status.running_turn().is_some());
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(status.effort, Some(ion_ai::Effort::Low));
+}
+
+#[tokio::test]
 async fn busy_peer_does_not_consume_the_reply() {
     let (runtime, mut rx) = messaging_runtime();
     let parent = runtime.open_memory().await.unwrap();

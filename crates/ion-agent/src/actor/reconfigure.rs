@@ -109,11 +109,8 @@ impl SessionActor {
                 }
                 // No ModelSelected entry: this is a new assignment, not a
                 // durable selection until its input and authority commit.
-                self.close_peer().await;
-                self.profile = profile;
+                self.install_profile(profile).await;
                 self.catalog = catalog;
-                self.owner.requests = Default::default();
-                self.hint = Default::default();
             }
             Reconfigure::Reload(mut profile) => {
                 self.require_idle_root("profile reload requires an idle root session")
@@ -141,11 +138,8 @@ impl SessionActor {
                 Arc::make_mut(&mut profile)
                     .peer_group
                     .clone_from(&self.profile.peer_group);
-                self.close_peer().await;
-                self.profile = profile;
+                self.install_profile(profile).await;
                 self.publish_tools(staged.as_ref());
-                self.owner.requests = Default::default();
-                self.hint = Default::default();
             }
             Reconfigure::Update(update) => {
                 self.require_idle_root("tool changes require an idle root session")
@@ -166,6 +160,13 @@ impl SessionActor {
             }
         }
         Ok(())
+    }
+
+    async fn install_profile(&mut self, profile: Arc<RuntimeProfile>) {
+        self.close_peer().await;
+        self.profile = profile;
+        self.owner.requests = Default::default();
+        self.hint = Default::default();
     }
 
     fn prepare_update(&self, update: ToolUpdate) -> Update {

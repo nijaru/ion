@@ -224,10 +224,12 @@ impl SessionActor {
     }
 
     fn delegated_turn(&self, run: uuid::Uuid) -> Option<ion_session::TurnId> {
-        self.owner
-            .lifecycle
-            .current()
-            .filter(|_| self.membership.run() == Some(run))
+        // A stop closes control admission before outstanding effects join.
+        // A matching run can still be active during that interval.
+        if self.membership.run() != Some(run) || self.cancel.as_ref()?.is_cancelled() {
+            return None;
+        }
+        self.owner.lifecycle.current()
     }
 
     pub(super) async fn idle(&self) -> Result<(), RuntimeError> {

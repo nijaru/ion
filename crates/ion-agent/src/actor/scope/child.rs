@@ -166,66 +166,59 @@ impl Inheritance {
                 "child journal does not belong to this parent session".into(),
             ));
         }
-        let interrupted = ion_session::ExecutionId::current(&saved.head);
         let mut settings = self.settings;
-        // Reuse an explicit binding for the same model. Recovery still
-        // verifies the exact provider, tools, schema and workspace.
-        let saved_route = match &saved.model {
-            Some(model) if interrupted.is_some() || settings.route.is_none() => {
-                match &settings.route {
-                    Some(route) if route.model == *model => Some(route.clone()),
-                    _ => resolve_saved(self.routes.as_deref(), &profile, model)?,
-                }
-            }
-            _ => None,
-        };
+        if settings.route.is_none()
+            && let Some(model) = &saved.model
+        {
+            settings.route = resolve_saved(self.routes.as_deref(), &profile, model)?;
+        }
         if self.inherit_cwd
             && let Some(cwd) = saved.workspace
         {
             profile = profile.with_child_cwd(cwd.into())?;
         }
 
-        // Apply saved names to recovery and to implicit follow-ups only.
-        // Neither may widen the grant already selected by the caller.
-        let recovery = if let Some(id) = interrupted {
-            let previous = saved
-                .last_authority
-                .as_ref()
-                .ok_or(ion_session::MachineError::AuthorityMismatch)?;
-            let mut old = profile.clone();
-            old.tools.retain_saved(previous);
-            let reply = settings
-                .reply
-                .clone()
-                .filter(|_| previous.tool("reply").is_some());
-            let needs_reply = reply.is_some();
-            let old = Settings {
-                route: saved_route.clone(),
-                reply,
-                ..Default::default()
-            }
-            .bind(old, None)?;
-            Some((id, needs_reply, old))
-        } else {
-            None
-        };
+        // An implicit follow-up can only narrow the current grant.
         if self.inherit_tools {
             match &saved.last_authority {
                 Some(previous) => profile.tools.retain_saved(previous),
                 None => profile.tools = Default::default(),
             }
         }
-        settings.route = settings.route.or(saved_route);
-        let assignment = settings.bind(profile, saved.model.as_ref())?;
-        let Some((interrupted, needs_reply, old)) = recovery else {
-            return Ok((assignment, None));
+        let Some(interrupted) = ion_session::ExecutionId::current(&saved.head) else {
+            return Ok((settings.bind(profile, saved.model.as_ref())?, None));
         };
+
+        // Recovery needs the old authority even when the new assignment
+        // explicitly selects more tools or a different provider.
+        let previous = saved
+            .last_authority
+            .ok_or(ion_session::MachineError::AuthorityMismatch)?;
+        let mut old = profile.clone();
+        if !self.inherit_tools {
+            old.tools.retain_saved(&previous);
+        }
+        let route = match &settings.route {
+            Some(next) if next.model != *previous.model() => {
+                resolve_saved(self.routes.as_deref(), &old, previous.model())?
+            }
+            same => same.clone(),
+        };
+        let reply = settings
+            .reply
+            .clone()
+            .filter(|_| previous.tool("reply").is_some());
         let pending = PendingAssignment {
             interrupted,
-            needs_reply,
-            profile: Arc::new(assignment),
+            needs_reply: reply.is_some(),
+            profile: Arc::new(settings.bind(profile, saved.model.as_ref())?),
         };
-        Ok((old, Some(pending)))
+        let recovery = Settings {
+            route,
+            reply,
+            ..Default::default()
+        };
+        Ok((recovery.bind(old, None)?, Some(pending)))
     }
 }
 
