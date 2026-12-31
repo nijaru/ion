@@ -127,6 +127,154 @@ async fn only_parent_can_ask_the_human_even_with_explicit_worker_tools() {
 }
 
 #[tokio::test]
+async fn killed_parent_recovers_missing_report_without_repeating_worker_effect() {
+    let cli = Cli::new();
+    let parent = listen().await;
+    let worker = listen().await;
+    save(
+        &cli,
+        vec![
+            route("lead", parent.local_addr().unwrap()),
+            route("worker", worker.local_addr().unwrap()),
+        ],
+    );
+    let flags = [
+        "--session",
+        "task.db",
+        "--tools",
+        "+subagent",
+        "--fullscreen",
+    ];
+    let mut tty = Pty::open(&mut cli.cmd(flags));
+    tty.ready().await;
+    tty.send("Delegate the append\r").await;
+    let (mut lead, _) = request(&parent).await;
+    let job = json!({"prompt":"Append one record", "background":true,
+        "model":"local/worker","tools":["bash"]});
+    calls(&mut lead, &[("append", "subagent", job)]).await;
+    let (mut lead, accepted) = request(&parent).await;
+    let run = result(&accepted, "append")["run"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    say(&mut lead, "Waiting for worker").await;
+    tty.until_visible("Waiting for worker").await;
+    let (mut child, _) = request(&worker).await;
+    calls(
+        &mut child,
+        &[(
+            "write",
+            "bash",
+            json!({"command":"printf record >> ledger && echo REC'ORDED'"}),
+        )],
+    )
+    .await;
+    // The next request proves the tool result was committed. Hold it open:
+    // neither the final worker answer nor its report can have happened.
+    let (mut in_flight, after) = request(&worker).await;
+    assert!(after["messages"].to_string().contains("RECORDED"));
+    let ledger = cli.path().join("ledger");
+    assert_eq!(fs::read(&ledger).unwrap(), b"record");
+    let history = SqliteHistory::open(cli.path().join("task.db")).unwrap();
+    let head = history.head().unwrap();
+    let active = head.active.unwrap();
+    let id = &active.delegations[&run].session.0;
+    let saved = SqliteHistory::open(cli.path().join(format!(".ion-children/{id}.db"))).unwrap();
+    let rev = saved.rev().unwrap();
+    let effects = || {
+        saved
+            .page(Seq(0), 64)
+            .unwrap()
+            .into_iter()
+            .filter_map(|r| match r.entry {
+                Entry::ToolResult { status, .. } => Some(status),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(effects(), [ToolStatus::Ok]);
+    tty.child.kill().await.unwrap();
+    drop(tty);
+    assert_eq!(
+        timeout(WAIT, in_flight.read(&mut [0]))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+
+    let mut tty = Pty::open(&mut cli.cmd(flags));
+    tty.reply_cursor().await;
+    tty.until_visible("/recover").await;
+    assert_eq!(history.rev().unwrap(), head.rev);
+    assert_eq!(saved.rev().unwrap(), rev);
+    tty.send("/recover\r").await;
+    let (mut lead, recovery) = request(&parent).await;
+    let evidence = recovery["messages"].to_string();
+    assert_eq!(
+        evidence
+            .matches(&format!("Agent report (run {run}, session {id}, Unknown)"))
+            .count(),
+        1,
+        "{evidence}"
+    );
+    assert!(evidence.contains("Inspect effects"));
+    assert_eq!(saved.rev().unwrap(), rev);
+    // Only explicit resume may continue the child. Its interrupted request
+    // must see the committed result before it receives the new assignment.
+    let follow = json!({"resume":id,"prompt":"Verify previous work","tools":["bash"]});
+    calls(&mut lead, &[("verify", "subagent", follow)]).await;
+    let (mut child, old) = request(&worker).await;
+    let prior = old["messages"].to_string();
+    assert_eq!(prior.matches("RECORDED").count(), 1, "{prior}");
+    assert!(!prior.contains("Verify previous work"));
+    say(&mut child, "Previous append confirmed").await;
+    let (mut child, new) = request(&worker).await;
+    let fresh = new["messages"].to_string();
+    assert!(fresh.contains("Previous append confirmed"));
+    assert_eq!(fresh.matches("Verify previous work").count(), 1);
+    say(&mut child, "Verified one record").await;
+    let (mut lead, checked) = request(&parent).await;
+    assert_eq!(result(&checked, "verify")["text"], "Verified one record");
+    say(&mut lead, "Reconciled").await;
+    tty.until_idle("Reconciled").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let reports: Vec<_> = history
+        .page(Seq(0), 128)
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| match r.entry {
+            Entry::AgentReport {
+                run,
+                session,
+                status,
+                ..
+            } => Some((run, session.0, status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reports, [(run, id.clone(), ToolStatus::Unknown)]);
+    assert_eq!(effects(), [ToolStatus::Ok]);
+    assert!(saved.head().unwrap().active.is_none());
+    assert!(history.head().unwrap().active.is_none());
+    let children = fs::read_dir(cli.path().join(".ion-children"))
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "db")
+        })
+        .count();
+    assert_eq!(children, 1);
+    assert_eq!(fs::read(ledger).unwrap(), b"record");
+}
+
+#[tokio::test]
 async fn supervise_three_workers_then_interrupt_and_reopen_without_repeating_effects() {
     let cli = Cli::new();
     let parent = listen().await;
