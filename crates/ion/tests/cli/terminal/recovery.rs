@@ -150,6 +150,33 @@ async fn nested_failures_survive_compaction_inspection_and_terminal_reopen() {
 }
 
 #[tokio::test]
+async fn short_pane_keeps_the_recovery_action_and_no_rerun_guarantee() {
+    for mode in ["--inline", "--fullscreen"] {
+        let cli = Cli::new();
+        let home = save(&cli, vec![]);
+        let (path, _) = lost_operator(&cli, &home, false).await;
+        fs::write(cli.path().join("AGENTS.md"), [0xff]).unwrap();
+        let mut tty = Pty::sized(
+            &mut cli.cmd([mode, "--session", path.to_str().unwrap()]),
+            None,
+            24,
+            5,
+        );
+        tty.reply_cursor().await;
+        tty.until_frame("recovery action and warning", |s| {
+            s.contains("/recover · no rerun") && s.contains("AGENTS.md: invalid")
+        })
+        .await;
+        tty.send("/recover\r").await;
+        let history = SqliteHistory::open(&path).unwrap();
+        settled(&history).await;
+        tty.send("/quit\r").await;
+        tty.done().await;
+        assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
+    }
+}
+
+#[tokio::test]
 async fn interrupted_first_command_reopens_without_a_provider_picker() {
     let cli = Cli::new();
     let home = save(&cli, vec![]);

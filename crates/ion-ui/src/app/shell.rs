@@ -31,7 +31,7 @@ impl TuiApp {
         self.ui.status = if self.session.passive {
             Some("Turn paused; run /recover or /new".into())
         } else if self.busy() {
-            Some("Wait for the current work to finish before running a shell command".into())
+            Some("Not run · still busy".into())
         } else if command.is_empty() || !enter {
             Some("Type a command after ! or !! and press Enter".into())
         } else if self.ui.composer.text().len() > 64 * 1024 {

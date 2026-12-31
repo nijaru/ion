@@ -608,22 +608,53 @@ fn one_row_handoff_counts_choices_without_selecting_the_first() {
 }
 
 #[test]
-fn short_wide_docks_show_failures_and_quit_confirmation_before_rules() {
-    for mode in [Mode::Inline, Mode::Fullscreen] {
+fn short_docks_keep_the_failure_and_quit_confirmation_before_workspace_context() {
+    for (mode, min) in [(Mode::Inline, 4), (Mode::Fullscreen, 3)] {
         let mut app = TuiApp::new(80, 5);
         app.set_mode(mode);
+        app.session.workspace_notice = Some("Workspace warning: AGENTS.md".into());
         app.session.warning = Some("Save failed".into());
         app.ui.composer.insert("draft");
         app.key(Key::Ctrl('c'));
-        let layout = app.dock_layout();
-        let frame = app.frame(&layout);
-        let screen = (0..5)
-            .map(|y| row(&frame, y))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(frame.cursor().is_some());
-        assert!(screen.contains("Save failed"), "{screen}");
-        assert!(screen.contains("Press Ctrl+C again to quit"), "{screen}");
+        for h in [min + 1, min, 8] {
+            app.resize(80, h);
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let screen = (0..h)
+                .map(|y| row(&frame, y))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(frame.cursor().is_some());
+            assert!(screen.contains("Save failed"), "{screen}");
+            assert!(screen.contains("Press Ctrl+C again to quit"), "{screen}");
+            assert_eq!(screen.contains("Draft cleared"), h > min, "{screen}");
+            assert_eq!(screen.contains("AGENTS.md"), h == 8, "{screen}");
+        }
+    }
+}
+
+#[test]
+fn cramped_docks_keep_the_busy_refusal_and_restore_the_workspace_notice_on_resize() {
+    for (mode, min) in [(Mode::Inline, 4), (Mode::Fullscreen, 3)] {
+        let mut app = TuiApp::new(22, min);
+        app.set_mode(mode);
+        app.session.workspace_notice = Some("AGENTS.md: invalid".into());
+        app.activate(TurnId(1));
+        app.ui.composer.insert("!echo draft");
+        app.key(Key::Enter);
+        for h in [min, 8] {
+            app.resize(22, h);
+            let layout = app.dock_layout();
+            let frame = app.frame(&layout);
+            let screen = (0..h)
+                .map(|y| row(&frame, y))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for required in ["Working", "Not run · still busy", "!echo draft"] {
+                assert!(screen.contains(required), "{screen}");
+            }
+            assert_eq!(screen.contains("AGENTS.md"), h > min, "{screen}");
+        }
     }
 }
 

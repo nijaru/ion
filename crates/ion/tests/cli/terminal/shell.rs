@@ -447,6 +447,55 @@ raise AssertionError("command inherited another child")
 }
 
 #[tokio::test]
+async fn short_pane_keeps_the_stop_result_and_editable_draft() {
+    for mode in ["--fullscreen", "--inline"] {
+        let cli = Cli::new();
+        save(&cli, vec![route("shell", "127.0.0.1:1")]);
+        fs::write(cli.path().join("AGENTS.md"), [0xff]).unwrap();
+        let db = cli.path().join("stop.db");
+        let mut tty = Pty::sized(
+            &mut cli.cmd([mode, "--session", db.to_str().unwrap()]),
+            None,
+            26,
+            8,
+        );
+        tty.ready().await;
+        tty.send("!!mkfifo gate; echo RE'ADY'; read line < gate; touch late\r")
+            .await;
+        tty.until_visible("READY").await;
+        tty.send("!touch refused\r").await;
+        tty.until_frame("busy command refused", |frame| {
+            frame.contains("Running Bash")
+                && frame.contains("Not run · still busy")
+                && frame.contains("!touch refused")
+        })
+        .await;
+        tty.send("\x1b[27u").await;
+        tty.until_idle("Turn stopped").await;
+        let frame = tty.parser.screen().contents();
+        assert!(
+            frame.contains("AGENTS.md: invalid") && frame.contains("!touch refused"),
+            "{frame}"
+        );
+        tty.send("-edited").await;
+        tty.until_visible("!touch refused-edited").await;
+        tty.send("\x03/quit\r").await;
+        tty.done().await;
+        let history = SqliteHistory::open(&db).unwrap();
+        let records = history.page(Seq(0), 16).unwrap();
+        assert!(matches!(
+            records.last().unwrap().entry,
+            Entry::TurnEnded {
+                outcome: TurnOutcome::Stopped,
+                ..
+            }
+        ));
+        assert!(!cli.path().join("late").exists());
+        assert!(!cli.path().join("refused").exists());
+    }
+}
+
+#[tokio::test]
 async fn shell_works_without_a_model_and_stop_joins_before_settling() {
     let cli = Cli::new();
     let db = cli.path().join("no-model.db");
@@ -473,7 +522,7 @@ async fn shell_works_without_a_model_and_stop_joins_before_settling() {
     };
     assert!(running());
     tty.send("!touch refused\r").await;
-    tty.until("Wait for the current work").await;
+    tty.until_visible("Not run · still busy").await;
     tty.send("\x1b[27u").await;
     tty.until("Turn stopped").await;
     assert!(!running());

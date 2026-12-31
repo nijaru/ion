@@ -530,13 +530,41 @@ impl TuiApp {
 
     pub(super) const PASTE_HINT: &str = "Receiving paste… · Ctrl+C to discard";
 
+    fn recovery_hint(&self, w: u16, lines: usize) -> String {
+        let (full, compact, short) = if self.session.operator {
+            (
+                "Command interrupted · /recover records an unknown outcome without rerunning it",
+                "Outcome unknown · /recover won’t rerun it",
+                "/recover · no rerun",
+            )
+        } else {
+            (
+                "Interrupted turn paused; type /recover to recover",
+                "Turn paused · /recover",
+                "Paused · /recover",
+            )
+        };
+        let queued = self.queued();
+        if queued != 0 {
+            let hint = format!("{full} · {queued} queued");
+            if flow(&hint, w).nth(lines).is_none() {
+                return hint;
+            }
+        }
+        // A partial explanation can omit the action or cut off the no-rerun
+        // guarantee. Pick a complete hint before wrapping it into rows.
+        [full, compact, short]
+            .into_iter()
+            .find(|text| flow(text, w).nth(lines).is_none())
+            .unwrap_or("/recover")
+            .to_owned()
+    }
+
     fn status_rows(&self, cap: u16, framed: bool) -> Vec<Row> {
         if cap == 0 {
             return Vec::new();
         }
         let w = content_width(self.ui.size.0);
-        // Reserve the confirmation that owns the next key. A long workspace
-        // warning must still leave the first line of any failure visible.
         let confirm: Vec<_> = self
             .session
             .armed
@@ -547,50 +575,58 @@ impl TuiApp {
             })
             .take(usize::from(cap))
             .collect();
-        let limit = usize::from(cap) - confirm.len();
+        // A confirmation owns the next key, and an accepted steer isn't
+        // editable. Budget those before wrapping anything else. In a squeeze
+        // the current failure and action take precedence over workspace context.
+        let accepted = self.session.transcript.queued_steers();
+        let limit =
+            (usize::from(cap) - confirm.len()).saturating_sub(usize::from(accepted.len() != 0));
+        let failure = usize::from(self.session.warning.is_some());
+        let feedback = usize::from(self.ui.status.is_some());
+        let context = feedback + usize::from(self.session.workspace_notice.is_some());
+        let spare = limit.saturating_sub(failure);
+        // Reserve one line for each notice where possible, leaving at least
+        // one for the active operation if it needs one.
+        let hints = spare - context.min(spare.saturating_sub(1));
         let mut rows = Vec::new();
         if self.session.stalled_paste {
             rows.extend(
                 flow(Self::PASTE_HINT, w)
-                    .take(2)
+                    .take(hints.min(2))
                     .map(|r| Row::plain(&Self::PASTE_HINT[r], WARN)),
             );
         }
         let queued = self.queued();
-        if self.phase() == super::turns::Phase::Paused {
-            let mut hint = if self.session.operator {
-                "Command interrupted · /recover records an unknown outcome without rerunning it"
-                    .to_owned()
-            } else {
-                "Interrupted turn paused; type /recover to recover".to_owned()
-            };
-            if queued != 0 {
-                hint.push_str(&format!(" · {queued} queued"));
-            }
-            rows.extend(flow(&hint, w).take(3).map(|r| Row::plain(&hint[r], DIM)));
-        } else if !framed && let Some(row) = self.activity_row(w) {
+        let remaining = hints - rows.len();
+        if remaining > 0 && self.phase() == super::turns::Phase::Paused {
+            let lines = remaining.min(3);
+            let hint = self.recovery_hint(w, lines);
+            rows.extend(
+                flow(&hint, w)
+                    .take(lines)
+                    .map(|r| Row::plain(&hint[r], DIM)),
+            );
+        } else if remaining > 0
+            && !framed
+            && let Some(row) = self.activity_row(w)
+        {
             rows.push(row);
         }
-        // Wrapped hints and activity must not consume the only line for a
-        // failure or an accepted steer when the rules no longer fit.
-        let accepted = self.session.transcript.queued_steers();
-        let reserve = usize::from(accepted.len() != 0);
-        let warnings = usize::from(self.session.workspace_notice.is_some())
-            + usize::from(self.session.warning.is_some());
-        rows.truncate(limit.saturating_sub(warnings + reserve));
-        for (text, style, workspace) in [
-            (self.session.workspace_notice.as_ref(), WARN, true),
-            (self.session.warning.as_ref(), WARN, false),
-            (self.ui.status.as_ref(), DIM, false),
+        // Show the response to the last key before spending a row on a
+        // persistent workspace notice, but never at the expense of a failure.
+        let feedback = feedback.min((limit - rows.len()).saturating_sub(failure));
+        for (text, style, workspace, keep) in [
+            (
+                self.session.workspace_notice.as_ref(),
+                WARN,
+                true,
+                failure + feedback,
+            ),
+            (self.session.warning.as_ref(), WARN, false, feedback),
+            (self.ui.status.as_ref(), DIM, false, 0),
         ] {
             if let Some(s) = text {
-                let keep = usize::from(
-                    workspace && (self.session.warning.is_some() || self.ui.status.is_some()),
-                );
-                let room = limit.saturating_sub(rows.len() + reserve);
-                let lines = room
-                    .saturating_sub(keep)
-                    .max(usize::from(style == WARN && room > 0));
+                let lines = (limit - rows.len()).saturating_sub(keep);
                 for (i, r) in flow(s, w).take(lines).enumerate() {
                     if style == WARN && i + 1 == lines && r.end < s.len() {
                         let rest = &s[r.start..];
@@ -606,7 +642,6 @@ impl TuiApp {
                 }
             }
         }
-        rows.truncate(limit);
         rows.extend(confirm);
         let room = usize::from(cap) - rows.len();
         let editable = if framed && self.ui.size.1 >= 9 && w >= 18 {
@@ -691,7 +726,11 @@ fn clip_workspace(text: &str, w: u16) -> String {
         return clip_middle(text, w);
     };
     let tail = &text[last..];
-    let room = usize::from(w).saturating_sub(width(tail, w) + 1);
+    // On a phone the end of the diagnostic can be just an offset or errno.
+    // Keep the filename and the beginning of the reason instead.
+    let Some(room) = usize::from(w).checked_sub(width(tail, w) + 1) else {
+        return clip(&tail[1..], w);
+    };
     let prefix = &text[..first];
     let label = prefix.split_inclusive(": ").next().unwrap_or_default();
     let head = [prefix, label]

@@ -118,7 +118,15 @@ impl TuiApp {
         // Never truncate a two-row footer after it has split model and badges.
         let available = h.saturating_sub(u16::from(image) + u16::from(decision.is_some()));
         let activity = self.phase().working();
-        let room = available.saturating_sub(reserve + notices + u16::from(activity) + 1);
+        // Inline history already has a publication row. In fullscreen the
+        // viewport itself must retain the last result when live output ends.
+        let tail = if self.inline() {
+            self.session.live_rows.tool_height() != 0
+        } else {
+            !self.session.transcript.items().is_empty() || self.session.live_rows.len() != 0
+        };
+        let room =
+            available.saturating_sub(reserve + u16::from(tail) + notices + u16::from(activity) + 1);
         let mut footer_rows = match &self.session.menu {
             _ if h <= 1 => Vec::new(),
             Some(menu) => shortcuts::rows(menu, w, h, self.session.snapshot.meta),
@@ -149,7 +157,7 @@ impl TuiApp {
             None => space.draft(
                 rows,
                 self.session.complete.len(),
-                self.session.live_rows.tool_height() != 0,
+                tail,
                 activity,
                 notices,
                 compact,
@@ -277,7 +285,7 @@ impl Space {
         self,
         rows: usize,
         suggestions: usize,
-        live_tool: bool,
+        tail: bool,
         activity: bool,
         notices: u16,
         compact: bool,
@@ -293,14 +301,18 @@ impl Space {
         let selected = u16::from(w <= PHONE && suggestions != 0 && w > 2);
         let required = reserve + notices + selected + 1;
         // An otherwise empty inline dock can occupy the publication row.
-        let framed = !compact && h >= 4 && y >= 3 && (notices + selected == 0 || y >= required + 2);
+        let framed_rows = if notices + selected == 0 && !tail {
+            3
+        } else {
+            required + u16::from(tail) + 2
+        };
+        let framed = !compact && h >= 4 && y >= framed_rows;
+        let rule = u16::from(framed);
+        let body = y - 2 * rule;
         // The activity label shares the top rule when the dock is framed.
         let activity = u16::from(activity && !framed);
         let notices = notices + activity;
-        let keep =
-            reserve + u16::from(live_tool && y > required + activity + 2 * u16::from(framed));
-        let rule = u16::from(framed);
-        let body = y - 2 * rule;
+        let keep = reserve + u16::from(tail && body > required + activity);
         let draft = body.saturating_sub(keep + notices + selected);
         let max = (h.saturating_mul(3) / 10)
             .max(5)
@@ -309,7 +321,7 @@ impl Space {
         let n = rows.min(usize::from(max)) as u16;
         let room = body - n;
         // Removing the rules and gap buys reflow room, not more completions.
-        let gap = u16::from((framed || compact) && live_tool && room > keep + notices + selected);
+        let gap = u16::from((framed || compact) && tail && room > keep + notices + selected);
         let cap = if w > 2 {
             room.saturating_sub(keep + gap + notices + 2 * u16::from(compact))
         } else {
