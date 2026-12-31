@@ -1155,6 +1155,23 @@ fn blocked_file_navigation_waits_for_paint_but_not_for_a_replacement() {
 }
 
 #[test]
+fn empty_paste_keeps_enter_bound_to_the_painted_file() {
+    let mut app = file_app();
+    let mut out = ShadowDiff::new(Vec::new());
+    feed(&mut app, b"inspect @fix");
+    let (id, ..) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["fixture.rs".into()]);
+    paint(&mut app, &mut out);
+    let mut events = Decoder::default().feed(b"\x1b[200~\x1b[201~\r").into();
+    for _ in 0..2 {
+        app.pump(&mut events, Instant::now(), &mut out).unwrap();
+    }
+    assert!(events.is_empty());
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.ui.composer.text(), "inspect fixture.rs ");
+}
+
+#[test]
 fn repeated_confirmation_only_inserts_the_selected_path() {
     for enter in [b"\r".as_slice(), b"\x1b[13;3u"] {
         // Legacy terminals can deliver the repeat in this read or the next.

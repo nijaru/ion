@@ -155,13 +155,15 @@ impl TuiApp {
         {
             self.session.scheduler.immediate();
         }
-        if matches!(
-            event,
-            TermEvent::Paste(_) | TermEvent::PasteAborted | TermEvent::PasteTooLarge
-        ) {
+        // Empty clipboard reports still disarm confirmations, but don't
+        // dismiss the completion that owns Enter or release a repeat guard.
+        let pasted = matches!(&event, TermEvent::Paste(text) if !text.is_empty());
+        let discarded = matches!(event, TermEvent::PasteAborted | TermEvent::PasteTooLarge);
+        if pasted || discarded {
             self.ui.repeat_guard = None;
-            let discarded = !matches!(event, TermEvent::Paste(_));
-            self.session.discarded_in_overlay = discarded && surface != Surface::Draft;
+            if discarded || surface != Surface::Picker {
+                self.session.discarded_in_overlay = discarded && surface != Surface::Draft;
+            }
             if discarded && surface == Surface::Draft {
                 if let Some(Attachment::Path { rejected, .. }) = &mut self.session.attachment {
                     *rejected = true;
@@ -181,7 +183,6 @@ impl TuiApp {
         if self.session.copy_notice.take().is_some() {
             self.session.scheduler.immediate();
         }
-        let pasted = surface == Surface::Draft && matches!(event, TermEvent::Paste(_));
         let changed = match event {
             TermEvent::Key(key) => self.key(key),
             TermEvent::Paste(text) => match surface {
@@ -195,15 +196,16 @@ impl TuiApp {
                                 .as_ref()
                                 .is_some_and(|p| p.id() == request.id)
                         })
+                        && menu.paste(&text)
                     {
-                        menu.paste(&text);
+                        self.session.discarded_in_overlay = false;
                     }
                     true
                 }
                 Surface::Draft => {
                     if matches!(self.session.attachment, Some(Attachment::Path { .. })) {
                         self.image_path(&text);
-                    } else {
+                    } else if pasted {
                         self.ui.status = None;
                         self.ui.composer.paste(&text);
                     }
@@ -275,7 +277,7 @@ impl TuiApp {
             if self.surface() != surface {
                 self.invalidate_selection();
             }
-            if pasted {
+            if pasted && surface == Surface::Draft {
                 self.dismiss_complete();
             } else {
                 self.update_complete();

@@ -414,7 +414,18 @@ impl Menu {
         self.filter(preferred);
     }
 
-    pub fn paste(&mut self, text: &str) {
+    /// Only a real edit can clear a rejected reply, stdin line or filter.
+    pub fn paste(&mut self, text: &str) -> bool {
+        let before = self.query.len();
+        self.append(text);
+        if self.query.len() == before {
+            return false;
+        }
+        self.query_changed();
+        true
+    }
+
+    fn append(&mut self, text: &str) {
         if matches!(self.screen, Review(_)) {
             self.picker.clear_selection();
         }
@@ -428,7 +439,6 @@ impl Menu {
                 return;
             }
             self.query.push_str(text);
-            self.query_changed();
             return;
         }
         const MAX: usize = 4096;
@@ -444,9 +454,8 @@ impl Menu {
             if let Some(error) = error {
                 self.picker.key(Key::Home);
                 self.warning = Some(format!("{error} · edit before sending"));
-            } else if !text.is_empty() {
+            } else {
                 self.query.push_str(text);
-                self.query_changed();
             }
             return;
         }
@@ -463,9 +472,6 @@ impl Menu {
                 break;
             }
             self.query.push(c);
-        }
-        if self.query.len() != before {
-            self.query_changed();
         }
     }
 

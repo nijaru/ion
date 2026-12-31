@@ -315,6 +315,36 @@ fn discarded_paste_never_confirms_the_previous_draft() {
 }
 
 #[test]
+fn ignored_paste_cannot_rearm_a_picker_after_a_discard() {
+    use crate::app::commands::{Choice, MenuScreen};
+
+    let mut app = TuiApp::new(80, 24);
+    app.open_menu(
+        MenuScreen::Logout,
+        ["first", "second"]
+            .map(|id| crate::PickerRow {
+                id: Choice::Logout(id.into()),
+                label: id.into(),
+                available: true,
+            })
+            .into(),
+        None,
+    );
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.step(TermEvent::PasteAborted, None).unwrap();
+    for text in ["", "\x01"] {
+        app.step(TermEvent::Paste(text.into()), None).unwrap();
+        app.render(Instant::now(), &mut out).unwrap();
+        app.key(Key::Enter);
+        assert_eq!(app.next_action(), None);
+    }
+    app.step(TermEvent::Paste("second".into()), None).unwrap();
+    app.render(Instant::now(), &mut out).unwrap();
+    app.key(Key::Enter);
+    assert_eq!(app.next_action(), Some(Action::Logout("second".into())));
+}
+
+#[test]
 fn discarded_paste_stays_with_the_draft_under_history() {
     let mut app = TuiApp::new(80, 24);
     app.ui.composer.remember("previous".into()).unwrap();
@@ -344,7 +374,7 @@ fn repeated_enter_in_history_only_recalls_the_entry() {
         app.input(&mut events).unwrap();
         assert!(events.is_empty());
         app.step(TermEvent::Resize(90, 28), None).unwrap();
-        app.input(&mut Decoder::default().feed(b"\r").into())
+        app.input(&mut Decoder::default().feed(b"\x1b[200~\x1b[201~\r").into())
             .unwrap();
         assert_eq!(app.ui.composer.text(), text);
         assert_eq!(app.next_action(), None);

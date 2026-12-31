@@ -865,9 +865,10 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
         frame.contains("alpha") && frame.contains("Enter send") && frame.contains("not for secrets")
     })
     .await;
-    tty.send("\x1b[200~first\nsecond\x1b[201~\r").await;
+    tty.send("/quit\x1b[200~first\nsecond\x1b[201~\r").await;
     tty.until_visible("Enter one line").await;
-    tty.send("/quit local-value\r\r").await;
+    // An empty clipboard isn't a correction. Enter must not send the old prefix.
+    tty.send("\x1b[200~\x1b[201~\r local-value\r\r").await;
     tty.until_idle("RECEIVED").await;
     super::shell::ended(&history, 3).await;
     assert_eq!(

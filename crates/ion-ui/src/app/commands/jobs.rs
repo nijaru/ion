@@ -175,10 +175,32 @@ fn discarded_stdin_paste_cannot_send_the_prefix() {
         None,
     );
     app.key(crate::Key::Char('x'));
-    app.step(crate::TermEvent::PasteTooLarge, None).unwrap();
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    for paste in [
+        crate::TermEvent::PasteTooLarge,
+        crate::TermEvent::PasteAborted,
+        crate::TermEvent::Paste("invalid\nline".into()),
+    ] {
+        app.step(paste, None).unwrap();
+        app.step(crate::TermEvent::Paste(String::new()), None)
+            .unwrap();
+        app.render(std::time::Instant::now(), &mut out).unwrap();
+        app.key(crate::Key::Enter);
+        assert_eq!(app.next_action(), None);
+        let menu = app.session.menu.as_ref().unwrap();
+        assert_eq!(menu.query, "x");
+        assert!(menu.warning.is_some());
+    }
+    app.step(crate::TermEvent::Paste("y".into()), None).unwrap();
+    app.render(std::time::Instant::now(), &mut out).unwrap();
     app.key(crate::Key::Enter);
-    assert_eq!(app.next_action(), None);
-    assert_eq!(app.session.menu.as_ref().unwrap().query, "x");
+    assert_eq!(
+        app.next_action(),
+        Some(crate::Action::Interact {
+            id: Uuid::nil(),
+            input: Some("xy\n".into())
+        })
+    );
 }
 
 #[test]
