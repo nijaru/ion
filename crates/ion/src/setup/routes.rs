@@ -1,7 +1,7 @@
 use super::input;
 use crate::{Result, args::RouteArgs};
 use ion_ai::Effort;
-use ion_harness::config::{Config, ConfigError, IonHome, PROVIDERS, Route};
+use ion_harness::config::{Config, IonHome, PROVIDERS, Route};
 
 pub(super) fn custom_model(cfg: &Config, provider: &str, model: &str) -> Result<Route> {
     let mut saved = cfg.providers.iter().filter(|p| p.id == provider);
@@ -124,14 +124,14 @@ pub(super) fn known_provider<'a>(provider: &str, ids: impl Iterator<Item = &'a s
         .any(|id| id.eq_ignore_ascii_case(provider))
 }
 
-pub(super) fn select(
-    home: &IonHome,
-    cfg: &Config,
-    model: Option<&str>,
-) -> Result<(Route, Option<Effort>)> {
-    let Some(spec) = model else {
-        return Ok((cfg.active().ok_or(ConfigError::NoRoute)?, None));
-    };
+pub(super) fn select(home: &IonHome, cfg: &Config, spec: &str) -> Result<(Route, Option<Effort>)> {
+    // An exact qualified ID wins even when its final component looks like
+    // an effort. Only less specific queries need the full catalog.
+    if let Some((provider, model)) = spec.split_once('/')
+        && let Some(route) = cfg.route(provider, model)
+    {
+        return Ok((route, None));
+    }
     let routes: Vec<_> = cfg.catalog().collect();
     let ids: Vec<_> = routes
         .iter()

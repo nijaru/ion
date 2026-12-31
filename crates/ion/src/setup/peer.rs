@@ -202,16 +202,29 @@ pub(super) fn select(
     spec: &str,
     literal: bool,
 ) -> Result<Option<Selection>> {
-    let Some((provider_id, _)) = spec.split_once('/') else {
+    let Some((provider_id, model_id)) = spec.split_once('/') else {
         return Ok(None);
     };
-    let Some(peer) = provider(cfg, provider_id) else {
+    // A configured peer reserves its namespace even before discovery. Never
+    // reinterpret a mistyped command owner as a native proxy's literal ID.
+    let Some(peer) = cfg
+        .acp
+        .iter()
+        .find(|p| p.id == provider_id || (!literal && p.id.eq_ignore_ascii_case(provider_id)))
+    else {
         return Ok(None);
     };
+    if provider_id != peer.id {
+        return Err(input(format!(
+            "ACP agent IDs are case-sensitive; use {}/{model_id}",
+            peer.id
+        ))
+        .into());
+    }
     let (id, suffix) = if literal {
         (spec, None)
     } else {
-        let ids: Vec<_> = acp::cached(home, &peer)
+        let ids: Vec<_> = acp::cached(home, peer)
             .iter()
             .flat_map(AcpCatalog::routes)
             .map(|r| format!("{provider_id}/{}", r.model))
@@ -233,5 +246,5 @@ pub(super) fn select(
         provider: ProviderId(peer.id.clone()),
         model: ModelId(model.into()),
     };
-    Ok(Some(Selection::agent(peer, model, suffix)))
+    Ok(Some(Selection::agent(peer.clone(), model, suffix)))
 }

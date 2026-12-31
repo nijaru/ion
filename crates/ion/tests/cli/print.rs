@@ -313,6 +313,7 @@ async fn routes_prefer_literal_ids_then_suffixes_then_explicit_thinking() {
     }
     for (spec, thinking, model, effort) in [
         ("vendor/model:high", None, "vendor/model:high", None),
+        ("local/vendor/model:high", None, "vendor/model:high", None),
         (
             "vendor/model:free:high",
             None,
@@ -336,6 +337,45 @@ async fn routes_prefer_literal_ids_then_suffixes_then_explicit_thinking() {
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("ambiguous model"));
     }
+}
+
+#[tokio::test]
+async fn configured_agent_prefix_never_falls_through_to_a_native_proxy() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let url = format!("http://{}/v1", sock.local_addr().unwrap());
+    success(
+        cli.run(&["use", "local", "lab/worker", "--endpoint", &url])
+            .await,
+    );
+    let path = cli.home().join("config.json");
+    let mut cfg = decode(&fs::read_to_string(&path).unwrap());
+    cfg["acp"] = json!([{"id":"lab","command":["unused-agent"]}]);
+    fs::write(&path, cfg.to_string()).unwrap();
+
+    for spec in ["LAB/worker", "Lab/worker:high"] {
+        let args = ["--no-session", "--model", spec, "-p", "held"];
+        let out = tokio::select! {
+            out = cli.run(&args) => out,
+            _ = sock.accept() => panic!("sent {spec} to the proxy"),
+        };
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("lab/worker"));
+    }
+    let (_, req) = capture(
+        &cli,
+        &sock,
+        &[
+            "--no-session",
+            "--model",
+            "local/lab/worker",
+            "-p",
+            "explicit",
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(req["model"], "lab/worker");
 }
 
 #[tokio::test]

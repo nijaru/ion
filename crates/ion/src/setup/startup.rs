@@ -39,8 +39,9 @@ pub(super) fn launch(
             None,
         ));
     }
+    let default = cfg.default_model.as_deref().or(cfg.last_model.as_deref());
     let Some(agent) = agent else {
-        let selected = resolve(home, cfg, model, saved, mode)?;
+        let selected = resolve(home, cfg, model, saved, default, mode)?;
         // A saved default must not lock a restricted launch out of /model.
         // Hold any startup prompt rather than choosing a different owner for it.
         if mode == Mode::Terminal
@@ -62,18 +63,16 @@ pub(super) fn launch(
     // including those that happen to end in an effort suffix.
     let owner = super::peer::Agent::lookup(cfg, agent)?;
     if let Some(spec) = model {
-        return resolve(home, cfg, Some(&owner.qualify(spec)?), saved, mode);
+        return resolve(home, cfg, Some(&owner.qualify(spec)?), saved, default, mode);
     }
     if let Some(session) = saved
         && (session.cut == ReopenCut::Model || owner.accepts(session)?)
     {
-        return resolve(home, cfg, None, saved, mode);
+        return resolve(home, cfg, None, saved, default, mode);
     }
     // A configured fallback is also an exact ID, not an explicit query.
-    let mut constrained = cfg.clone();
-    constrained.default_model = owner.default_model(cfg);
-    constrained.last_model = None;
-    resolve(home, &constrained, None, None, mode)
+    let fallback = owner.default_model(cfg);
+    resolve(home, cfg, None, None, fallback.as_deref(), mode)
 }
 
 fn resolve(
@@ -81,6 +80,7 @@ fn resolve(
     cfg: &Config,
     model: Option<&str>,
     saved: Option<&ReopenIdentity>,
+    default: Option<&str>,
     mode: Mode,
 ) -> Result<Selection> {
     // Only an interrupted model turn takes precedence over an explicit choice.
@@ -89,22 +89,23 @@ fn resolve(
         .filter(|_| required || model.is_none())
         .and_then(|s| s.model.as_ref());
     let saved_id = binding.map(route_id);
-    let spec = saved_id
-        .as_deref()
-        .or(model)
-        .or(cfg.default_model.as_deref())
-        .or(cfg.last_model.as_deref());
+    let spec = saved_id.as_deref().or(model).or(default);
     if let Some(spec) = spec
         && let Some(peer) =
             super::peer::select(home, cfg, spec, binding.is_some() || model.is_none())?
     {
         return Ok(peer);
     }
-    let route = match binding {
-        Some(saved) => qualified_route(cfg, &saved.provider.0, &saved.model.0)
+    let route = match (binding, model) {
+        (Some(saved), _) => qualified_route(cfg, &saved.provider.0, &saved.model.0)
             .map(|r| (r, None))
             .map_err(Into::into),
-        None => select(home, cfg, model),
+        (None, Some(spec)) => select(home, cfg, spec),
+        (None, None) => default
+            .and_then(|id| id.split_once('/'))
+            .and_then(|(p, m)| cfg.route(p, m))
+            .map(|route| (route, None))
+            .ok_or_else(|| ConfigError::NoRoute.into()),
     };
     // Keep the selected route's policy even if building its client fails.
     let (route, effort, err) = match route {
@@ -207,13 +208,14 @@ fn unavailable_active_route_keeps_its_policy_instead_of_switching() -> Result<()
     route.context_window = Some(123_456);
     let mut cfg = Config::default();
     cfg.select_route(route.clone());
-    let selected = resolve(&home, &cfg, None, None, Mode::Terminal)?;
+    let launch = |mode| resolve(&home, &cfg, None, None, cfg.default_model.as_deref(), mode);
+    let selected = launch(Mode::Terminal)?;
     assert_eq!(selected.model, model_ref(&route));
     assert_eq!(
         selected.route().and_then(|r| r.context_window),
         route.context_window
     );
     assert!(selected.notice.is_some());
-    assert!(resolve(&home, &cfg, None, None, Mode::Headless).is_err());
+    assert!(launch(Mode::Headless).is_err());
     Ok(())
 }

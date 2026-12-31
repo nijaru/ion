@@ -469,6 +469,10 @@ curated subset; use `ion use openrouter vendor/model` for other chat models.
 `ion logout PROVIDER` removes stored credentials, not environment variables.
 `/login` and `/logout` refresh the current session. Other processes can still
 hold authenticated clients. Ion reports invalid routes and missing credentials at startup.
+Use the exact case of a configured ACP agent ID in `--model agent/model`.
+To select a gateway model whose name starts with that agent ID, include
+the gateway prefix: `--model gateway/agent/model`.
+
 If `--model` needs credentials, print mode fails. The TUI keeps the initial prompt
 in the editor. Sign in or switch models, then press `Enter` to send it.
 

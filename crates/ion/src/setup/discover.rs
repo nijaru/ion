@@ -430,7 +430,7 @@ async fn large_catalog_survives_oversized_chunked_refresh_and_offline_restart() 
     assert_eq!(routes.len(), 1000);
     assert_eq!(routes[999], &seed.for_model("model-999", Some(8192)));
     assert_eq!(
-        super::routes::select(&home, &cfg, Some("lab/base:high")).unwrap(),
+        super::routes::select(&home, &cfg, "lab/base:high").unwrap(),
         (seed.for_model("base:high", None), None)
     );
 }
@@ -452,7 +452,7 @@ fn cached_literal_never_picks_an_account_or_survives_a_connection_change() {
         },
     )
     .unwrap();
-    let select = |cfg: &Config| super::routes::select(&home, cfg, Some(spec));
+    let select = |cfg: &Config| super::routes::select(&home, cfg, spec);
     assert_eq!(
         select(&cfg).unwrap(),
         (seed.for_model("base:high", None), None)
