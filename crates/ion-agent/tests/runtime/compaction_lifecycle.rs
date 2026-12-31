@@ -155,6 +155,69 @@ async fn saved_session_model_then_fallback_keeps_earlier_constraints() {
 }
 
 #[tokio::test]
+async fn rejected_summary_then_model_keeps_original_inputs_after_reopen() {
+    let mut mixed = say("unfinished handoff");
+    mixed.parts.push(call("unexpected", "write", json!({})));
+    let mut truncated = say("partial handoff");
+    truncated.stop = StopReason::MaxTokens;
+    for rejected in [mixed, truncated, say("")] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("cuts.db");
+        let task = Arc::new(ScriptedProvider::new([
+            say("User: invented"),
+            say("checked"),
+            say("done"),
+        ]));
+        let summaries = Arc::new(ScriptedProvider::new([rejected, say("checks complete")]));
+        let rt = Runtime::builder(task.clone(), model())
+            .compaction(CompactionPolicy {
+                summarizer: Some(ion_agent::ResolvedModel::new(summaries.clone(), model())),
+                ..Default::default()
+            })
+            .build()
+            .unwrap();
+        let s = rt.open_or_create(&db).await.unwrap();
+        let constraint = "Do not modify project.toml";
+        s.prompt(constraint).await.unwrap();
+        assert_eq!(
+            s.compact(None).await.unwrap(),
+            CompactOutcome::LocalFallback
+        );
+        s.close().await.unwrap();
+
+        let s = rt.open_existing(&db).await.unwrap();
+        s.prompt("Run checks").await.unwrap();
+        let fallback = task.requests()[1].messages[0].text();
+        assert_eq!(fallback.matches(constraint).count(), 1);
+        assert!(!fallback.contains("handoff"));
+        assert_eq!(s.compact(None).await.unwrap(), CompactOutcome::Compacted);
+        let second = summary_prompt(&summaries.requests()[1]);
+        assert_eq!(
+            second["prior_summary"],
+            fallback
+                .strip_prefix("Summary of earlier conversation:\n")
+                .unwrap()
+        );
+        s.close().await.unwrap();
+
+        let s = rt.open_existing(&db).await.unwrap();
+        s.prompt("next").await.unwrap();
+        let summary = task.requests()[2].messages[0].text();
+        assert_eq!(summary.matches(constraint).count(), 1, "{summary}");
+        assert_eq!(summary.matches("Run checks").count(), 1);
+        assert!(!summary.contains("invented"));
+        assert!(
+            !s.page(Seq(0), 64)
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| matches!(r.entry, Entry::ToolIntent { .. }))
+        );
+        s.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn recorded_paths_survive_reopen_and_fallback_without_trusting_summary_lists() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("paths.db");

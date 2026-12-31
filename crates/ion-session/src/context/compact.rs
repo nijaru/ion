@@ -63,16 +63,13 @@ fn prepare_prefix(
     // File paths are sent once in the structured fields, not as prior prose.
     let prior_summary = latest_compaction(records).and_then(|r| {
         let Entry::Compaction {
-            summary,
-            recent,
-            recent_inputs,
-            ..
+            summary, recent, ..
         } = &r.entry
         else {
             return None;
         };
         let mut text = summary.clone();
-        evidence::append_inputs(&mut text, recent_inputs);
+        evidence::append_inputs(&mut text, r.entry.supplemental_inputs());
         ExecutionNote::append(&mut text, recent);
         Some(text)
     });
@@ -216,8 +213,8 @@ fn local_checkpoint(
     let build = |bytes| {
         let budget = room.checked_sub(bytes)?.min(SUMMARY_BYTES);
         let mut recent = evidence::recent(prefix, checkpoint);
-        let (summary, files, inputs) = summarize(prefix, prior, budget, &mut recent, checkpoint)?;
-        Some((summary, files, inputs, recent))
+        let (summary, files) = summarize(prefix, prior, budget, &mut recent, checkpoint)?;
+        Some((summary, files, recent))
     };
     let req = project(
         tail,
@@ -226,21 +223,21 @@ fn local_checkpoint(
         Some(&rec),
         None,
     );
-    let (summary, files, inputs, recent) = build(size(&req.messages)).or_else(|| {
+    let (summary, files, recent) = build(size(&req.messages)).or_else(|| {
         let (_, view) = super::pruned_view(tail, overflow?, target, cfg, Some(&rec))?;
         build(size(&view.messages))
     })?;
     if let Entry::Compaction {
         summary: text,
         recent: notes,
-        recent_inputs,
+        recent_inputs: inputs,
         files: paths,
         ..
     } = &mut rec.entry
     {
         *text = summary;
         *notes = recent;
-        *recent_inputs = inputs;
+        *inputs = recent_inputs(prefix, checkpoint);
         *paths = files;
     }
     super::fit_checkpoint(records, rec, target, cfg, room, overflow)
@@ -393,7 +390,7 @@ fn summarize(
     mut room: usize,
     recent: &mut Vec<ExecutionNote>,
     checkpoint: Option<&Record>,
-) -> Option<(String, CheckpointFiles, Vec<String>)> {
+) -> Option<(String, CheckpointFiles)> {
     const HEADER: &str = "Earlier turns:";
     room = room.checked_sub(HEADER.len())?;
     let prior = prior
@@ -415,14 +412,17 @@ fn summarize(
     // File lists must never displace a complete instruction or an execution verdict.
     let files = files::collect(records, checkpoint, room.min(SUMMARY_BYTES / 2));
     room = room.checked_sub(size(&files.render()).saturating_sub(2))?;
-    // Local prose already includes this cut's instructions. Older quotes live
-    // outside the previous summary; carry them without displacing verdicts.
+    // Prior model-generated prose has separate quotes. Incorporate them
+    // once into the local excerpt, without displacing verdicts.
     let count = records
         .iter()
         .filter(|r| instruction(&r.entry).is_some())
         .take(INPUT_LIMIT)
         .count();
-    let mut inputs = prior_inputs(checkpoint, count);
+    let mut inputs = prior_inputs(
+        checkpoint.filter(|r| !r.entry.supplemental_inputs().is_empty()),
+        count,
+    );
     let mut rendered = String::new();
     while !inputs.is_empty() {
         rendered.clear();
@@ -439,7 +439,8 @@ fn summarize(
     for line in lines {
         summary.push_str(&line);
     }
-    Some((summary, files, inputs.to_vec()))
+    evidence::append_inputs(&mut summary, inputs);
+    Some((summary, files))
 }
 
 fn prior_inputs(previous: Option<&Record>, current: usize) -> &[String] {

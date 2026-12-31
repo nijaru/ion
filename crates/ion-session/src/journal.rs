@@ -376,7 +376,8 @@ pub enum Entry {
         pinned: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recent: Vec<ExecutionNote>,
-        /// Historical user input, separate from both model prose and mandatory verdicts.
+        /// Original input excerpts carried across cuts. Local prose includes its own
+        /// quotes; only generated prose needs them appended for display.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recent_inputs: Vec<String>,
         #[serde(default, skip_serializing_if = "CheckpointFiles::is_empty")]

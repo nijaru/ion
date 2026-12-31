@@ -14,6 +14,22 @@ use crate::{
 const MODEL_BYTES: usize = 2_000;
 
 impl Entry {
+    // Local excerpts already quote inputs in journal order. Retain their
+    // provenance for future cuts, but never render those quotes twice.
+    pub(crate) fn supplemental_inputs(&self) -> &[String] {
+        match self {
+            Self::Compaction {
+                recent_inputs,
+                local_fallback: false,
+                proof,
+                ..
+            } if !matches!(proof.as_deref(), Some(ion_ai::CheckpointProof::Window(_))) => {
+                recent_inputs
+            }
+            _ => &[],
+        }
+    }
+
     /// The checkpoint as presented to the next model and History, excluding
     /// pins (which are projected separately). Old records return the original prose.
     pub fn checkpoint_text(&self) -> Option<String> {
@@ -25,7 +41,6 @@ impl Entry {
     pub(crate) fn append_checkpoint(&self, text: &mut String) -> Option<()> {
         let Self::Compaction {
             summary,
-            recent_inputs,
             recent,
             files,
             ..
@@ -34,7 +49,7 @@ impl Entry {
             return None;
         };
         text.push_str(summary);
-        append_inputs(text, recent_inputs);
+        append_inputs(text, self.supplemental_inputs());
         text.push_str(&files.render());
         ExecutionNote::append(text, recent);
         Some(())

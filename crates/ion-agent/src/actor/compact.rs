@@ -295,6 +295,12 @@ pub(super) async fn summarize(
             resp.stop
         )));
     }
+    // The summarizer has no tools; prose accompanying a call may be unfinished.
+    if resp.has_tool_calls() {
+        return Err(WireError::Protocol(
+            "summarizer attempted a tool call".into(),
+        ));
+    }
     let summary = resp
         .parts
         .iter()

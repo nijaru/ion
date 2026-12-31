@@ -413,12 +413,12 @@ fn fit_checkpoint(
         if size(&view.messages) <= room {
             return Some(vec![checkpoint.entry]);
         }
+        if checkpoint.entry.supplemental_inputs().is_empty() {
+            break;
+        }
         let Entry::Compaction { recent_inputs, .. } = &mut checkpoint.entry else {
             unreachable!()
         };
-        if recent_inputs.is_empty() {
-            break;
-        }
         recent_inputs.remove(0);
     }
     let (split, view) = pruned_view(tail, overflow?, target, cfg, Some(&checkpoint))?;
