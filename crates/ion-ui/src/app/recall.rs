@@ -202,16 +202,16 @@ impl TuiApp {
             return Ok(());
         }
         let mut workspace = Workspace::new(dir, settings.cwd.clone());
-        let (workspace, entries) = tokio::task::spawn_blocking(move || {
-            let entries = workspace.load();
-            (workspace, entries)
+        // Only a successful load installs a writer. Otherwise /reload must
+        // retry the read, without backfilling input from the failed interval.
+        let Ok(Ok((workspace, entries))) = tokio::task::spawn_blocking(move || {
+            workspace.load().map(|entries| (workspace, entries))
         })
         .await
-        .map_err(|_| "Could not load input history")?;
-        self.session.recall = Some(Store::start(workspace));
-        let Ok(entries) = entries else {
-            return Err("Could not load input history");
+        else {
+            return Err("Could not load input history · In memory only · Retry /reload");
         };
+        self.session.recall = Some(Store::start(workspace));
         // A reload can enable persistence mid-session. Keep newer in-memory
         // entries ahead of saved ones without writing either set back.
         for (text, literal) in entries.into_iter().rev() {

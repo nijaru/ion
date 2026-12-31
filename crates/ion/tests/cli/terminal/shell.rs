@@ -142,6 +142,69 @@ async fn reload_changes_recall_persistence_without_backfilling_private_input() {
 }
 
 #[tokio::test]
+async fn accepted_reload_keeps_submission_and_retries_unavailable_recall() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
+    let mut seed = Pty::open(&mut cli.cmd(["--fullscreen"]));
+    seed.ready().await;
+    seed.send("!!echo saved-marker; echo SE'ED'\r").await;
+    seed.until_visible("SEED").await;
+    seed.send("/quit\r").await;
+    seed.done().await;
+
+    let dir = cli.home().join("input-history");
+    let backup = cli.home().join("saved-history");
+    fs::rename(&dir, &backup).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("history.db"), b"invalid database").unwrap();
+    let set_history = |enabled| {
+        home.update_config::<_, ion_harness::config::ConfigError>(|cfg| {
+            cfg.ui.input_history = enabled;
+            Ok(())
+        })
+        .unwrap();
+    };
+    set_history(false);
+    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen"]));
+    tty.ready().await;
+    set_history(true);
+    tty.send("/reload\rafter-change\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "after-change"
+    );
+    say(&mut conn, "request accepted").await;
+    tty.until_idle("request accepted").await;
+
+    // Restore the original store. A failed open must not suppress this read.
+    fs::remove_dir_all(&dir).unwrap();
+    fs::rename(&backup, &dir).unwrap();
+    tty.send("/reload\r").await;
+    tty.until_visible("Reloaded configuration and resources")
+        .await;
+    tty.send("\x12saved-marker").await;
+    tty.until_visible("Shell · !!echo saved-marker").await;
+    tty.send("\x03/quit\r").await;
+    tty.done().await;
+    let db = rusqlite::Connection::open_with_flags(
+        dir.join("history.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM inputs WHERE text='after-change'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn fresh_session_recalls_workspace_input_without_running_it() {
     let sock = listen().await;
     let cli = Cli::new();

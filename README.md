@@ -262,6 +262,8 @@ directory, even after a restart. Ion keeps up to 200 distinct entries
 per directory in `$ION_HOME/input-history/history.db`. This includes submitted
 prompts, skill and template invocations, shell commands (including `!!`) and ordinary slash
 commands. New conversations don't send this history to the model.
+If loading fails, recall stays in memory. Run `/reload` after fixing the store;
+Ion won't backfill inputs from the failed interval.
 
 History marks command-like prompts with `Literal` when Enter sends the text
 instead of running the command. The editor shows `Literal text` below the draft
