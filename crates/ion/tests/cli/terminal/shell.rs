@@ -585,7 +585,8 @@ async fn shell_works_without_a_model_and_stop_joins_before_settling() {
     tty.send("!touch refused\r").await;
     tty.until_visible("Not run · still busy").await;
     tty.send("\x1b[27u").await;
-    tty.until("Turn stopped").await;
+    // Ctrl+C clears the refused draft only after the task has settled.
+    tty.until_idle("Turn stopped").await;
     assert!(!running());
     assert!(!cli.path().join("refused").exists());
     let h = SqliteHistory::open(&db).unwrap();
