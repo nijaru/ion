@@ -79,6 +79,7 @@ pub(crate) fn kind(err: &Value) -> Option<Kind> {
             }
             "RESOURCE_EXHAUSTED" => Some(Rate),
             "server_error"
+            | "upstream_stream_read_error"
             | "internal_error"
             | "service_unavailable"
             | "UNAVAILABLE"

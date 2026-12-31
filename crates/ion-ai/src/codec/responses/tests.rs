@@ -511,6 +511,7 @@ fn stream_errors_prefer_structured_codes() {
     assert!(err.is_retryable());
     for code in [
         "server_error",
+        "upstream_stream_read_error",
         "internal_error",
         "service_unavailable",
         "UNAVAILABLE",
@@ -540,6 +541,25 @@ fn stream_errors_prefer_structured_codes() {
         stream_error(json!({"message":"vision is not supported"})),
         WireError::UnsupportedImage(_)
     ));
+}
+
+#[test]
+fn upstream_interruption_after_partial_text_requires_a_retryable_code() {
+    for (code, retryable) in [
+        ("upstream_stream_read_error", true),
+        ("invalid_input", false),
+    ] {
+        let mut dec = ResponsesDecoder::default();
+        dec.feed(&fixture::event(json!({
+            "type":"response.output_text.delta","output_index":0,"delta":"partial"
+        })))
+        .unwrap();
+        let err = dec.feed(&fixture::event(json!({
+            "type":"response.failed",
+            "response":{"error":{"code":code,"message":"Upstream response stream was interrupted"}}
+        }))).unwrap_err();
+        assert_eq!(err.is_retryable(), retryable, "{code}: {err}");
+    }
 }
 
 #[test]
