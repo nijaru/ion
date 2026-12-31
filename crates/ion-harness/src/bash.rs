@@ -1,6 +1,8 @@
 #[cfg(unix)]
 mod capture;
 #[cfg(unix)]
+pub(crate) mod guard;
+#[cfg(unix)]
 mod process;
 
 use regex::RegexSet;
@@ -130,7 +132,7 @@ impl Tool for BashTool {
     }
 
     fn execution_identity(&self) -> String {
-        let mut id = crate::root_identity("ion-coding:bash:v2", &self.root);
+        let mut id = crate::root_identity("ion-coding:bash:v3", &self.root);
         if let Some(hash) = self.env.fingerprint() {
             id.push_str(":env:");
             id.push_str(&hash);

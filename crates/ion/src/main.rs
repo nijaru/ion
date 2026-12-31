@@ -40,6 +40,10 @@ fn main() -> ExitCode {
             std::env::remove_var("OSC7577_TOKEN")
         };
     }
+    #[cfg(unix)]
+    if let Some(status) = ion_harness::init_shell_supervisor() {
+        return status;
+    }
     launch(
         token
             .and_then(|s| s.into_string().ok())

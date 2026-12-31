@@ -132,6 +132,23 @@ The terminal offers steering as [retractable drafts](../crates/ion-agent/src/ses
 
 No database transaction spans inference or tool execution. If a commit acknowledgement is lost, the writer cannot assume the commit failed. The next owner must reconcile storage before proceeding.
 
+### A crash during Bash
+
+The Unix CLI re-executes itself once per Bash command, outside the shell's
+detached session. This supervisor owns the shell through the same `Process`
+used for ordinary cancellation. It signals the group before reaping the
+leader, then checks for surviving members. It never opens a journal. The
+command gets the selected sandbox and standard streams, not the supervisor's
+control socket. A managed command becomes ready only after shell launch.
+
+Loss of the CLI and explicit stop both close the write side of that socket.
+Only a confirmed settlement returns a shell exit status. Killing both owners,
+denied signals or descendants leaving the group can defeat cleanup. A missing
+result remains unknown even if the group disappeared. Recovery never signals
+a saved PID or repeats the command. Embedders that don't call
+`ion_harness::init_shell_supervisor` at startup supervise Bash in-process
+and cannot provide this crash cleanup.
+
 ### A crash during an edit
 
 Ion serializes each file publication across cooperating processes, from the final digest check through atomic replacement. On Unix the lock covers the open parent directory, so replacing a file cannot replace its lock. Multi-file edits still publish one file at a time. Ion rechecks the staged destinations before publishing the group and again under each publication lock. Changes to permissions can invalidate a replacement even when the digest still matches. These checks are optimistic against writers that ignore the lock.

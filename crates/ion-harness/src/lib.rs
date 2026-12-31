@@ -49,6 +49,8 @@ use sha2::{Digest, Sha256};
 use ion_agent::{ToolContext, ToolError, ToolOutput};
 
 pub use bash::BashTool;
+#[cfg(unix)]
+pub use bash::guard::init_shell_supervisor;
 pub use child_env::ChildEnv;
 pub use edit::EditTool;
 pub use find::FindTool;

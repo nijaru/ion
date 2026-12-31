@@ -12,9 +12,12 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use ion_agent::{Policy, ToolContext, ToolError, ToolOutcome, ToolOutput, process::Process};
+use ion_agent::{
+    Policy, ToolContext, ToolError, ToolOutcome, ToolOutput,
+    process::{Process, Settlement},
+};
 
-use super::{super::CAP, capture::Capture};
+use super::{super::CAP, capture::Capture, guard::Shell};
 use crate::{ChildEnv, sandbox};
 
 pub(super) async fn run(
@@ -74,7 +77,8 @@ pub(super) async fn run(
                     &worker.policy,
                     workspace.as_deref(),
                     true,
-                )?;
+                )
+                .await?;
                 drive(child, capture, timeout, deadline, worker, Some(io)).await
             })
             .await;
@@ -86,12 +90,13 @@ pub(super) async fn run(
         &ctx.policy,
         workspace.as_deref(),
         false,
-    )?;
+    )
+    .await?;
     drive(child, capture, timeout, deadline, ctx, None).await
 }
 
 async fn drive(
-    mut child: Process,
+    mut child: Shell,
     mut capture: Capture,
     timeout: Option<Duration>,
     deadline: Option<Instant>,
@@ -99,7 +104,7 @@ async fn drive(
     control: Option<ion_agent::CommandIo>,
 ) -> Result<ToolOutput, ToolError> {
     let (input, preview) = control.map(ion_agent::CommandIo::started).unzip();
-    let mut stdin = child.stdin.take();
+    let (mut stdin, stdout, stderr) = child.pipes();
     // Poll input alongside the pipes. A full stdin must never prevent us
     // draining stdout, handling cancellation or enforcing the deadline.
     let mut pump = std::pin::pin!(async move {
@@ -127,21 +132,15 @@ async fn drive(
         }
     });
     let mut pumping = preview.is_some();
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| ToolError::Cleanup("missing stdout pipe".into()))?;
-    let mut stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| ToolError::Cleanup("missing stderr pipe".into()))?;
+    let mut stdout = stdout.ok_or_else(|| ToolError::Cleanup("missing stdout pipe".into()))?;
+    let mut stderr = stderr.ok_or_else(|| ToolError::Cleanup("missing stderr pipe".into()))?;
     // Keep pipe buffers out of the future carried by each shell invocation.
     let mut buffers = vec![0; 2 * 8192];
     let (out_buf, err_buf) = buffers.split_at_mut(8192);
     let mut out_open = true;
     let mut err_open = true;
     let mut reason = None;
-    let mut reaped: Option<io::Result<ExitStatus>> = None;
+    let mut reaped = None;
     let mut drain: Option<Drain> = None;
     let mut drained = true;
     let mut cleanup = Vec::new();
@@ -212,16 +211,15 @@ async fn drive(
             }
         }
         if reaped.is_none() {
-            let result = child.finish().await;
-            if let Err(err) = result.cleanup {
-                cleanup.push(format!("command may still be running; {err}"));
-            }
-            reaped = Some(result.status);
+            reaped = Some(child.finish().await?);
             drain = Some(Drain::new());
         }
     }
     drop((stdout, stderr));
-    let status = settled(reaped, cleanup)?;
+    if !cleanup.is_empty() {
+        return Err(ToolError::Cleanup(cleanup.join("; ")));
+    }
+    let status = reaped.ok_or_else(|| ToolError::Cleanup("shell did not settle".into()))?;
     let complete = drained && reason.is_none();
     let (outcome, label) = match reason {
         Some(stopped) => stopped,
@@ -257,16 +255,15 @@ async fn drive(
     })
 }
 
-fn settled(
-    waited: Option<io::Result<ExitStatus>>,
-    mut errors: Vec<String>,
-) -> Result<ExitStatus, ToolError> {
-    // A failed wait says nothing about effects the command already performed.
-    match waited {
-        Some(Ok(status)) if errors.is_empty() => return Ok(status),
-        Some(Ok(_)) => {}
-        Some(Err(err)) => errors.push(format!("could not reap shell: {err}")),
-        None => errors.push("shell did not settle".into()),
+pub(super) fn settled(result: Settlement) -> Result<ExitStatus, ToolError> {
+    let mut errors = Vec::new();
+    if let Err(err) = result.cleanup {
+        errors.push(format!("command may still be running; {err}"));
+    }
+    match result.status {
+        Ok(status) if errors.is_empty() => return Ok(status),
+        Ok(_) => {}
+        Err(err) => errors.push(format!("could not reap shell: {err}")),
     }
     Err(ToolError::Cleanup(errors.join("; ")))
 }
@@ -307,13 +304,34 @@ async fn at(t: Option<Instant>) {
     }
 }
 
-fn spawn(
+async fn spawn(
     command: &str,
     cwd: &Path,
     env: &ChildEnv,
     policy: &Policy,
     workspace: Option<&Path>,
     interactive: bool,
+) -> Result<Shell, ToolError> {
+    let configure = |cmd: &mut tokio::process::Command| {
+        cmd.current_dir(cwd)
+            .stdin(if interactive {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        env.apply(cmd.as_std_mut());
+    };
+    Shell::spawn(command, cwd, policy, workspace, configure).await
+}
+
+pub(super) fn launch(
+    command: &str,
+    cwd: &Path,
+    policy: &Policy,
+    workspace: Option<&Path>,
+    configure: impl Fn(&mut tokio::process::Command),
 ) -> Result<Process, ToolError> {
     let mut shells = ["bash", "/bin/sh"].into_iter();
     let mut shell = "/bin/bash";
@@ -322,15 +340,8 @@ fn spawn(
         // sandbox); a shell fallback never downgrades the policy.
         let launch = sandbox::launch_in(OsStr::new(shell), &[], policy, cwd, workspace)?;
         let mut cmd = launch.command();
-        cmd.arg("-c")
-            .arg(command)
-            .current_dir(cwd)
-            .stdin(if interactive {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            });
-        env.apply(cmd.as_std_mut());
+        cmd.arg("-c").arg(command);
+        configure(&mut cmd);
         match Process::spawn(&mut cmd) {
             Err(err)
                 if matches!(
@@ -352,13 +363,20 @@ mod tests {
 
     #[test]
     fn lost_shell_exit_is_always_a_cleanup_failure() {
-        for errors in [vec![], vec!["group signal denied".to_owned()]] {
-            let wait = Err(io::Error::from(rustix::io::Errno::CHILD));
-            let Err(ToolError::Cleanup(msg)) = settled(Some(wait), errors.clone()) else {
+        for denied in [false, true] {
+            let result = Settlement {
+                status: Err(rustix::io::Errno::CHILD.into()),
+                cleanup: if denied {
+                    Err(io::Error::other("group signal denied"))
+                } else {
+                    Ok(())
+                },
+            };
+            let Err(ToolError::Cleanup(msg)) = settled(result) else {
                 panic!("unconfirmed shell effects must remain unknown");
             };
             assert!(msg.contains("could not reap shell"), "{msg}");
-            assert!(errors.iter().all(|err| msg.contains(err)), "{msg}");
+            assert_eq!(msg.contains("group signal denied"), denied);
         }
     }
 

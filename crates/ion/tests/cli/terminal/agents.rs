@@ -127,7 +127,22 @@ async fn only_parent_can_ask_the_human_even_with_explicit_worker_tools() {
 }
 
 #[tokio::test]
+async fn killed_parent_during_worker_bash_leaves_one_unknown_effect() {
+    crash_worker(CrashCut::DuringBash).await;
+}
+
+#[tokio::test]
 async fn killed_parent_recovers_missing_report_without_repeating_worker_effect() {
+    crash_worker(CrashCut::AfterResult).await;
+}
+
+#[derive(Clone, Copy)]
+enum CrashCut {
+    DuringBash,
+    AfterResult,
+}
+
+async fn crash_worker(cut: CrashCut) {
     let cli = Cli::new();
     let parent = listen().await;
     let worker = listen().await;
@@ -198,20 +213,43 @@ async fn killed_parent_recovers_missing_report_without_repeating_worker_effect()
     );
     say(&mut lead, "Waiting for worker").await;
     tty.until_visible("Waiting for worker").await;
-    calls(
-        &mut child,
-        &[(
-            "write",
-            "bash",
-            json!({"command":"printf record >> ledger && echo REC'ORDED'"}),
-        )],
-    )
-    .await;
-    // The next request proves the tool result was committed. Hold it open:
-    // neither the final worker answer nor its report can have happened.
-    let (mut in_flight, after) = request(&worker).await;
-    assert_eq!(after["reasoning_effort"], "high");
-    assert!(after["messages"].to_string().contains("RECORDED"));
+    let (mut in_flight, group) = match cut {
+        CrashCut::DuringBash => {
+            let gate = listen().await;
+            // Keep Bash and a descendant alive independently of Ion's stdio.
+            // Dropping the test socket releases the fixture even on failure.
+            let command = format!(
+                r#"printf record >> ledger
+python3 -c 'import os, socket
+s=socket.create_connection(("127.0.0.1",{}),30)
+s.sendall(os.getpgrp().to_bytes(4,"big"))
+s.recv(1)'
+printf late >> ledger"#,
+                gate.local_addr().unwrap().port()
+            );
+            calls(&mut child, &[("write", "bash", json!({"command":command}))]).await;
+            let (mut probe, _) = timeout(WAIT, gate.accept()).await.unwrap().unwrap();
+            let group = timeout(WAIT, probe.read_i32()).await.unwrap().unwrap();
+            (probe, Some(rustix::process::Pid::from_raw(group).unwrap()))
+        }
+        CrashCut::AfterResult => {
+            calls(
+                &mut child,
+                &[(
+                    "write",
+                    "bash",
+                    json!({"command":"printf record >> ledger && echo REC'ORDED'"}),
+                )],
+            )
+            .await;
+            // The next request proves the tool result was committed. Hold it open:
+            // neither the final worker answer nor its report can have happened.
+            let (in_flight, after) = request(&worker).await;
+            assert_eq!(after["reasoning_effort"], "high");
+            assert!(after["messages"].to_string().contains("RECORDED"));
+            (in_flight, None)
+        }
+    };
     let ledger = cli.path().join("ledger");
     assert_eq!(fs::read(&ledger).unwrap(), b"record");
     let history = SqliteHistory::open(cli.path().join("task.db")).unwrap();
@@ -231,7 +269,20 @@ async fn killed_parent_recovers_missing_report_without_repeating_worker_effect()
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(effects(), [ToolStatus::Ok]);
+    let (expected, evidence_text) = match cut {
+        CrashCut::DuringBash => {
+            assert!(effects().is_empty());
+            assert_eq!(
+                saved.head().unwrap().active.unwrap().pending_intents.len(),
+                1
+            );
+            (ToolStatus::Unknown, "may have partially run")
+        }
+        CrashCut::AfterResult => {
+            assert_eq!(effects(), [ToolStatus::Ok]);
+            (ToolStatus::Ok, "RECORDED")
+        }
+    };
     tty.child.kill().await.unwrap();
     drop(tty);
     assert_eq!(
@@ -241,6 +292,17 @@ async fn killed_parent_recovers_missing_report_without_repeating_worker_effect()
             .unwrap(),
         0
     );
+
+    if let Some(group) = group {
+        // Socket EOF alone says nothing about the waiting shell.
+        timeout(WAIT, async {
+            while rustix::process::test_kill_process_group(group) != Err(rustix::io::Errno::SRCH) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker process group survived Ion");
+    }
 
     let mut tty = Pty::open(&mut cli.cmd(flags));
     tty.reply_cursor().await;
@@ -260,19 +322,19 @@ async fn killed_parent_recovers_missing_report_without_repeating_worker_effect()
     assert!(evidence.contains("Inspect effects"));
     assert_eq!(saved.rev().unwrap(), rev);
     // Only explicit resume may continue the child. Its interrupted request
-    // must see the committed result before it receives the new assignment.
+    // must see the result (or uncertainty) before it receives the new assignment.
     let follow = json!({"resume":id,"prompt":"Verify previous work","tools":["bash"],"model":"local/verifier"});
     calls(&mut lead, &[("verify", "subagent", follow)]).await;
     let (mut child, old) = request(&worker).await;
     let prior = old["messages"].to_string();
-    assert_eq!(prior.matches("RECORDED").count(), 1, "{prior}");
+    assert_eq!(prior.matches(evidence_text).count(), 1, "{prior}");
     assert!(!prior.contains("Verify previous work"));
-    say(&mut child, "Previous append confirmed").await;
+    say(&mut child, "Inspect before retrying").await;
     let (mut child, new) = request(&verifier).await;
     assert_eq!(old["model"], "worker");
     assert_eq!(new["model"], "verifier");
     let fresh = new["messages"].to_string();
-    assert!(fresh.contains("Previous append confirmed"));
+    assert!(fresh.contains("Inspect before retrying"));
     assert_eq!(fresh.matches("Verify previous work").count(), 1);
     say(&mut child, "Verified one record").await;
     let (mut lead, checked) = request(&parent).await;
@@ -297,7 +359,16 @@ async fn killed_parent_recovers_missing_report_without_repeating_worker_effect()
         })
         .collect();
     assert_eq!(reports, [(run, id.clone(), ToolStatus::Unknown)]);
-    assert_eq!(effects(), [ToolStatus::Ok]);
+    assert_eq!(effects(), [expected]);
+    assert_eq!(
+        saved
+            .page(Seq(0), 64)
+            .unwrap()
+            .iter()
+            .filter(|r| matches!(r.entry, Entry::ToolIntent { .. }))
+            .count(),
+        1
+    );
     assert!(saved.head().unwrap().active.is_none());
     assert!(history.head().unwrap().active.is_none());
     let children = fs::read_dir(cli.path().join(".ion-children"))

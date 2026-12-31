@@ -416,6 +416,37 @@ async fn partial_group_signal_reports_an_unknown_shell_outcome() {
 }
 
 #[tokio::test]
+async fn supervised_exec_keeps_session_isolation_and_has_no_helper_children() {
+    let cli = Cli::new();
+    save(&cli, vec![route("shell", "127.0.0.1:1")]);
+    fs::write(
+        cli.path().join("probe.py"),
+        r#"import os
+assert os.getpid() == os.getsid(0) == os.getpgrp()
+try:
+    os.waitpid(-1, os.WNOHANG)
+except ChildProcessError:
+    print("DIRECT_TARGET")
+    raise SystemExit(23)
+raise AssertionError("command inherited another child")
+"#,
+    )
+    .unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "guard.db"]));
+    tty.ready().await;
+    tty.send("!!exec python3 probe.py\r").await;
+    tty.until_visible("DIRECT_TARGET").await;
+    let history = SqliteHistory::open(cli.path().join("guard.db")).unwrap();
+    ended(&history, 1).await;
+    assert!(history.page(Seq(0), 16).unwrap().iter().any(|r| matches!(
+        &r.entry, Entry::ToolResult { status: ion_session::ToolStatus::Error, model_view, .. }
+        if model_view.contains("exit status: 23")
+    )));
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn shell_works_without_a_model_and_stop_joins_before_settling() {
     let cli = Cli::new();
     let db = cli.path().join("no-model.db");

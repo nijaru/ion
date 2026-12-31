@@ -436,7 +436,7 @@ async fn workspace_write_scopes_the_stock_catalog_and_real_effects() {
             ("write",json!({"path":"src/","content":"wrong"})),
             ("write",json!({"path":"src/file","content":"local"})),
             ("write",json!({"path":"../outside","content":"forbidden"})),
-            ("bash",json!({"command":"echo denied > ../shell-outside","yield_ms":3000})),
+            ("bash",json!({"command":"echo allowed > shell-inside && echo denied > ../shell-outside","yield_ms":3000})),
             ("codemode",json!({"code":"call_tool('write', {'path':'nested','content':'ok'})\ncall_tool('write', {'path':'../nested-outside','content':'denied'})"})),
             ("read",json!({"path":"src/file"})),
         ].into_iter().enumerate().map(|(index,(name,args))|json!({
@@ -497,6 +497,7 @@ async fn workspace_write_scopes_the_stock_catalog_and_real_effects() {
     );
     assert_eq!(fs::read_to_string(cwd.join("src/file")).unwrap(), "local");
     assert!(!cli.path().join("outside").exists());
+    assert_eq!(fs::read(cwd.join("shell-inside")).unwrap(), b"allowed\n");
     assert!(!cli.path().join("shell-outside").exists());
     assert_eq!(fs::read_to_string(cwd.join("nested")).unwrap(), "ok");
     assert!(!cli.path().join("nested-outside").exists());

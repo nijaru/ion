@@ -237,6 +237,11 @@ before retrying. Each session supports up to eight running commands. Running com
 uncollected results together count toward a limit of sixteen. Commands use pipes, not
 a terminal.
 
+On Unix, the CLI starts a supervisor for each Bash command. If Ion dies,
+the supervisor tries to kill the shell's process group. A process that leaves
+the group can survive. Recovery treats a missing result as unknown and
+doesn't rerun the command.
+
 Closing a session stops its managed commands. Reopening restores recorded
 results, not live processes. Run servers that must outlive the session under
 a separate process supervisor.
