@@ -183,7 +183,10 @@ impl<W: Write> ShadowDiff<W> {
         let report = cursor().filter(|&(x, y)| x < w && y < h);
         self.validate_rollback(report);
         let dock = self.prepare_dock(&mut buf, rows, report.map(|(_, y)| y))?;
-        self.start(buf, None, Some(self.surface), Some(dock), Vec::new(), None)
+        // This is not a surface transition. If geometry changed during
+        // the cursor probe, drain must be free to cancel before byte one:
+        // the old absolute row may now contain transcript pulled from history.
+        self.start(buf, None, None, Some(dock), Vec::new(), None)
     }
 
     pub(super) fn park_inline(

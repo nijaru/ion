@@ -255,6 +255,43 @@ fn height_grow_keeps_compact_dock_below_transcript() {
 }
 
 #[test]
+fn growth_during_cursor_probe_discards_stale_dock_clear() {
+    let mut term = Terminal::new(22, 10);
+    term.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\n");
+    let mut out = start(&term, Some((0, 8)));
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    out.invalidate_geometry((22, 10));
+    // A second SIGWINCH arrives while waiting for CPR. The reply is no
+    // longer usable for the small viewport; the writer sees the new size.
+    out.probe_geometry(|_| Some((96, 32)));
+    out.clear_resized_dock(|| {
+        term.resize(96, 32);
+        // tmux fills the newly available space from scrollback.
+        term.view.y += term.history.len();
+        term.view.rows.splice(..0, term.history.drain(..));
+        term.view.rows.truncate(term.h);
+        None
+    })
+    .unwrap();
+    assert!(
+        out.out.is_empty(),
+        "stale clear targeted the larger viewport"
+    );
+    out.set_geometry((96, 32));
+    out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+    repaint(&mut out, 4);
+    term.drain(&mut out);
+    term.expect(
+        &[],
+        &[
+            "one", "two", "three", "four", "five", "six", "seven", "eight", "dock", "dock", "dock",
+            "dock",
+        ],
+    );
+}
+
+#[test]
 fn width_shrink_uses_reflowed_cursor_without_overwriting_transcript() {
     let mut term = Terminal::new(24, 16);
     term.feed(b"abcdefghijklmnopqrstuv\r\nSHELL-2\r\n");
