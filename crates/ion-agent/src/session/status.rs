@@ -16,6 +16,7 @@ pub struct SessionStatus {
 struct Active {
     id: ExecutionId,
     operator: bool,
+    stopping: bool,
     working: bool,
 }
 
@@ -37,6 +38,7 @@ impl SessionStatus {
                 id,
                 working,
                 operator: head.active.as_ref().is_some_and(|a| a.is_operator()),
+                stopping: head.active.as_ref().is_some_and(|a| a.stopping),
             }),
         }
     }
@@ -47,6 +49,15 @@ impl SessionStatus {
 
     pub fn running_turn(&self) -> Option<TurnId> {
         self.active_turn().filter(|_| !self.passive())
+    }
+
+    /// A running turn committed to stopping but still joining its work.
+    /// A paused journal instead needs recovery, even if it recorded a stop.
+    pub fn stopping_turn(&self) -> Option<TurnId> {
+        self.active
+            .as_ref()
+            .filter(|a| a.working && a.stopping)
+            .map(|a| a.id.turn)
     }
 
     pub fn generation(&self) -> Option<u64> {

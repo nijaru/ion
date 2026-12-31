@@ -655,6 +655,142 @@ async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_sel
 }
 
 #[tokio::test]
+async fn lag_during_tool_cleanup_restores_drafts_before_replay_finishes() {
+    use ion_agent::{ToolError, fn_tool};
+    use ion_ai::ToolSpec;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let tool = fn_tool(
+        ToolSpec {
+            name: "hold".into(),
+            description: "Hold cleanup".into(),
+            schema: r#"{"type":"object"}"#.parse().unwrap(),
+        },
+        {
+            let gates = (started.clone(), release.clone());
+            move |_: std::collections::HashMap<String, String>, ctx| {
+                let (started, release) = gates.clone();
+                async move {
+                    started.notify_one();
+                    ctx.cancel.cancelled().await;
+                    release.notified().await;
+                    Err(ToolError::Cancelled)
+                }
+            }
+        },
+    );
+    let replies = (0..66).map(|_| Response {
+        parts: vec![ContentPart::Text("done".into())],
+        stop: StopReason::EndTurn,
+        response_id: None,
+        usage: None,
+    });
+    let call = Response {
+        parts: vec![ContentPart::ToolCall {
+            id: "call".into(),
+            name: "hold".into(),
+            args: "{}".parse().unwrap(),
+            replay: None,
+        }],
+        stop: StopReason::ToolUse,
+        response_id: None,
+        usage: None,
+    };
+    let session = Runtime::builder(
+        ScriptedProvider::new(replies.chain([call])),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .tools(vec![Arc::new(tool)])
+    .build()
+    .unwrap()
+    .open_memory()
+    .await
+    .unwrap();
+    let mut observer = session.observe();
+    for i in 0..66 {
+        session.prompt(format!("before {i}")).await.unwrap();
+    }
+    // Admission can overtake detached replay. The old idle cut must not
+    // settle this turn or withdraw work queued against its receipt.
+    let mut app = TuiApp::new(80, 24);
+    let idle = replay::Snapshot::new(&mut app, session.status_detail().await.unwrap());
+    let page = replay::read(&session, idle, app.session.transcript.rev())
+        .await
+        .unwrap();
+    let rest = replay::apply(&mut app, page, &()).unwrap();
+    let run = session
+        .submit(Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text("start".into())],
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), started.notified())
+        .await
+        .unwrap();
+    app.admitted(run.turn());
+    app.queue_prompt("later".into(), true);
+    app.ui.composer.insert("draft");
+    let page = replay::read(&session, rest, app.session.transcript.rev())
+        .await
+        .unwrap();
+    assert!(replay::apply(&mut app, page, &()).is_none());
+    assert_eq!(app.session.active, Some(run.turn()));
+    assert_eq!(app.queued(), 1);
+    assert!(!app.stopping());
+
+    assert!(run.request_stop().await.unwrap());
+    let notice = observer.recv().await.unwrap();
+    assert!(matches!(notice, Notice::Lagged { .. }));
+    app.notice(notice).unwrap();
+    let (mut observer, status) = session.observe_with_status().await.unwrap();
+    let mut snapshot = replay::Snapshot::new(&mut app, status);
+    assert!(app.stopping());
+    assert_eq!(app.session.active, Some(run.turn()));
+    assert_eq!(app.ui.composer.text(), "later\n\ndraft");
+    assert_eq!(app.queued(), 0);
+    let mut out = ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    let frame: String = out.shadow().unwrap().cells().iter().map(|c| c.ch).collect();
+    assert!(
+        frame.contains("Stopping") && frame.contains("draft"),
+        "{frame}"
+    );
+    release.notify_one();
+    assert_eq!(
+        run.wait().await.unwrap().outcome,
+        ion_session::TurnOutcome::Stopped
+    );
+    loop {
+        let page = replay::read(&session, snapshot, app.session.transcript.rev())
+            .await
+            .unwrap();
+        let Some(next) = replay::apply(&mut app, page, &()) else {
+            break;
+        };
+        snapshot = next;
+    }
+    assert!(app.stopping());
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while app.session.active.is_some() {
+            app.notice(observer.recv().await.unwrap()).unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!app.stopping());
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.ui.composer.text(), "later\n\ndraft");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn lag_replays_commits_and_restores_stalled_live_text() {
     use futures_util::{StreamExt, stream};
     use ion_agent::{EventStream, StreamEvent};

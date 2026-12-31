@@ -69,5 +69,8 @@ impl super::TuiApp {
         }
         self.session.operator = st.operator();
         self.session.passive = st.passive();
+        if let Some(turn) = st.stopping_turn() {
+            self.observe_stop(turn);
+        }
     }
 }

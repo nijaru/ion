@@ -474,6 +474,8 @@ async fn session_info(
         .map_or_else(|| "in memory".into(), |p| p.display().to_string());
     let state = if status.passive() {
         "paused — /recover"
+    } else if status.stopping_turn().is_some() {
+        "stopping"
     } else if status.compacting {
         "compacting"
     } else if status.active_turn().is_some() {

@@ -210,6 +210,9 @@ async fn durable_stop_settles_offline_without_replaying_a_tool() {
     assert!(db.head().unwrap().active.unwrap().stopping);
     drop(db);
     let s = rt.open_existing(&path).await.unwrap();
+    let status = s.status_detail().await.unwrap();
+    assert!(status.passive());
+    assert_eq!(status.stopping_turn(), None);
     let proof = s.recovery().await.unwrap().unwrap();
     let run = s.resume(proof, Default::default()).await.unwrap().unwrap();
     assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Stopped);

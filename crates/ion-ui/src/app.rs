@@ -703,15 +703,10 @@ impl TuiApp {
                     s.context_tokens = None;
                 }
             }
-            Entry::TurnStopRequested { turn, .. }
-                if !replaying
-                    && self.session.active == Some(*turn)
-                    && !self.session.passive
-                    && !self.stopping()
-                    && !self.session.pending.starting() =>
+            Entry::TurnStopRequested { turn, .. } | Entry::TurnJoining { turn, .. }
+                if !replaying =>
             {
-                self.session.stop = turns::Stop::Observed;
-                self.restore_on_stop();
+                self.observe_stop(*turn);
             }
             _ => {}
         }

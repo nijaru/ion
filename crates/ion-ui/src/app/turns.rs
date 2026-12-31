@@ -432,6 +432,17 @@ impl TuiApp {
         }
     }
 
+    pub(super) fn observe_stop(&mut self, turn: TurnId) {
+        if self.session.active == Some(turn)
+            && !self.session.passive
+            && !self.stopping()
+            && !self.session.pending.starting()
+        {
+            self.session.stop = Stop::Observed;
+            self.restore_on_stop();
+        }
+    }
+
     pub(super) fn request_stop(&mut self) {
         match self.phase() {
             Phase::Idle | Phase::Paused | Phase::Stopping => return,
