@@ -78,6 +78,33 @@ fn fullscreen(cli: &Cli, sock: &TcpListener) -> Command {
 }
 
 #[tokio::test]
+async fn wide_tmux_draft_has_room_to_reflow_before_the_resize_event() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    for (cols, rows, framed) in [(220, 20, false), (220, 10, false), (90, 20, true)] {
+        let mut cmd = cli.cmd(["--no-session", "--inline"]);
+        cmd.env("TMUX", "fixture");
+        let mut tty = Pty::sized(&mut cmd, None, cols, rows);
+        tty.ready().await;
+        tty.send("draft-界").await;
+        tty.until_frame("editable draft and footer", |frame| {
+            frame.contains("draft-界") && frame.contains("local/")
+        })
+        .await;
+        let frame = tty.parser.screen().contents();
+        assert_eq!(frame.contains("────"), framed, "{frame}");
+        let footer = frame.lines().find(|line| line.contains("local/")).unwrap();
+        assert!(
+            footer.chars().count().div_ceil(22) < usize::from(rows),
+            "{frame}"
+        );
+        tty.send("\x15/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn word_cut_crosses_a_trailing_hebrew_apostrophe() {
     let sock = listen().await;
     let cli = Cli::new();

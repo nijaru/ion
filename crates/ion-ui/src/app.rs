@@ -162,6 +162,7 @@ pub struct TuiApp {
 struct UiState {
     size: (u16, u16),
     terminal_size: (u16, u16),
+    reflow_width: Option<u16>,
     min_size: Option<(u16, u16)>,
     mode: Mode,
     previous: Mode,
@@ -294,6 +295,7 @@ impl UiState {
         let mut ui = Self {
             size: geometry(w, h),
             terminal_size: terminal_size(w, h),
+            reflow_width: None,
             min_size: None,
             mode: Mode::Inline,
             previous: Mode::Inline,

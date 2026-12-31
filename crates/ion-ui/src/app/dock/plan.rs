@@ -95,6 +95,11 @@ impl TuiApp {
 
     fn measure_dock(&self, rows: usize, compact: bool) -> (BottomDock, Vec<Row>, Option<u16>) {
         let (w, h) = self.ui.size;
+        // tmux can scroll the draft into history before SIGWINCH. Padding
+        // cannot protect it if the dock itself reflows beyond the pane.
+        // Keep at least half the height for input on very wide, short panes.
+        let reflow = self.ui.reflow_width.filter(|_| self.inline());
+        let footer_width = reflow.map_or(w, |width| w.min(width.saturating_mul(h / 2)));
         let w = content_width(w);
         // The same feedback needs a row on a short desktop pane as on a phone.
         let notices = u16::from(self.session.warning.is_some())
@@ -132,7 +137,7 @@ impl TuiApp {
             Some(menu) => shortcuts::rows(menu, w, h, self.session.snapshot.meta),
             None if room == 0 => Vec::new(),
             None => self.session.snapshot.lines(
-                w,
+                content_width(footer_width),
                 available,
                 &self.session.usage,
                 self.ui.status_options,
@@ -145,6 +150,13 @@ impl TuiApp {
         if let Some(prompt) = decision {
             footer_rows.insert(0, Row::plain(clip(&prompt.preview(), w), BOLD));
         }
+        // Drop both rules when the chrome would leave no editable row,
+        // including while idle (no provisional output to trigger fit_reflow).
+        let compact = compact
+            || reflow.is_some_and(|width| {
+                (2 + footer_rows.len()) * usize::from(self.ui.size.0.div_ceil(width))
+                    >= usize::from(h)
+            });
         let image = image.then(|| h - footer_rows.len() as u16 - 1);
         let space = Space {
             width: w,

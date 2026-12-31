@@ -128,7 +128,9 @@ fn open(mode: Mode) -> io::Result<(Shutdown, Terminal, ShadowDiff<impl Write>, T
     let out = out.with_palette(tty.palette());
     #[cfg(unix)]
     let out = if std::env::var_os("TMUX").is_some_and(|s| !s.is_empty()) {
-        out.with_reflow(22)
+        let width = 22;
+        app.ui.reflow_width = Some(width);
+        out.with_reflow(width)
     } else {
         out
     };

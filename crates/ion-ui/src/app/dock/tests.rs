@@ -2141,6 +2141,20 @@ fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
 }
 
 #[test]
+fn wide_inline_chrome_cannot_push_the_draft_into_tmux_history() {
+    let mut app = TuiApp::new(220, 20);
+    app.ui.reflow_width = Some(22);
+    app.ui.composer.insert("draft-界");
+    let layout = app.dock_layout();
+    let frame = app.frame(&layout);
+    assert!(frame.reflow_rows(layout.live.end..20, 22) <= 20);
+    assert!(row(&frame, frame.cursor().unwrap().1).contains("draft-界"));
+
+    app.set_mode(Mode::Fullscreen);
+    assert!(app.dock_layout().dock.unwrap().bottom.is_some());
+}
+
+#[test]
 fn live_tail_and_notices_take_only_the_room_above_the_chrome() {
     use ion_session::{LiveTail, Seq};
 
