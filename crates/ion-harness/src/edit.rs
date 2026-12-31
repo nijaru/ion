@@ -53,7 +53,7 @@ impl Tool for EditTool {
     }
 
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:edit:v5", &self.root)
+        crate::root_identity("ion-coding:edit:v6", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -192,12 +192,11 @@ fn edit(
     let n: usize = files.iter().map(|a| a.edits.len()).sum();
 
     let budget = ctx.byte_budget.min(PREVIEW_CAP);
-    let mut feedback = match (n, files.len()) {
+    let feedback = match (n, files.len()) {
         (1, _) => "Replaced 1 block.".to_owned(),
         (_, 1) => format!("Replaced {n} blocks."),
         (_, count) => format!("Replaced {n} blocks across {count} files."),
     };
-    feedback.truncate(budget);
     let mut diff = Diff {
         feedback,
         ..Diff::default()
@@ -209,12 +208,18 @@ fn edit(
         paths.push(file.path.clone());
         let prepare = || {
             // Reserve each remaining file a share; a small edit leaves more for later files.
-            let room = (budget - diff.feedback.len()) / (targets.len() - i);
+            let room = budget.saturating_sub(diff.feedback.len()) / (targets.len() - i);
             let (bytes, digest) = replacement(target, file, &ctx, &mut diff, room)?;
             Ok((target.stage(bytes.as_bytes(), &ctx.cancel)?, digest))
         };
         staged.push(prepare().map_err(|err| preflight_error(err, &labels[i], targets.len() > 1))?);
         cuts.push((diff.bytes.len(), diff.raw_truncated));
+    }
+    // A prefix can turn "Replaced 10" into "Replaced 1". Omit the
+    // entire receipt and let admission disclose the omission.
+    if diff.feedback.len() > budget {
+        diff.feedback.clear();
+        diff.preview_truncated = true;
     }
     // Recheck the entire set after staging, then again immediately before
     // each rename. External editors do not participate in our queue.

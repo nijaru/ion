@@ -458,6 +458,25 @@ async fn coordinated_edits_stage_every_file_before_publishing_any() {
 }
 
 #[tokio::test]
+async fn edit_never_returns_a_partial_replacement_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    fs::write(&path, "old0 old1 old2 old3 old4 old5 old6 old7 old8 old9").unwrap();
+    let edits: Vec<_> = (0..10)
+        .map(|i| json!({"old_text":format!("old{i}"),"new_text":"new"}))
+        .collect();
+    let mut ctx = ctx(dir.path());
+    ctx.byte_budget = "Replaced 1".len();
+    let out = EditTool::default()
+        .execute(json!({"path":"file","edits":edits}), ctx)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap().matches("new").count(), 10);
+    assert!(out.truncated);
+    assert!(out.model_view.is_empty());
+}
+
+#[tokio::test]
 async fn edit_reports_an_omitted_preview_when_only_the_receipt_fits() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("file"), "old\n").unwrap();
