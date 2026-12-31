@@ -53,7 +53,7 @@ impl Tool for ReadTool {
     }
 
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:read:v2", &self.root)
+        crate::root_identity("ion-coding:read:v3", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {

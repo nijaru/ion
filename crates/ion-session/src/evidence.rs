@@ -15,6 +15,7 @@ enum Fact {
     FinalReply(serde_json::Value),
     Summary(String),
     IncompleteSearch,
+    MatchedPath { path: String, incomplete: bool },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +79,29 @@ impl ToolEvidence {
     }
 
     pub fn search_incomplete(&self) -> bool {
-        matches!(self.0.as_deref(), Some(Fact::IncompleteSearch))
+        matches!(
+            self.0.as_deref(),
+            Some(
+                Fact::IncompleteSearch
+                    | Fact::MatchedPath {
+                        incomplete: true,
+                        ..
+                    }
+            )
+        )
+    }
+
+    /// A read-only spelling substitution. Keep traversal completeness
+    /// independent of the path, even when the model preview is clipped.
+    pub fn matched_path(path: String, incomplete: bool) -> Self {
+        Self(Some(Box::new(Fact::MatchedPath { path, incomplete })))
+    }
+
+    pub fn read_paths<'a>(&'a self, requested: &'a [String]) -> &'a [String] {
+        match self.0.as_deref() {
+            Some(Fact::MatchedPath { path, .. }) => std::slice::from_ref(path),
+            _ => requested,
+        }
     }
 
     /// A display summary, independent of the exact model-facing result.
@@ -107,7 +130,8 @@ impl ToolEvidence {
                 Fact::Published(_)
                 | Fact::FinalReply(_)
                 | Fact::Summary(_)
-                | Fact::IncompleteSearch,
+                | Fact::IncompleteSearch
+                | Fact::MatchedPath { .. },
             ) => {}
         }
     }
@@ -115,6 +139,9 @@ impl ToolEvidence {
     pub(crate) fn valid(&self) -> bool {
         match self.0.as_deref() {
             None | Some(Fact::IncompleteSearch) => true,
+            Some(Fact::MatchedPath { path, .. }) => {
+                !path.is_empty() && path.len() <= Self::MAX_PATH
+            }
             Some(Fact::FinalReply(args)) => args.is_object(),
             Some(Fact::Summary(text)) => text.len() <= Self::MAX_SUMMARY,
             Some(Fact::Published(paths)) => {

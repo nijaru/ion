@@ -42,7 +42,7 @@ impl Tool for FindTool {
     }
 
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:find:v4", &self.root)
+        crate::root_identity("ion-coding:find:v5", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {

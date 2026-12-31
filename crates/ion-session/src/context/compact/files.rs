@@ -7,7 +7,7 @@ use super::size;
 const MODIFIED: &str = "\n\nRecorded edits and writes (published paths):";
 const READ: &str = "\n\nRecorded reads and searches (recent successful calls):";
 
-// Successful reads use their requested scope. Modification requires a
+// A spelling substitution supersedes the requested scope. Modification requires a
 // publication receipt, and a failed batch can have a published prefix.
 pub(super) fn collect(
     records: &[Record],
@@ -43,7 +43,7 @@ pub(super) fn collect(
             } else if call.status == ToolStatus::Ok
                 && let ToolFacts::Read { paths, .. } = call.facts.as_ref()
             {
-                paths
+                call.evidence.read_paths(paths)
             } else {
                 continue;
             };

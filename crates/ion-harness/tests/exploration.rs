@@ -373,13 +373,30 @@ async fn exploration_tools_disclose_only_substituted_paths_within_the_budget() {
         }
         let out = tool.execute(args.clone(), ctx(cwd, 1024)).await.unwrap();
         assert_eq!(out.model_view, format!("{note}{expected}"));
+        assert_eq!(out.evidence.read_paths(&[]), [actual.to_str().unwrap()]);
+        assert_eq!(tool.facts(&json!({})), tool.facts(&json!({"path":"."})));
         let cap = note.len() + 5;
         let out = tool.execute(args.clone(), ctx(cwd, cap)).await.unwrap();
         assert!(out.model_view.starts_with(&note) && out.model_view.len() <= cap);
         args["path"] = json!("author’s notes");
         let out = tool.execute(args, ctx(cwd, 1024)).await.unwrap();
         assert_eq!(out.model_view, expected);
+        assert!(out.evidence.is_empty());
     }
+}
+
+#[tokio::test]
+async fn spelling_substitution_preserves_incomplete_search_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let actual = cwd.join("don’t");
+    fs::create_dir_all(actual.join("blocked/.ignore")).unwrap();
+    let out = FindTool::default()
+        .execute(json!({"path":"don't","pattern":"*.rs"}), ctx(cwd, 1024))
+        .await
+        .unwrap();
+    assert!(out.evidence.search_incomplete());
+    assert_eq!(out.evidence.read_paths(&[]), [actual.to_str().unwrap()]);
 }
 
 #[tokio::test]

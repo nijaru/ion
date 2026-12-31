@@ -8,12 +8,12 @@ use ion_harness::{
 #[test]
 fn builtins_have_stable_identities_and_scope_custom_settings() {
     let tools: [(&dyn Tool, &str); 9] = [
-        (&ReadTool::default(), "read:v2"),
+        (&ReadTool::default(), "read:v3"),
         (&WriteTool::default(), "write:v3"),
         (&EditTool::default(), "edit:v6"),
-        (&FindTool::default(), "find:v4"),
-        (&GrepTool::default(), "grep:v4"),
-        (&LsTool::default(), "ls:v3"),
+        (&FindTool::default(), "find:v5"),
+        (&GrepTool::default(), "grep:v5"),
+        (&LsTool::default(), "ls:v4"),
         (&BashTool::default(), "bash:v3"),
         (&SubagentTool::default(), "subagent:v7"),
         (&ion_harness::MessageTool, "message:v1"),

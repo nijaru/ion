@@ -35,16 +35,20 @@ pub(super) async fn read_tool(
         let Some(path) = fallback(&root, &ctx.cwd, raw, &literal) else {
             return run(literal, ctx);
         };
-        let note = format!(
-            "Matched path: {}\n",
-            serde_json::json!(path.to_string_lossy())
-        );
+        let matched = path
+            .to_str()
+            .filter(|s| s.len() <= ion_session::ToolEvidence::MAX_PATH)
+            .ok_or_else(|| ToolError::Failed("cannot represent matched path".into()))?
+            .to_owned();
+        let note = format!("Matched path: {}\n", serde_json::json!(matched));
         ctx.byte_budget = ctx
             .byte_budget
             .min(crate::CAP)
             .checked_sub(note.len())
             .ok_or_else(|| ToolError::Failed("matched path exceeds read budget".into()))?;
         let mut out = run(path, ctx)?;
+        out.evidence =
+            ion_session::ToolEvidence::matched_path(matched, out.evidence.search_incomplete());
         out.model_view.insert_str(0, &note);
         Ok(out)
     })

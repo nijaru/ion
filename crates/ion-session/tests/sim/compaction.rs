@@ -489,6 +489,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
         let mut result = observe(call, "ok", None);
         if let Event::ToolObserved { evidence, .. } = &mut result {
             *evidence = match call.call_id.as_str() {
+                "1" => ToolEvidence::matched_path("actual".into(), true),
                 "5" => ToolEvidence::publication(vec!["created".into()]),
                 "6" => ToolEvidence::publication(vec!["main".into(), "related".into()]),
                 _ => ToolEvidence::default(),
@@ -524,7 +525,7 @@ fn compaction_plan_merges_file_lists_and_summarizes_only_the_new_prefix() {
     assert_eq!(plan.covered_through, cut);
     assert_eq!(plan.pinned, ["Exact pin"]);
     assert_eq!(plan.custom_instructions.as_deref(), Some("Keep paths"));
-    assert_eq!(plan.files.read, ["shared", "prior"]);
+    assert_eq!(plan.files.read, ["shared", "actual", "prior"]);
     assert!(plan.prior_summary.as_ref().unwrap().contains("invented"));
     assert_eq!(
         plan.files.modified,

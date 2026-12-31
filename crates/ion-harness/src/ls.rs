@@ -27,7 +27,7 @@ struct Args {
 
 impl Tool for LsTool {
     fn facts(&self, args: &Value) -> ion_session::ToolFacts {
-        crate::facts::read(args)
+        crate::facts::search(args)
     }
 
     fn supports_policy(&self, _: &ion_agent::Policy) -> bool {
@@ -35,7 +35,7 @@ impl Tool for LsTool {
     }
 
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:ls:v3", &self.root)
+        crate::root_identity("ion-coding:ls:v4", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {

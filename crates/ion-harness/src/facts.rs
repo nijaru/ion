@@ -34,7 +34,11 @@ pub fn search(args: &Value) -> ToolFacts {
         }
     });
     ToolFacts::Read {
-        paths: paths([args]),
+        paths: if args["path"].is_null() {
+            vec![".".into()]
+        } else {
+            paths([args])
+        },
         label,
     }
 }

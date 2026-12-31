@@ -289,6 +289,13 @@ Compaction selects a settled prefix before asking the provider for a summary.
 that boundary even if the provider fails or the reply is too large. It checks
 the replacement against the current request budget. The actor commits the
 checkpoint and any required active-turn split together, or neither.
+A portable summary must end normally with nonblank text and no tool calls.
+Local excerpts retain a bounded set of original inputs separately so a later
+summary can quote them without interpreting prior prose as user instructions.
+
+A completed text answer stands even when reported usage exceeds the configured
+window. Ion uses that measurement to budget the next request. An explicit
+overflow can still trigger recovery before the current attempt settles.
 
 Pruning invalidates the provider's usage report, not the model window.
 Ion estimates the replacement from its serialized size. Near the compaction
@@ -316,7 +323,9 @@ can show different portions of the same bytes.
 
 An observation carries model text, optional captured output and bounded
 `ToolEvidence`. A display summary never replaces the model text. Only a
-publication receipt adds paths to the changes list.
+publication receipt adds paths to the changes list. When a read-only tool
+matches a different spelling, the checkpoint records the matched path from
+the observation rather than the spelling requested by the model.
 A failed batch can publish a prefix, and a script can fail after its child
 published an edit. The child's result owns its diff. Only the published prefix
 counts toward the retained diff and its truncation marker. A process receipt can

@@ -114,6 +114,10 @@ async fn read_discloses_spelling_fallback_but_edit_requires_the_matched_name() {
         assert!(EditTool::default().execute(args, ctx(cwd)).await.is_err());
         assert_eq!(fs::read_to_string(cwd.join(name)).unwrap(), "original");
         assert!(out.model_view.contains(name), "{}", out.model_view);
+        assert_eq!(
+            out.evidence.read_paths(&[]),
+            [cwd.join(name).to_str().unwrap()]
+        );
     }
     EditTool::default()
         .execute(
