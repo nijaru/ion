@@ -101,7 +101,6 @@ pub enum Action {
     Agents,
     Agent(String),
     ConfigureAgent(String, AgentChange),
-    Handoff(Destination, Option<String>),
     Providers(Option<String>),
     AddProvider,
     ShowLogin,
@@ -129,12 +128,17 @@ pub enum Action {
     SessionInfo,
     SessionName(String),
     Reload,
-    New,
-    Switch(ion_harness::SessionTarget),
+    Navigate(Navigation),
+    Exit,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum Navigation {
+    Open(Option<ion_harness::SessionTarget>),
+    Handoff(Destination, Option<String>),
     Fork(ForkTarget),
     Tree(TreeTarget),
     CloneSession,
-    Exit,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

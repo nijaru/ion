@@ -1,4 +1,4 @@
-use crate::{Action, FrameScheduler, Key, Task, TermEvent, TuiApp, TuiError, TuiHost};
+use crate::{FrameScheduler, Key, Navigation, Task, TermEvent, TuiApp, TuiError, TuiHost};
 use ion_agent::Session;
 use std::collections::VecDeque;
 
@@ -48,7 +48,7 @@ fn handoff_keeps_terminal_state_but_retires_the_old_conversation() {
     app.update_live(crate::Paint::Stream);
     app.session.replay_through = Seq(4);
     app.session.queued_confirmation = Some((Key::Enter, 1));
-    app.session.actions.push_back(Action::Exit);
+    app.session.actions.push_back(crate::Action::Exit);
     app.session.warning = Some("old failure".into());
     app.ui.status = Some("Cloned session".into());
 
@@ -105,12 +105,13 @@ impl TuiApp {
 
 pub(super) async fn select<H: TuiHost>(
     view: &super::local::View<'_, H>,
-    app: &TuiApp,
-    action: &Action,
+    app: &mut TuiApp,
+    change: Navigation,
+    startup: bool,
 ) -> Result<Option<Task<H>>, String> {
     let session = view.session;
     let host = view.host;
-    if matches!(action, Action::Switch(target) if target.is_current(session)) {
+    if matches!(&change, Navigation::Open(Some(target)) if target.is_current(session)) {
         return Ok(None);
     }
     // A turn record can settle before the run (including its workers)
@@ -127,14 +128,54 @@ pub(super) async fn select<H: TuiHost>(
     {
         return Err("Can't reopen via /resume · finish or clear the draft before switching".into());
     }
-    let next = match action {
-        Action::Switch(target) => host.open(session, Some(target)).await?,
-        Action::New => host.open(session, None).await?,
-        Action::Handoff(target, excerpt) => host.handoff(session, target, excerpt.clone()).await?,
-        Action::Fork(target) => host.fork(session, target).await?,
-        Action::CloneSession => host.clone_session(session).await?,
-        Action::Tree(target) => host.tree(session, target).await?,
-        _ => unreachable!("not a session switch"),
+    let carry = matches!(&change, Navigation::Handoff(..)) && session.history_path().is_none();
+    let (next, status, prompt) = match change {
+        Navigation::Open(target) => (host.open(session, target.as_ref()).await?, None, None),
+        Navigation::Handoff(target, excerpt) => {
+            let next = host.handoff(session, &target, excerpt).await?;
+            let status =
+                super::actions::model_status(&target.id, target.options.fast.unwrap_or(false));
+            (next, Some(status), None)
+        }
+        Navigation::Fork(target) => (
+            host.fork(session, &target).await?,
+            Some("Forked session — edit the restored prompt and submit".into()),
+            Some(target.text),
+        ),
+        Navigation::CloneSession => (
+            host.clone_session(session).await?,
+            Some("Cloned session".into()),
+            None,
+        ),
+        Navigation::Tree(target) => {
+            let next = host.tree(session, &target).await?;
+            let status = if !target.text.is_empty() {
+                "Navigated session tree — edit the restored prompt and submit"
+            } else if next.session.id() == &target.session {
+                "Navigated to the branch tip"
+            } else {
+                "Navigated to an earlier revision"
+            };
+            (
+                next,
+                Some(status.into()),
+                (!target.text.is_empty()).then_some(target.text),
+            )
+        }
     };
+
+    // Only a successful open transfers the editor. It and the status survive
+    // reset_session; the old attachment's queue, recall and menu do not.
+    if carry {
+        app.save_switch_draft();
+    } else if !startup {
+        app.switch_draft(session, &next.session, app.session.recall.is_none());
+    }
+    if let Some(text) = prompt {
+        app.restore_prompt(&text);
+    }
+    if status.is_some() {
+        app.ui.status = status;
+    }
     Ok(Some(next))
 }

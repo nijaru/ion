@@ -105,7 +105,7 @@ async fn optional<F: Future>(job: Option<F>) -> F::Output {
 }
 
 #[cfg(any(unix, windows))]
-use crate::{Action, Mode, ShadowDiff, Task, TuiApp, TuiError, TuiHost, app::host::task::Waits};
+use crate::{Mode, ShadowDiff, Task, TuiApp, TuiError, TuiHost, app::host::task::Waits};
 #[cfg(any(unix, windows))]
 use ion_agent::Session;
 #[cfg(any(unix, windows))]
@@ -168,7 +168,6 @@ pub async fn run_terminal_with_host(
     let (mut signal, mut tty, mut out, mut app) = open(mode)?;
     let session = &current.session;
     let host = &current.host;
-    let mut startup = start.pick_session;
     app.apply_ui_prefs(host.ui_prefs());
     app.session.startup_notice = start.notice;
     app.ui.program_resume = start.program_resume;
@@ -206,54 +205,19 @@ pub async fn run_terminal_with_host(
             &mut events,
         )
         .await;
-        let had_recall = app.session.recall.is_some();
         if let Some(store) = app.session.recall.take() {
             store.finish().await;
         }
-        let Some((target, action)) = result? else {
+        let Some(target) = result? else {
             return Ok(());
         };
-        if matches!(action, Action::Handoff(..)) && current.session.history_path().is_none() {
-            // No journal to park against. Keep unsent text editable, never queued.
-            app.save_switch_draft();
-        } else if !startup {
-            app.switch_draft(&current.session, &target.session, !had_recall);
-        }
         // The destination is already open. A failed open never costs us
         // the old writer; a successful one releases it before accepting input.
         std::mem::replace(current, target)
             .close(ion_agent::CloseMode::Drain)
             .await?;
-        startup = false;
         app.reset_session();
         app.session.startup_notice = current.notice.take();
-        match action {
-            Action::Handoff(target, _) => {
-                app.ui.status = Some(actions::model_status(
-                    &target.id,
-                    target.options.fast.unwrap_or(false),
-                ));
-            }
-            Action::Tree(target) => {
-                app.ui.status = Some(
-                    if !target.text.is_empty() {
-                        app.restore_prompt(&target.text);
-                        "Navigated session tree — edit the restored prompt and submit"
-                    } else if current.session.id() == &target.session {
-                        "Navigated to the branch tip"
-                    } else {
-                        "Navigated to an earlier revision"
-                    }
-                    .into(),
-                );
-            }
-            Action::Fork(target) => {
-                app.restore_prompt(&target.text);
-                app.ui.status = Some("Forked session — edit the restored prompt and submit".into());
-            }
-            Action::CloneSession => app.ui.status = Some("Cloned session".into()),
-            _ => {}
-        }
     }
 }
 

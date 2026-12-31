@@ -45,28 +45,16 @@ impl Action {
         matches!(self, Self::Interact { input: Some(line), .. } if !line.is_empty())
     }
 
-    pub(super) fn switches_session(&self) -> bool {
+    pub(super) fn selects_target(&self) -> bool {
         matches!(
             self,
-            Self::Handoff(..)
-                | Self::New
-                | Self::Switch(_)
-                | Self::Tree(_)
-                | Self::Fork(_)
-                | Self::CloneSession
+            Self::Navigate(_)
+                | Self::Agent(_)
+                | Self::FindModel(_)
+                | Self::Model { .. }
+                | Self::CycleModel { .. }
+                | Self::Reload
         )
-    }
-
-    pub(super) fn selects_target(&self) -> bool {
-        self.switches_session()
-            || matches!(
-                self,
-                Self::Agent(_)
-                    | Self::FindModel(_)
-                    | Self::Model { .. }
-                    | Self::CycleModel { .. }
-                    | Self::Reload
-            )
     }
 
     fn holds_draft(&self) -> bool {

@@ -795,7 +795,10 @@ fn handoff_requires_a_choice_after_the_opening_enter() {
     feed(&mut app, b"\r");
     assert_eq!(
         app.next_action(),
-        Some(Action::Handoff(target, Some("excerpt".into())))
+        Some(Action::Navigate(crate::Navigation::Handoff(
+            target,
+            Some("excerpt".into())
+        )))
     );
 }
 

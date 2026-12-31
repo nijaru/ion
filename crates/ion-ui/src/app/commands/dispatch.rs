@@ -444,10 +444,10 @@ impl TuiApp {
                 let MenuScreen::Handoff(h) = &menu.screen else {
                     return;
                 };
-                Action::Handoff(
+                Action::Navigate(crate::Navigation::Handoff(
                     h.target.clone(),
                     (choice == Choice::Continue).then(|| h.excerpt.clone()),
-                )
+                ))
             }
             Choice::History => {
                 self.session.menu = None;
@@ -526,7 +526,7 @@ impl TuiApp {
                 self.session.menu = None;
                 return;
             }
-            Choice::Discard(target) => target.map_or(Action::New, Action::Switch),
+            Choice::Discard(target) => Action::Navigate(crate::Navigation::Open(target)),
             Choice::Reply | Choice::Decline | Choice::Deny | Choice::Allow => {
                 return;
             }

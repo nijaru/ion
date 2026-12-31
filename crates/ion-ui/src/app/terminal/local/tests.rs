@@ -106,7 +106,10 @@ async fn pending_admission_defers_target_changes_and_both_refusals_require_revie
         host: &(),
         waits: &mut Waits::default(),
     };
-    for action in [Action::New, Action::CycleModel { backward: false }] {
+    for action in [
+        Action::Navigate(crate::Navigation::Open(None)),
+        Action::CycleModel { backward: false },
+    ] {
         let mut app = TuiApp::new(80, 24);
         let before = app.ui_prefs();
         app.session.actions.push_back(action);

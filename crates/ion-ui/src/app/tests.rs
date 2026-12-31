@@ -702,7 +702,10 @@ fn local_slash_new_resets_draft_and_status() {
     key(&mut app, Key::Enter);
     assert_eq!(app.ui.composer.text(), "");
     assert_eq!(app.ui.status, None);
-    assert_eq!(app.next_action(), Some(crate::Action::New));
+    assert_eq!(
+        app.next_action(),
+        Some(crate::Action::Navigate(crate::Navigation::Open(None)))
+    );
 }
 
 #[test]

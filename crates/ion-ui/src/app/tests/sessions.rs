@@ -243,7 +243,10 @@ fn resume_holds_followups_until_the_session_choice_is_resolved() {
         assert_eq!(app.next_action(), None);
         if switch {
             key(&mut app, Key::Enter);
-            assert_eq!(app.next_action(), Some(Action::Switch(target.id)));
+            assert_eq!(
+                app.next_action(),
+                Some(Action::Navigate(crate::Navigation::Open(Some(target.id))))
+            );
             app.save_switch_draft();
             assert_eq!(app.ui.composer.text(), "later");
         } else {
@@ -288,7 +291,10 @@ fn session_filter_selects_the_top_match_and_requires_its_paint() {
     key(&mut app, Key::Home);
     app.session.menu.as_mut().unwrap().paste("\x07");
     key(&mut app, Key::Enter);
-    assert_eq!(app.next_action(), Some(Action::Switch(expected)));
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Navigate(crate::Navigation::Open(Some(expected))))
+    );
 }
 
 #[test]
@@ -348,7 +354,10 @@ fn conversation_search_is_lazy_and_retires_stale_rows_before_confirmation() {
     assert_eq!(app.next_action(), None);
     app.render(std::time::Instant::now(), &mut out).unwrap();
     key(&mut app, Key::Enter);
-    assert_eq!(app.next_action(), Some(Action::Switch(second.id)));
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Navigate(crate::Navigation::Open(Some(second.id))))
+    );
 }
 
 #[test]
@@ -441,7 +450,10 @@ fn resume_pages_are_browsable_and_filter_edits_reuse_the_loaded_rows() {
     assert_eq!(app.next_action(), None);
     app.render(std::time::Instant::now(), &mut out).unwrap();
     key(&mut app, Key::Enter);
-    assert_eq!(app.next_action(), Some(Action::Switch(row(100).id)));
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Navigate(crate::Navigation::Open(Some(row(100).id))))
+    );
 }
 
 #[test]
@@ -677,10 +689,12 @@ fn fork_up_edits_the_previous_prompt() {
     key(&mut app, Key::Enter);
     assert_eq!(
         app.next_action(),
-        Some(Action::Fork(crate::ForkTarget {
-            seq: ion_session::Seq(1),
-            text: "first prompt".into(),
-        }))
+        Some(Action::Navigate(crate::Navigation::Fork(
+            crate::ForkTarget {
+                seq: ion_session::Seq(1),
+                text: "first prompt".into(),
+            }
+        )))
     );
 }
 
@@ -702,10 +716,12 @@ fn fork_menu_opens_at_latest_and_returns_matching_target() {
     key(&mut app, Key::Enter);
     assert_eq!(
         app.next_action(),
-        Some(Action::Fork(crate::ForkTarget {
-            seq: ion_session::Seq(3),
-            text: "second prompt\nsrc/δ.rs".into(),
-        }))
+        Some(Action::Navigate(crate::Navigation::Fork(
+            crate::ForkTarget {
+                seq: ion_session::Seq(3),
+                text: "second prompt\nsrc/δ.rs".into(),
+            }
+        )))
     );
 }
 
@@ -714,7 +730,10 @@ fn clone_command_queues_a_clone_when_idle() {
     let mut app = TuiApp::new(80, 24);
     let mut events = Decoder::default().feed(b"/clone\rnext prompt\r").into();
     app.input(&mut events).unwrap();
-    assert_eq!(app.next_action(), Some(Action::CloneSession));
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Navigate(crate::Navigation::CloneSession))
+    );
     assert_eq!(app.next_action(), None);
     app.input(&mut events).unwrap();
     assert_eq!(

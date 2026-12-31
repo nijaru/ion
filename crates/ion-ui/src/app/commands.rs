@@ -550,7 +550,7 @@ impl TuiApp {
                     self.ui.status = Some("Stop the current turn before cloning".into());
                     return;
                 }
-                Action::CloneSession
+                Action::Navigate(crate::Navigation::CloneSession)
             }
         };
         self.session.actions.push_back(action);
@@ -586,7 +586,7 @@ impl TuiApp {
         } else {
             self.session
                 .actions
-                .push_back(target.map_or(Action::New, Action::Switch));
+                .push_back(Action::Navigate(crate::Navigation::Open(target)));
         }
     }
 

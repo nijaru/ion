@@ -12,7 +12,7 @@ pub(super) enum Outcome<H> {
     Idle,
     Handled,
     Review,
-    Switch(Box<(Task<H>, Action)>),
+    Switch(Box<Task<H>>),
     Quit(std::io::Result<()>),
     Command(Action),
     Compact(Option<String>),
@@ -110,9 +110,9 @@ impl<H: TuiHost> View<'_, H> {
         app.session.scheduler.immediate();
         app.ui.status = None;
         let selecting = action.selects_target();
-        let result = if action.switches_session() {
-            let result = match switch::select(self, app, &action).await {
-                Ok(Some(next)) => return Outcome::Switch(Box::new((next, action))),
+        let result = if let Action::Navigate(target) = action {
+            let result = match switch::select(self, app, target, picking).await {
+                Ok(Some(next)) => return Outcome::Switch(Box::new(next)),
                 Ok(None) => Ok(()),
                 Err(mut err) => {
                     err.push_str(app.restore_queue_suffix());

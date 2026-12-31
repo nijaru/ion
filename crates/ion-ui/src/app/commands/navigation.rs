@@ -41,8 +41,8 @@ impl Target {
 
     pub(super) fn select(self) -> Action {
         match self {
-            Self::Fork(t) | Self::Steer(t) => Action::Fork(t),
-            Self::Tree(t) => Action::Tree(t),
+            Self::Fork(t) | Self::Steer(t) => Action::Navigate(crate::Navigation::Fork(t)),
+            Self::Tree(t) => Action::Navigate(crate::Navigation::Tree(t)),
         }
     }
 }

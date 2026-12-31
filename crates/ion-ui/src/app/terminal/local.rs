@@ -46,7 +46,7 @@ pub(super) async fn drive<W: Write, H: TuiHost>(
     out: &mut ShadowDiff<W>,
     signal: &mut Shutdown,
     events: &mut VecDeque<crate::TermEvent>,
-) -> Result<Option<(Task<H>, Action)>, TuiError> {
+) -> Result<Option<Task<H>>, TuiError> {
     let result = interact(view, app, tty, out, signal, events).await;
     // A fatal error can bypass the next render. Preserve the original error
     // even if the terminal is no longer writable.
@@ -124,7 +124,7 @@ async fn interact<W: Write, H: TuiHost>(
     out: &mut ShadowDiff<W>,
     signal: &mut Shutdown,
     events: &mut VecDeque<crate::TermEvent>,
-) -> Result<Option<(Task<H>, Action)>, TuiError> {
+) -> Result<Option<Task<H>>, TuiError> {
     use futures_util::FutureExt;
     // Buffered input can hand the terminal to an editor before the first
     // render. Retire the previous attachment before processing any of it.
@@ -213,7 +213,10 @@ async fn interact<W: Write, H: TuiHost>(
         }
         if picking
             && app.session.menu.is_none()
-            && !matches!(app.session.actions.front(), Some(Action::Switch(_)))
+            && !matches!(
+                app.session.actions.front(),
+                Some(Action::Navigate(crate::Navigation::Open(Some(_))))
+            )
         {
             clear_dock(app, out, false).await?;
             return Ok(None);
