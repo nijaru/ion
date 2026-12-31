@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
 use ion_harness::{
-    auth::{AuthStatus, AuthStore, CODEX_PROVIDER_ID},
+    auth::{AuthStatus, CODEX_PROVIDER_ID},
     config::{Config, ConfigError, Credential, IonHome, PROVIDERS},
 };
 use ion_ui::{ProviderAccess as Access, ProviderInfo};
 
 pub(super) fn list(home: &IonHome, cfg: &Config) -> Result<Vec<ProviderInfo>, String> {
-    let store = AuthStore::new(home.clone());
+    let mut credentials = home.catalog_credentials().map_err(|e| e.to_string())?;
     let mut rows = BTreeMap::new();
-    let codex = store.status();
+    let codex = &credentials.codex;
     rows.insert(
         CODEX_PROVIDER_ID.to_owned(),
         ProviderInfo {
@@ -22,7 +22,7 @@ pub(super) fn list(home: &IonHome, cfg: &Config) -> Result<Vec<ProviderInfo>, St
                 },
                 usable: codex.is_usable(),
             },
-            saved: store.has_codex_record().unwrap_or(false),
+            saved: !matches!(codex, AuthStatus::SignedOut),
         },
     );
     let mut add = |id: &str, credential: Result<Option<Credential>, ConfigError>| {
@@ -60,13 +60,13 @@ pub(super) fn list(home: &IonHome, cfg: &Config) -> Result<Vec<ProviderInfo>, St
             });
     };
     for p in PROVIDERS.iter().filter(|p| !p.is_subscription()) {
-        add(p.id, home.provider_credential(p));
+        add(p.id, Ok(credentials.get(p.id, p.api_key_env)));
     }
     for r in cfg
         .routes()
         .filter(|r| !r.provider.is_empty() && r.provider != CODEX_PROVIDER_ID)
     {
-        add(&r.provider, home.route_credential(&r));
+        add(&r.provider, credentials.route(&r));
     }
     for peer in cfg.acp_providers() {
         rows.insert(
@@ -79,7 +79,7 @@ pub(super) fn list(home: &IonHome, cfg: &Config) -> Result<Vec<ProviderInfo>, St
         );
     }
     // Keys outlive routes, including routes that can no longer be parsed.
-    for id in store.saved_api_keys().map_err(|e| e.to_string())? {
+    for id in credentials.saved_providers() {
         rows.entry(id.clone())
             .and_modify(|p| p.saved = true)
             .or_insert(ProviderInfo {

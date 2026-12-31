@@ -247,8 +247,17 @@ impl AuthStore {
         Ok(self.read()?.api_keys)
     }
 
+    /// Logout lists stored records, even if subscription refresh is unavailable.
+    pub fn saved_logins(&self) -> Result<(bool, Vec<String>), AuthError> {
+        let doc = self.read()?;
+        Ok((
+            doc.openai_codex.is_some(),
+            doc.api_keys.into_keys().collect(),
+        ))
+    }
+
     pub fn saved_api_keys(&self) -> Result<Vec<String>, AuthError> {
-        Ok(self.api_keys()?.into_keys().collect())
+        self.saved_logins().map(|(_, keys)| keys)
     }
 
     pub fn has_codex_record(&self) -> Result<bool, AuthError> {

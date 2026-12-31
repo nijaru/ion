@@ -1,9 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ion_harness::{
-    auth::{AuthStore, CODEX_PROVIDER_ID},
-    config::{PROVIDERS, Route, catalog_models},
-};
+use ion_harness::config::{PROVIDERS, Route, catalog_models};
 use ion_tui::PickerRow;
 
 use super::{Setup, discover::Cache};
@@ -32,8 +29,7 @@ impl Setup {
                 None => conflicts.push(format!("{provider}/{model}")),
             }
         }
-        let codex = AuthStore::new(self.home.clone()).status().is_usable();
-        let resolve = self.home.catalog_resolver();
+        let available = self.home.catalog_availability();
         let mut rows: Vec<_> = cfg
             .routes()
             .chain(cached)
@@ -56,8 +52,7 @@ impl Setup {
                 PickerRow {
                     label: id.clone(),
                     id,
-                    available: (route.provider != CODEX_PROVIDER_ID || codex)
-                        && resolve(&route).is_some(),
+                    available: available(&route),
                 }
             })
             .collect();
@@ -99,16 +94,12 @@ impl Setup {
             });
         }
         for p in &PROVIDERS {
-            let ready = if p.is_subscription() {
-                codex
-            } else {
-                self.home
-                    .provider_credential(p)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|c| c.ready())
-            };
-            for entry in catalog_models(p.id) {
+            let entries = catalog_models(p.id);
+            // All built-in rows for a provider share one connection.
+            let ready = entries
+                .first()
+                .is_some_and(|entry| available(&p.route(entry.id)));
+            for entry in entries {
                 let id = format!("{}/{}", p.id, entry.id);
                 let info = facts.entry(id.clone()).or_default();
                 info.released = entry.release_date.map(str::to_owned);

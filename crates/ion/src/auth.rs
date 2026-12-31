@@ -19,7 +19,7 @@ use ion_harness::{
         DEFAULT_CALLBACK_PORT, OAuthEndpoints, Pkce, callback_redirect_uri, parse_callback_url,
         valid_provider_id,
     },
-    config::{ConfigError, Credential, IonHome, PROVIDERS, Provider},
+    config::{Credential, IonHome, PROVIDERS, Provider},
 };
 use ion_tui::PickerRow;
 use tokio::io::BufReader;
@@ -39,17 +39,23 @@ pub const NO_STORED: &str =
     "No stored credentials in auth.json (environment variables are unchanged)";
 
 pub fn login_providers(home: &IonHome) -> Vec<ProviderItem> {
-    let store = AuthStore::new(home.clone());
-    let codex = match store.status() {
-        AuthStatus::SignedOut => "signed out".into(),
-        status => status.label(),
+    let mut credentials = home.catalog_credentials().map_err(|e| e.to_string());
+    let codex = match &credentials {
+        Ok(c) if matches!(c.codex, AuthStatus::SignedOut) => "signed out".into(),
+        Ok(c) => c.codex.label(),
+        Err(err) => err.clone(),
     };
     let mut rows = vec![item(CODEX_PROVIDER_ID, "subscription", &codex)];
     for p in PROVIDERS.iter().filter(|p| !p.is_subscription()) {
         rows.push(item(
             p.id,
             "API key",
-            &login_label(home.provider_credential(p)),
+            &login_label(
+                credentials
+                    .as_mut()
+                    .map(|c| c.get(p.id, p.api_key_env))
+                    .map_err(|e| e.clone()),
+            ),
         ));
     }
     if let Ok(cfg) = home.load() {
@@ -57,25 +63,29 @@ pub fn login_providers(home: &IonHome) -> Vec<ProviderItem> {
         for r in cfg.routes() {
             let id = r.provider.as_str();
             if valid_provider_id(id) && Provider::find(id).is_none() && seen.insert(id.to_owned()) {
-                rows.push(item(id, "API key", &login_label(home.route_credential(&r))));
+                let status = credentials
+                    .as_mut()
+                    .map_err(|e| e.clone())
+                    .and_then(|c| c.route(&r).map_err(|e| e.to_string()));
+                rows.push(item(id, "API key", &login_label(status)));
             }
         }
     }
     rows
 }
 
-fn login_label(status: std::result::Result<Option<Credential>, ConfigError>) -> String {
+fn login_label(status: std::result::Result<Option<Credential>, String>) -> String {
     match status {
         Ok(Some(c)) if c.ready() => credential_label(&c),
         Ok(_) => "not configured".into(),
-        Err(err) => err.to_string(),
+        Err(err) => err,
     }
 }
 
 pub fn logout_providers(home: &IonHome) -> Result<Vec<ProviderItem>> {
-    let store = AuthStore::new(home.clone());
+    let (subscription, keys) = AuthStore::new(home.clone()).saved_logins()?;
     let mut rows = Vec::new();
-    if store.has_codex_record()? {
+    if subscription {
         rows.push(item(
             CODEX_PROVIDER_ID,
             "subscription",
@@ -83,9 +93,7 @@ pub fn logout_providers(home: &IonHome) -> Result<Vec<ProviderItem>> {
         ));
     }
     rows.extend(
-        store
-            .saved_api_keys()?
-            .iter()
+        keys.iter()
             .map(|id| item(id, "API key", "saved in auth.json")),
     );
     Ok(rows)

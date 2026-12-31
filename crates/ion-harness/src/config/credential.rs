@@ -22,6 +22,15 @@ pub struct CatalogCredentials {
 }
 
 impl CatalogCredentials {
+    pub fn saved_providers(self) -> impl Iterator<Item = String> {
+        self.saved.into_iter()
+    }
+
+    pub fn route(&mut self, route: &Route) -> Result<Option<Credential>, ConfigError> {
+        route.endpoint()?;
+        Ok(self.get(&route.provider, route.credential_env()))
+    }
+
     pub fn get(&mut self, provider: &str, env: Option<&str>) -> Option<Credential> {
         let saved = self.saved.contains(provider);
         let present = env.is_some_and(|name| {
@@ -120,6 +129,28 @@ impl IonHome {
         credentials: Credentials,
     ) -> Result<(Endpoint, Option<&'a str>), ConfigError> {
         resolve(route, credentials, || self.saved_key(&route.provider))
+    }
+
+    /// Evaluate a picker against one auth snapshot. Validate the actual
+    /// endpoint and headers, but never return a client or key to the UI.
+    pub fn catalog_availability(&self) -> impl Fn(&Route) -> bool {
+        let snapshot = AuthStore::new(self.clone()).snapshot();
+        move |route| {
+            if route.provider == CODEX_PROVIDER_ID
+                && !snapshot
+                    .as_ref()
+                    .is_ok_and(|(status, _)| status.is_usable())
+            {
+                return false;
+            }
+            resolve(route, Credentials::Current, || {
+                snapshot
+                    .as_ref()
+                    .map(|(_, keys)| keys.get(&route.provider).cloned())
+                    .map_err(|_| ConfigError::Route("cannot read saved credentials".into()))
+            })
+            .is_ok()
+        }
     }
 
     /// Share saved keys within one catalog render or discovery pass only.

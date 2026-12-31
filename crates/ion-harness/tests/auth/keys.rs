@@ -107,6 +107,12 @@ async fn saved_keys_resolve_offline_without_exposing_secrets() {
         Some(KEY)
     );
     assert!(cfg.provider_credential(openai).unwrap().unwrap().saved);
+    let available = cfg.catalog_availability();
+    store.remove_api_key("openai").await.unwrap();
+    assert!(available(&route));
+    assert!(!cfg.catalog_availability()(&route));
+    assert!(cfg.resolve_endpoint(&route).is_err());
+    store.save_api_key("openai", KEY.into()).await.unwrap();
     route.api_key_env = Some(ENV.into());
     let c = cfg.route_credential(&route).unwrap().unwrap();
     assert!(c.saved && c.present && c.ready());
@@ -157,6 +163,11 @@ async fn saved_keys_resolve_offline_without_exposing_secrets() {
         use std::os::unix::fs::PermissionsExt;
 
         fs::set_permissions(home.path(), fs::Permissions::from_mode(0o644)).unwrap();
+        let available = cfg.catalog_availability();
+        assert!(!available(&route));
+        let mut overridden = route.clone();
+        overridden.api_key_env = Some(ENV.into());
+        assert!(available(&overridden));
         assert!(matches!(
             cfg.route_credential(&route),
             Err(ConfigError::Auth(AuthError::UnsafeStorage(_)))
