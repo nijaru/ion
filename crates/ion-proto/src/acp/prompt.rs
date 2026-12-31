@@ -1,4 +1,4 @@
-use super::output::Sender;
+use super::wire::Sender;
 use ion_agent::{Notice, Observer, RuntimeError, SessionClient, ToolError};
 use ion_ai::Message;
 use ion_session::TurnOutcome;

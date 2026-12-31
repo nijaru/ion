@@ -57,12 +57,12 @@ impl<R: AsyncBufRead + Unpin> Input<R> {
         loop {
             tokio::select! {
                 biased;
-                () = stop.cancelled() => return Err(super::output::disconnected().into()),
+                () = stop.cancelled() => return Err(super::wire::disconnected().into()),
                 req = self.read(), if !self.eof => {
                     let Some(req) = req? else {
                         self.eof = true;
                         if target.is_some() {
-                            return Err(super::output::disconnected().into());
+                            return Err(super::wire::disconnected().into());
                         }
                         continue;
                     };

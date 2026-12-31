@@ -3,7 +3,7 @@ use std::{io, time::Duration};
 use serde::Serialize;
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     time::timeout,
 };
 
@@ -115,23 +115,39 @@ pub async fn write_json_line<W: AsyncWrite + Unpin, T: Serialize>(
     Ok(())
 }
 
-pub(crate) async fn write_frame(
-    writer: &mut (impl AsyncWrite + Unpin),
-    mut buf: Vec<u8>,
-) -> io::Result<()> {
+async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), mut buf: Vec<u8>) -> io::Result<()> {
     buf.push(b'\n');
     writer.write_all(&buf).await?;
     writer.flush().await
 }
 
+pub(crate) struct Frame {
+    pub bytes: Vec<u8>,
+    /// ACP responses gate the next request on a completed flush, not enqueue.
+    pub flushed: Option<oneshot::Sender<()>>,
+}
+
+impl From<Vec<u8>> for Frame {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            flushed: None,
+        }
+    }
+}
+
 pub(crate) async fn pump(
     mut writer: impl AsyncWrite + Unpin,
-    mut rx: mpsc::Receiver<Vec<u8>>,
+    mut rx: mpsc::Receiver<impl Into<Frame>>,
 ) -> Result<(), ProtoError> {
-    while let Some(buf) = rx.recv().await {
-        timeout(OUTPUT_TIMEOUT, write_frame(&mut writer, buf))
+    while let Some(frame) = rx.recv().await {
+        let Frame { bytes, flushed } = frame.into();
+        timeout(OUTPUT_TIMEOUT, write_frame(&mut writer, bytes))
             .await
             .map_err(|_| ProtoError::Backpressure)??;
+        if let Some(tx) = flushed {
+            let _ = tx.send(());
+        }
     }
     Ok(())
 }

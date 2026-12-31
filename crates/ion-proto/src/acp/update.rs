@@ -1,4 +1,4 @@
-use super::output::Sender;
+use super::wire::Sender;
 use ion_ai::ContentPart;
 use ion_session::{AgentUpdate, Entry, LiveTail, OccurrenceId, Record, Seq, ToolStatus};
 use serde_json::{Value, json};

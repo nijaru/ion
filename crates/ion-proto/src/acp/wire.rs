@@ -1,15 +1,20 @@
 use std::{io, path::PathBuf};
 
-use super::output::{Frame, Sender, disconnected};
 use ion_ai::{ContentPart, ImageData, Message, Role};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Value, value::RawValue};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     ProtoError,
-    framing::{MAX_LINE_BYTES, encode},
+    framing::{Frame, MAX_LINE_BYTES, encode},
 };
+
+pub(super) type Sender = mpsc::Sender<Frame>;
+
+pub(super) fn disconnected() -> io::Error {
+    io::ErrorKind::BrokenPipe.into()
+}
 
 pub(super) type RpcId = Box<RawValue>;
 
@@ -292,11 +297,6 @@ pub(super) async fn answer(
 
 pub(super) async fn send(tx: &Sender, msg: &impl Serialize) -> Result<(), ProtoError> {
     let buf = encode(msg, MAX_LINE_BYTES)?;
-    tx.send(Frame {
-        bytes: buf,
-        flushed: None,
-    })
-    .await
-    .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+    tx.send(buf.into()).await.map_err(|_| disconnected())?;
     Ok(())
 }

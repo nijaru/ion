@@ -94,12 +94,17 @@ impl Client {
 }
 
 async fn recv(rx: &mut BufReader<ReadHalf<DuplexStream>>, buf: &mut Vec<u8>) -> (Value, usize) {
+    try_recv(rx, buf).await.unwrap()
+}
+
+async fn try_recv(
+    rx: &mut BufReader<ReadHalf<DuplexStream>>,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<(Value, usize)> {
     let n = timeout(DEADLINE, read_line_lf(rx, buf, MAX_LINE_BYTES))
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    (serde_json::from_slice(buf).unwrap(), n + 1)
+        .await??
+        .ok_or(std::io::ErrorKind::UnexpectedEof)?;
+    Ok((serde_json::from_slice(buf)?, n + 1))
 }
 
 fn rpc(session: Session, cap: usize) -> (Client, JoinHandle<Result<(), ion_proto::ProtoError>>) {

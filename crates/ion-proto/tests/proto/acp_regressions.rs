@@ -460,7 +460,14 @@ async fn check_blocked_cancel(fail_cleanup: bool) {
     let mut pending = std::collections::HashSet::new();
     let mut finished = 0;
     loop {
-        let msg = client.recv().await.0;
+        let (msg, _) = match try_recv(&mut client.rx, &mut client.buf).await {
+            Ok(frame) => frame,
+            Err(err) => {
+                drop(client);
+                let server = timeout(DEADLINE, task).await;
+                panic!("after {finished} tool results: {err}; ACP server: {server:?}");
+            }
+        };
         if msg["id"] == "p" {
             if fail_cleanup {
                 assert_eq!(msg["error"]["code"], -32603, "{msg}");

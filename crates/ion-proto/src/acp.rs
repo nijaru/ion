@@ -4,7 +4,6 @@ pub use backend::{AcpBackend, PeerOptions};
 pub mod client;
 mod factory;
 mod input;
-mod output;
 mod prompt;
 mod update;
 mod wire;
@@ -22,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     ProtoError, disconnected,
-    framing::{QUEUE, finish},
+    framing::{QUEUE, finish, pump},
     stdio, with_cleanup,
 };
 
@@ -66,7 +65,7 @@ pub async fn serve_until(
     let (tx, rx) = mpsc::channel(QUEUE);
     let stop = CancellationToken::new();
     let mut input = Input::new(reader, stop.clone());
-    let mut out = std::pin::pin!(output::pump(writer, rx));
+    let mut out = std::pin::pin!(pump(writer, rx));
     let (outcome, end, stopped) = {
         let mut run = std::pin::pin!(server.run(&mut input, &tx));
         tokio::select! {
@@ -111,7 +110,7 @@ impl Server {
     async fn run(
         &mut self,
         input: &mut Input<impl AsyncBufRead + Unpin>,
-        tx: &output::Sender,
+        tx: &wire::Sender,
     ) -> Result<(), ProtoError> {
         while let Some(req) = input.next().await? {
             let (id, res) = match req {
@@ -171,7 +170,7 @@ impl Server {
         &self,
         params: Prompt,
         input: &mut Input<impl AsyncBufRead + Unpin>,
-        tx: &output::Sender,
+        tx: &wire::Sender,
     ) -> Result<Result<Value, Fault>, ProtoError> {
         let Some(bound) = self
             .sessions
@@ -205,7 +204,7 @@ impl Server {
         &mut self,
         params: Load,
         input: &mut Input<impl AsyncBufRead + Unpin>,
-        tx: &output::Sender,
+        tx: &wire::Sender,
     ) -> Result<Result<Value, Fault>, ProtoError> {
         if let Err(err) = self.setup(&params.setup) {
             return Ok(Err(err));
@@ -270,7 +269,7 @@ impl Server {
 async fn replay_load(
     bound: &Bound,
     input: &mut Input<impl AsyncBufRead + Unpin>,
-    tx: &output::Sender,
+    tx: &wire::Sender,
 ) -> Result<Result<Value, Fault>, ProtoError> {
     let cancel = CancellationToken::new();
     input
