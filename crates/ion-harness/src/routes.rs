@@ -96,6 +96,92 @@ impl ModelBinding {
     }
 }
 
+/// A live session already chose its effort, including leaving it to the provider.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EffortChoice {
+    #[default]
+    Saved,
+    Exact(Option<Effort>),
+}
+
+impl EffortChoice {
+    pub fn from_override(level: Option<Effort>) -> Self {
+        level.map_or(Self::Saved, |level| Self::Exact(Some(level)))
+    }
+
+    /// Only the dedicated remove-default action erases a saved preference.
+    pub fn remembered(self, saved: Option<Effort>) -> Option<Effort> {
+        match self {
+            Self::Exact(Some(level)) => Some(level),
+            _ => saved,
+        }
+    }
+}
+
+/// Route capabilities and effective settings shared by headless and interactive clients.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelMeta {
+    pub context_window: Option<u64>,
+    pub pricing: Option<crate::config::Pricing>,
+    /// Saved preference, including values no longer offered by this model.
+    pub default_effort: Option<Effort>,
+    pub efforts: ion_ai::EffortSet,
+    /// None if this model has no speed tiers.
+    pub default_fast: Option<bool>,
+    pub fast: bool,
+}
+
+impl Default for ModelMeta {
+    fn default() -> Self {
+        Self::native(None)
+    }
+}
+
+impl ModelMeta {
+    /// Only native models without a known route use the generic effort set.
+    /// An unprobed ACP peer instead supplies an empty set of confirmed levels.
+    pub fn native(route: Option<&Route>) -> Self {
+        let default_fast = route.filter(|r| r.supports_priority()).map(|r| r.fast);
+        Self {
+            context_window: route.and_then(Route::effective_context_window),
+            pricing: route.and_then(Route::effective_pricing),
+            default_effort: route.and_then(|r| r.default_effort),
+            efforts: route.map_or_else(
+                || {
+                    std::iter::once(Effort::Off)
+                        .chain(Effort::STANDARD.iter().copied())
+                        .collect()
+                },
+                Route::efforts,
+            ),
+            default_fast,
+            fast: default_fast.unwrap_or(false),
+        }
+    }
+
+    pub fn resolve_effort(
+        self,
+        backend: &ion_agent::ExecutionBackend,
+        choice: EffortChoice,
+    ) -> Result<Option<Effort>, String> {
+        let EffortChoice::Exact(effort) = choice else {
+            return Ok(self.effective_default());
+        };
+        // ACP choices are suggestions until the peer selects the model and
+        // returns its current options. Don't reject an explicit level on cache data.
+        if matches!(backend, ion_agent::ExecutionBackend::Agent(_)) {
+            return Ok(effort);
+        }
+        check_effort(self.efforts, effort).map_err(|err| err.to_string())?;
+        Ok(effort)
+    }
+
+    pub fn effective_default(self) -> Option<Effort> {
+        self.default_effort
+            .filter(|saved| self.efforts.contains(*saved))
+    }
+}
+
 pub fn check_effort(levels: ion_ai::EffortSet, effort: Option<Effort>) -> io::Result<()> {
     if let Some(level) = effort
         && !levels.contains(level)
@@ -275,6 +361,28 @@ impl<'a> ModelQuery<'a> {
             matches,
         }
     }
+}
+
+#[test]
+fn saved_effort_never_overrides_an_explicit_provider_default() {
+    let backend = ion_agent::ExecutionBackend::Model(unavailable_route(None).0);
+    let mut meta = ModelMeta {
+        default_effort: Some(Effort::High),
+        efforts: [Effort::High].into_iter().collect(),
+        ..Default::default()
+    };
+    let resolve = |meta: ModelMeta, choice| meta.resolve_effort(&backend, choice);
+    assert_eq!(resolve(meta, EffortChoice::Saved), Ok(Some(Effort::High)));
+    assert_eq!(resolve(meta, EffortChoice::Exact(None)), Ok(None));
+
+    // A narrowed route retains the saved preference for editing, not execution.
+    meta.efforts = [Effort::Low].into_iter().collect();
+    assert_eq!(resolve(meta, EffortChoice::Saved), Ok(None));
+    assert!(resolve(meta, EffortChoice::Exact(Some(Effort::High))).is_err());
+    assert_eq!(
+        EffortChoice::Exact(None).remembered(meta.default_effort),
+        Some(Effort::High)
+    );
 }
 
 #[test]

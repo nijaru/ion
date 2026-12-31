@@ -168,11 +168,7 @@ impl TuiApp {
             return;
         }
         let rows = match command {
-            "/thinking" => self
-                .session
-                .snapshot
-                .meta
-                .thinking_choices()
+            "/thinking" => commands::thinking_choices(self.session.snapshot.meta)
                 .map(|level| PickerRow {
                     label: commands::effort(level).into(),
                     id: Item::Thinking(level),

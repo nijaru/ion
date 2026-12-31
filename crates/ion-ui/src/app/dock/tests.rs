@@ -2363,15 +2363,13 @@ fn narrow_model_and_staged_pickers_keep_default_persistence_and_primary_shortcut
             crate::ModelFacts {
                 controls: Some(crate::ModelMeta {
                     default_effort: Some(ion_ai::Effort::High),
-                    efforts: Some(
-                        [
-                            ion_ai::Effort::Off,
-                            ion_ai::Effort::Low,
-                            ion_ai::Effort::High,
-                        ]
-                        .into_iter()
-                        .collect(),
-                    ),
+                    efforts: [
+                        ion_ai::Effort::Off,
+                        ion_ai::Effort::Low,
+                        ion_ai::Effort::High,
+                    ]
+                    .into_iter()
+                    .collect(),
                     default_fast: Some(false),
                     ..Default::default()
                 }),

@@ -269,7 +269,7 @@ fn right_offers_the_only_explicit_level_of_a_variant_family() {
         id.into(),
         crate::ModelFacts {
             controls: Some(crate::ModelMeta {
-                efforts: Some([ion_ai::Effort::High].into_iter().collect()),
+                efforts: [ion_ai::Effort::High].into_iter().collect(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -315,7 +315,7 @@ fn enter_offers_unsaved_options_but_right_always_allows_overrides() {
         let facts = catalog.facts.entry(id.into()).or_default();
         facts.controls = Some(crate::ModelMeta {
             default_effort,
-            efforts: Some([High].into_iter().collect()),
+            efforts: [High].into_iter().collect(),
             ..Default::default()
         });
         facts.controls.as_mut().unwrap().default_fast = Some(false);
@@ -374,7 +374,7 @@ fn enter_stages_speed_alone_when_no_thinking_levels_are_available() {
     app.start_models("");
     let mut catalog = crate::ModelCatalog::from(vec![row("lab/fast")]);
     catalog.facts.entry("lab/fast".into()).or_default().controls = Some(crate::ModelMeta {
-        efforts: Some(std::iter::empty().collect()),
+        efforts: std::iter::empty().collect(),
         default_fast: Some(false),
         ..Default::default()
     });
@@ -408,11 +408,9 @@ fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
         "b/model".into(),
         crate::ModelFacts {
             controls: Some(crate::ModelMeta {
-                efforts: Some(
-                    [ion_ai::Effort::Off, ion_ai::Effort::High]
-                        .into_iter()
-                        .collect(),
-                ),
+                efforts: [ion_ai::Effort::Off, ion_ai::Effort::High]
+                    .into_iter()
+                    .collect(),
                 default_fast: Some(false),
                 ..Default::default()
             }),
@@ -1284,11 +1282,9 @@ fn returning_from_staged_picker_requires_repaint_before_confirming() {
         "b/model".into(),
         crate::ModelFacts {
             controls: Some(crate::ModelMeta {
-                efforts: Some(
-                    [ion_ai::Effort::Off, ion_ai::Effort::High]
-                        .into_iter()
-                        .collect(),
-                ),
+                efforts: [ion_ai::Effort::Off, ion_ai::Effort::High]
+                    .into_iter()
+                    .collect(),
                 default_fast: Some(false),
                 ..Default::default()
             }),
@@ -1447,15 +1443,13 @@ fn staged_thinking_and_speed_show_route_default_effort_and_accurate_save_state()
         crate::ModelFacts {
             controls: Some(crate::ModelMeta {
                 default_effort: Some(ion_ai::Effort::High),
-                efforts: Some(
-                    [
-                        ion_ai::Effort::Off,
-                        ion_ai::Effort::Low,
-                        ion_ai::Effort::High,
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
+                efforts: [
+                    ion_ai::Effort::Off,
+                    ion_ai::Effort::Low,
+                    ion_ai::Effort::High,
+                ]
+                .into_iter()
+                .collect(),
                 default_fast: Some(false),
                 ..Default::default()
             }),

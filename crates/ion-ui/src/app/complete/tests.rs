@@ -90,7 +90,7 @@ fn slash_filters_paints_completes_and_executes() {
 fn live_efforts_replace_open_thinking_choices_and_cached_arguments() {
     use ion_ai::Effort;
     let meta = |level| crate::ModelMeta {
-        efforts: Some([level].into_iter().collect()),
+        efforts: [level].into_iter().collect(),
         ..Default::default()
     };
     let mut app = TuiApp::new(80, 24);

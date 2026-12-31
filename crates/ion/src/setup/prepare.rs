@@ -11,9 +11,8 @@ use ion_harness::{
     config::{AcpProvider, Config, IonHome, Route},
     mcp::McpConfig,
     resources::credential_names,
-    routes::ModelBinding,
+    routes::{EffortChoice, ModelBinding, ModelMeta},
 };
-use ion_ui::{EffortChoice, ModelMeta, ModelPricing};
 
 use super::{Options, Setup, input, peer, reopen::route_id, startup::Mode};
 use crate::Result;
@@ -180,25 +179,13 @@ impl Selection {
 
 impl Options {
     pub(super) fn meta(&self, cfg: &Config, route: Option<&Route>) -> ModelMeta {
-        ModelMeta {
-            context_window: self
-                .tuning
-                .context_window
-                .or_else(|| route.and_then(Route::effective_context_window))
-                .or(cfg.compaction.context_window),
-            default_effort: route.and_then(|r| r.default_effort),
-            efforts: route.map(Route::efforts),
-            default_fast: route.filter(|r| r.supports_priority()).map(|r| r.fast),
-            fast: route.is_some_and(Route::default_fast),
-            pricing: route
-                .and_then(Route::effective_pricing)
-                .map(|p| ModelPricing {
-                    input: p.input,
-                    output: p.output,
-                    cache_read: p.cache_read,
-                    cache_write: p.cache_write,
-                }),
-        }
+        let mut meta = ModelMeta::native(route);
+        meta.context_window = self
+            .tuning
+            .context_window
+            .or(meta.context_window)
+            .or(cfg.compaction.context_window);
+        meta
     }
 }
 

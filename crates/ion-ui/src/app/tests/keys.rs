@@ -547,7 +547,7 @@ fn mandatory_thinking_never_offers_off() {
     use ion_ai::Effort;
 
     let mut app = TuiApp::new(80, 24);
-    app.session.snapshot.meta.efforts = Some([Effort::Low, Effort::High].into_iter().collect());
+    app.session.snapshot.meta.efforts = [Effort::Low, Effort::High].into_iter().collect();
     feed(&mut app, b"/thinking off\r");
     assert_eq!(app.next_action(), None);
     assert!(
@@ -575,17 +575,15 @@ fn reasoning_picker_and_direct_input_share_route_efforts() {
     use ion_ai::Effort;
 
     let mut app = TuiApp::new(80, 24);
-    app.session.snapshot.meta.efforts = Some(
-        [
-            Effort::Off,
-            Effort::Low,
-            Effort::Medium,
-            Effort::High,
-            Effort::XHigh,
-        ]
-        .into_iter()
-        .collect(),
-    );
+    app.session.snapshot.meta.efforts = [
+        Effort::Off,
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::XHigh,
+    ]
+    .into_iter()
+    .collect();
     feed(&mut app, b"/thinking off\r");
     assert_eq!(app.next_action(), Some(Action::Think(Some(Effort::Off))));
     feed(&mut app, b"/thinking XHigh\r");
@@ -632,7 +630,7 @@ fn no_thinking_levels_gives_feedback_without_a_cycle_picker() {
         [ion_ai::Effort::Off].into_iter().collect(),
     ] {
         let mut app = TuiApp::new(52, 20);
-        app.session.snapshot.meta.efforts = Some(efforts);
+        app.session.snapshot.meta.efforts = efforts;
         app.key(Key::ShiftTab);
         assert!(app.session.menu.is_none());
         assert_eq!(
@@ -645,7 +643,7 @@ fn no_thinking_levels_gives_feedback_without_a_cycle_picker() {
 #[test]
 fn navigated_thinking_picker_confirms_the_highlight_instead_of_cycling() {
     let mut app = TuiApp::new(52, 20);
-    app.session.snapshot.meta.efforts = Some([ion_ai::Effort::High].into_iter().collect());
+    app.session.snapshot.meta.efforts = [ion_ai::Effort::High].into_iter().collect();
     feed(&mut app, b"\x1b[Z\x1b[B");
     let mut out = crate::ShadowDiff::new(Vec::new());
     app.render(Instant::now(), &mut out).unwrap();

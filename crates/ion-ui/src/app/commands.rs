@@ -24,6 +24,20 @@ pub(super) use settings::{Preference, Setting};
 
 pub(super) const SKILL: &str = "/skill:";
 
+fn marks_default(meta: crate::ModelMeta, level: Option<Effort>) -> bool {
+    meta.default_effort.is_some() && meta.effective_default() == level
+}
+
+fn configurable_thinking(meta: crate::ModelMeta) -> bool {
+    meta.efforts.levels().any(|e| e != Effort::Off)
+}
+
+pub(super) fn thinking_choices(
+    meta: crate::ModelMeta,
+) -> impl Iterator<Item = Option<Effort>> + Clone {
+    std::iter::once(None).chain(meta.efforts.levels().map(Some))
+}
+
 pub(super) fn effort_label(level: Option<Effort>, meta: crate::ModelMeta) -> String {
     if level.is_none()
         && let Some(saved) = meta.default_effort
@@ -32,7 +46,7 @@ pub(super) fn effort_label(level: Option<Effort>, meta: crate::ModelMeta) -> Str
             return format!("default  (saved {} unavailable)", saved.label());
         }
         "provider default".into()
-    } else if meta.marks_default(level) {
+    } else if marks_default(meta, level) {
         format!("{}  default", effort(level))
     } else {
         effort(level).into()
@@ -495,7 +509,7 @@ impl TuiApp {
                 // The peer may advertise different choices after model selection.
                 // Keep menus advisory, but forward explicit levels for live validation.
                 let meta = self.session.snapshot.meta;
-                let levels = meta.thinking_choices();
+                let levels = thinking_choices(meta);
                 let matches = |&level: &Option<Effort>| effort(level).eq_ignore_ascii_case(&args);
                 let Some(level) = levels.clone().find(matches).or_else(|| {
                     self.session.snapshot.peer()?;
@@ -659,7 +673,7 @@ impl TuiApp {
             .settings
             .as_ref()
             .and_then(|s| s.effort);
-        if !self.session.snapshot.meta.configurable_thinking() {
+        if !configurable_thinking(self.session.snapshot.meta) {
             let message = if self.session.snapshot.peer().is_some() {
                 "No confirmed thinking levels for this ACP model"
             } else {
@@ -674,7 +688,7 @@ impl TuiApp {
 }
 
 fn thinking_rows(meta: crate::ModelMeta) -> Vec<PickerRow<Choice>> {
-    meta.thinking_choices()
+    thinking_choices(meta)
         .map(|level| PickerRow {
             id: Choice::Thinking(level),
             label: effort_label(level, meta),

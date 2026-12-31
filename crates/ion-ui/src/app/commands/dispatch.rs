@@ -148,10 +148,10 @@ impl Menu {
                     Confirm(CycleEffort)
                 }
             }
-            (Thinking, Key::Backspace) if matches!(choice, Some(Choice::Thinking(level)) if meta.marks_default(*level)) => {
+            (Thinking, Key::Backspace) if matches!(choice, Some(Choice::Thinking(level)) if super::marks_default(meta, *level)) => {
                 Confirm(Select(Selection::RemoveDefault))
             }
-            (Thinking, SAVE) if matches!(choice, Some(Choice::Thinking(Some(level))) if !meta.marks_default(Some(*level))) => {
+            (Thinking, SAVE) if matches!(choice, Some(Choice::Thinking(Some(level))) if !super::marks_default(meta, Some(*level))) => {
                 Confirm(Select(Selection::Save))
             }
             (Models(_) | Thinking | Speed, SAVE)

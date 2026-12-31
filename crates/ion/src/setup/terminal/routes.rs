@@ -11,8 +11,8 @@ use crate::{
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
 use ion_harness::config::{AcpProvider, Config, Credentials, Route};
-use ion_harness::routes::{ModelBinding, check_effort};
-use ion_ui::{ModelMeta, ModelSave, ModelSwitch};
+use ion_harness::routes::{ModelBinding, ModelMeta, check_effort};
+use ion_ui::{ModelSave, ModelSwitch};
 
 struct Picked {
     resolved: Resolved,
@@ -123,7 +123,7 @@ impl Host<'_> {
         effort: Option<Effort>,
     ) -> std::result::Result<Option<Effort>, String> {
         let saved = match effort {
-            Some(level) if !meta.efforts.is_some_and(|levels| levels.contains(level)) => {
+            Some(level) if !meta.efforts.contains(level) => {
                 // An explicit /model suffix may be tried live without
                 // turning it into the default for future conversations.
                 if save != ModelSave::Remember {

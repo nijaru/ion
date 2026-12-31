@@ -7,14 +7,14 @@ use std::{
 
 use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
-use ion_harness::SessionTarget;
 #[cfg(test)]
 use ion_harness::routes::unavailable_route;
+use ion_harness::{SessionTarget, routes::ModelMeta};
 use ion_harness::{auth::CODEX_PROVIDER_ID, config::ConfigError};
 use ion_tui::PickerRow;
 use ion_ui::{
-    ForkTarget, ModelCatalog, ModelMeta, ModelSwitch, SessionRows, SkillCommand, Task, TreeSource,
-    TreeTarget, TuiHost, UiPrefs,
+    ForkTarget, ModelCatalog, ModelSwitch, SessionRows, SkillCommand, Task, TreeSource, TreeTarget,
+    TuiHost, UiPrefs,
 };
 
 use crate::{

@@ -1,13 +1,13 @@
 //! Bind a trusted command from configuration, never from discovery or history.
 use ion_agent::ExecutionBackend;
 use ion_ai::{Effort, ModelId, ModelRef, ProviderId};
+use ion_harness::routes::ModelMeta;
 use ion_harness::{
     ChildEnv,
     config::{AcpProvider, Config, IonHome},
     routes::{AcpCatalog, ModelQuery},
 };
 use ion_proto::acp::{AcpBackend, PeerOptions};
-use ion_ui::ModelMeta;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -188,9 +188,8 @@ pub(super) fn meta(cfg: &Config, id: &str, catalog: Option<&AcpCatalog>) -> Mode
 pub(super) fn controls(cfg: &Config, id: &str, levels: Option<&[Effort]>) -> ModelMeta {
     ModelMeta {
         default_effort: cfg.acp_effort(id),
-        // None in ModelMeta enables the native fallback levels. An unprobed
-        // peer has no confirmed choices beyond its own default.
-        efforts: Some(levels.unwrap_or_default().iter().copied().collect()),
+        // An unprobed peer has no confirmed choices beyond its own default.
+        efforts: levels.unwrap_or_default().iter().copied().collect(),
         ..Default::default()
     }
 }

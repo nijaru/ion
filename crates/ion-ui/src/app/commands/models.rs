@@ -33,7 +33,7 @@ impl ModelBrowser {
             return false;
         };
         // An obsolete saved level can't supply a default for this route.
-        (meta.configurable_thinking() || meta.default_fast.is_some())
+        (super::configurable_thinking(meta) || meta.default_fast.is_some())
             && (explicit || (!facts.quick_select && meta.effective_default().is_none()))
     }
 
@@ -188,7 +188,7 @@ impl Pick {
     }
 
     pub(super) fn thinking_rows(&self, meta: crate::ModelMeta) -> Vec<PickerRow<Choice>> {
-        meta.thinking_choices()
+        super::thinking_choices(meta)
             .map(|effort| {
                 let label = super::effort_label(effort, meta);
                 Pick {
@@ -321,7 +321,7 @@ impl TuiApp {
             saved_fast: meta.default_fast.unwrap_or(false),
             fast: meta.default_fast.is_none().then_some(false),
         };
-        if meta.levels().next().is_some() {
+        if meta.efforts.levels().next().is_some() {
             let rows = pick.thinking_rows(meta);
             // Default is the initial cursor for a new route, not an active setting.
             let active = (menu.active.as_ref() == Some(&Choice::Model(id))).then(|| {

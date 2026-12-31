@@ -99,27 +99,10 @@ pub enum ModelSave {
     Remember,
 }
 
-/// A live session already chose its effort, including leaving it to the provider.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum EffortChoice {
-    #[default]
-    Saved,
-    Exact(Option<Effort>),
-}
-
-impl EffortChoice {
-    pub fn from_override(level: Option<Effort>) -> Self {
-        level.map_or(Self::Saved, |level| Self::Exact(Some(level)))
-    }
-
-    /// Only the dedicated remove-default action erases a saved preference.
-    pub fn remembered(self, saved: Option<Effort>) -> Option<Effort> {
-        match self {
-            Self::Exact(Some(level)) => Some(level),
-            _ => saved,
-        }
-    }
-}
+pub use ion_harness::{
+    config::Pricing as ModelPricing,
+    routes::{EffortChoice, ModelMeta},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModelOptions {
@@ -177,75 +160,6 @@ impl ModelSwitch {
             meta,
             warnings: Vec::new(),
         })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ModelPricing {
-    pub input: f64,
-    pub output: f64,
-    pub cache_read: f64,
-    pub cache_write: f64,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ModelMeta {
-    pub context_window: Option<u64>,
-    pub pricing: Option<ModelPricing>,
-    /// Saved preference, including values no longer offered by this model.
-    pub default_effort: Option<Effort>,
-    pub efforts: Option<ion_ai::EffortSet>,
-    /// None if this model has no speed tiers.
-    pub default_fast: Option<bool>,
-    pub fast: bool,
-}
-
-impl ModelMeta {
-    pub fn resolve_effort(
-        self,
-        backend: &ion_agent::ExecutionBackend,
-        choice: EffortChoice,
-    ) -> Result<Option<Effort>, String> {
-        let EffortChoice::Exact(effort) = choice else {
-            return Ok(self.effective_default());
-        };
-        // ACP choices are suggestions until the peer selects the model and
-        // returns its current options. Don't reject an explicit level on cache data.
-        if matches!(backend, ion_agent::ExecutionBackend::Agent(_)) {
-            return Ok(effort);
-        }
-        ion_harness::routes::check_effort(self.supported_levels(), effort)
-            .map_err(|err| err.to_string())?;
-        Ok(effort)
-    }
-
-    pub fn effective_default(self) -> Option<Effort> {
-        self.default_effort
-            .filter(|saved| self.supported_levels().contains(*saved))
-    }
-
-    pub(super) fn marks_default(self, level: Option<Effort>) -> bool {
-        self.default_effort.is_some() && self.effective_default() == level
-    }
-
-    pub(super) fn configurable_thinking(self) -> bool {
-        self.levels().any(|level| level != Some(Effort::Off))
-    }
-
-    pub(super) fn thinking_choices(self) -> impl Iterator<Item = Option<Effort>> + Clone {
-        std::iter::once(None).chain(self.levels())
-    }
-
-    fn supported_levels(self) -> ion_ai::EffortSet {
-        self.efforts.unwrap_or_else(|| {
-            std::iter::once(Effort::Off)
-                .chain(Effort::STANDARD.iter().copied())
-                .collect()
-        })
-    }
-
-    pub(super) fn levels(self) -> impl Iterator<Item = Option<Effort>> + Clone {
-        self.supported_levels().levels().map(Some)
     }
 }
 

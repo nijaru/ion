@@ -10,8 +10,8 @@ use ion_session::Seq;
 
 use super::*;
 use crate::setup::{Open, Target, reopen};
+use ion_harness::config::Pricing;
 use ion_harness::routes::model_ref;
-use ion_ui::ModelPricing;
 
 fn native(id: &str) -> ion_ui::Destination {
     ion_ui::Destination {
@@ -471,7 +471,7 @@ async fn unprobed_acp_models_neither_offer_nor_save_thinking_levels() {
         .unwrap();
     let host = Host::new(&setup, setup.tool_scope(), &cli, workspace);
     let meta = host.model_meta(&setup.model);
-    assert_eq!(meta.efforts.unwrap().levels().count(), 0);
+    assert_eq!(meta.efforts.levels().count(), 0);
     assert_eq!(
         host.models().await.unwrap().facts["lab/default"].controls,
         Some(meta)
@@ -532,7 +532,7 @@ async fn effort_save_reports_a_conflicting_subagent_refresh_after_persistence() 
     );
     let meta = host.model_meta(&model_ref(&route));
     assert_eq!(meta.default_effort, None);
-    assert!(meta.efforts.unwrap().levels().next().is_some());
+    assert!(meta.efforts.levels().next().is_some());
     assert_eq!(
         host.models().await.unwrap().facts["local/first"].controls,
         Some(meta)
@@ -1167,7 +1167,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
             context_window: Some(128_000),
             pricing: None,
             default_effort: Some(Effort::Low),
-            efforts: Some(alt.efforts()),
+            efforts: alt.efforts(),
             default_fast: None,
             fast: false,
         }
@@ -1285,7 +1285,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
         .unwrap();
     assert_eq!(
         host.model_meta(&model_ref(&alt)).pricing,
-        Some(ModelPricing::default())
+        Some(Pricing::default())
     );
     assert_eq!(
         host.model_meta(&model_ref(&alt)).context_window,

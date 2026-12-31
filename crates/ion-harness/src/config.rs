@@ -66,7 +66,7 @@ pub enum ConfigError {
 pub struct IonHome(PathBuf);
 
 /// USD per million tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct Pricing {
     pub input: f64,
