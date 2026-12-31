@@ -13,7 +13,7 @@ pub(super) struct Batch {
 }
 
 pub struct Room {
-    bytes: usize,
+    pub(super) bytes: usize,
     images: usize,
 }
 
@@ -23,25 +23,6 @@ impl Room {
             bytes,
             images: super::TOOL_IMAGE_BYTES,
         }
-    }
-
-    // Serialized replay includes provider metadata that isn't billed as input.
-    // Use the byte budget only when we can't account against a model window.
-    pub(crate) fn remaining(
-        context: &ion_session::ContextConfig,
-        bytes: usize,
-        usage: Option<(u64, u64)>,
-    ) -> Option<Self> {
-        let remaining = match usage {
-            Some((limit, tokens)) => {
-                ion_session::context::bytes_for_tokens(limit.checked_sub(tokens)?)
-            }
-            None => context
-                .max_input_bytes
-                .saturating_sub(context.reply_reserve_bytes)
-                .checked_sub(bytes)?,
-        };
-        Some(Self::new(remaining))
     }
 
     pub(crate) fn admit(

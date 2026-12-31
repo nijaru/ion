@@ -823,6 +823,64 @@ async fn print_timeout_cancels_the_request_and_releases_the_writer() {
 }
 
 #[tokio::test]
+async fn paged_read_keeps_tool_progress_and_the_model_window_after_pruning() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    cli.use_local(&format!("http://{}/v1", sock.local_addr().unwrap()))
+        .await;
+    let source: String = (0..4000)
+        .map(|i| format!("const name = {i:09};\n"))
+        .collect();
+    fs::write(cli.path().join("large"), &source).unwrap();
+    fs::write(cli.path().join("tiny"), "hello\n").unwrap();
+    let read = |id: &str, path: &str, offset: usize| {
+        let args = json!({"path":path,"offset":offset});
+        [
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+                "index":0,"id":id,"function":{"name":"read","arguments":args.to_string()}
+            }]}}]}),
+            json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+        ]
+    };
+    fn last(req: &Value) -> &str {
+        msgs(req).last().unwrap()["content"].as_str().unwrap()
+    }
+    let server = async {
+        request(&sock, &read("a", "large", 1)).await;
+        let first = request(&sock, &read("b", "tiny", 1)).await;
+        let (header, body) = last(&first).split_once('\n').unwrap();
+        let offset = header.split_once("next_line=").unwrap().1.parse().unwrap();
+        assert_eq!(body.lines().count() + 1, offset);
+        let tiny = request(&sock, &read("c", "large", offset)).await;
+        let next = request(&sock, &answer("ok", "stop")).await;
+        assert!(next.to_string().len() < ion_session::context::bytes_for_tokens(8192));
+        assert!(last(&tiny).ends_with("\nhello\n"), "{}", last(&tiny));
+        assert!(msgs(&tiny).iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("[Tool output omitted]"))
+        }));
+        let (_, tail) = last(&next).split_once('\n').unwrap();
+        assert!(!tail.is_empty() && source.starts_with(&format!("{body}{tail}")));
+    };
+    let args = [
+        "-p",
+        "--no-session",
+        "--tools",
+        "read,edit,write",
+        "--context-window",
+        "8192",
+        "read files",
+    ];
+    let (out, ()) = timeout(WAIT, async {
+        tokio::join!(async { success(invoke(&cli, &args, "").await) }, server)
+    })
+    .await
+    .unwrap();
+    assert_eq!(out.trim(), "ok");
+}
+
+#[tokio::test]
 async fn compaction_uses_the_cli_context_window_and_summary_route() {
     let sock = listen().await;
     let cli = Cli::new();

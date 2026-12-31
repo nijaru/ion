@@ -15,6 +15,45 @@ pub struct ContextPolicy<'a> {
     pub input_tokens: Option<u64>,
 }
 
+pub(crate) struct InputBudget {
+    pub tool_room: Room,
+    pub over_limit: bool,
+}
+
+impl ContextPolicy<'_> {
+    /// The compaction threshold reserves the reply; it isn't the full window.
+    /// Let a batch share up to one small observation from that reserve so a
+    /// full page can still be followed by a cursor or mutation receipt.
+    pub(crate) fn budget(&self, bytes: usize, tokens: Option<u64>) -> InputBudget {
+        use ion_session::context::{bytes_for_tokens, tokens_for_bytes};
+        let (remaining, capacity) = match self.input_tokens {
+            Some(limit) => {
+                // A cut invalidates reported usage, never the model window.
+                let used = tokens.unwrap_or_else(|| tokens_for_bytes(bytes));
+                (
+                    limit.checked_sub(used).map(bytes_for_tokens),
+                    bytes_for_tokens(self.context_window.unwrap_or(limit).saturating_sub(used)),
+                )
+            }
+            None => {
+                let free = self.context.max_input_bytes.saturating_sub(bytes);
+                (
+                    self.context
+                        .max_input_bytes
+                        .saturating_sub(self.context.reply_reserve_bytes)
+                        .checked_sub(bytes),
+                    free,
+                )
+            }
+        };
+        let allowance = remaining.unwrap_or_default().max(capacity.min(512));
+        InputBudget {
+            tool_room: Room::new(allowance),
+            over_limit: remaining.is_none(),
+        }
+    }
+}
+
 pub fn native_summary(
     records: &[Record],
     source: &ReplaySource,
@@ -86,7 +125,10 @@ impl Envelope {
             )?;
             pruning = Some(entry);
             // Reported usage belongs to the original prefix, not the pruned request.
-            (out, None)
+            let tokens = cfg
+                .context_window
+                .map(|_| ion_session::context::tokens_for_bytes(out.estimated_bytes));
+            (out, tokens)
         } else if cfg.context_window.is_some() || cfg.hints {
             let (out, usage) = project_with_usage(
                 &frozen,
@@ -110,12 +152,8 @@ impl Envelope {
         } else {
             hint.inject(cfg, &mut out, &mut tokens)
         };
-        let room = Room::remaining(
-            cfg.context,
-            out.estimated_bytes,
-            cfg.input_tokens.zip(tokens),
-        );
-        let compact = cfg.enabled && !a.compaction_scheduled() && room.is_none();
+        let budget = cfg.budget(out.estimated_bytes, tokens);
+        let compact = cfg.enabled && !a.compaction_scheduled() && budget.over_limit;
         let Envelope {
             source,
             mut req,
@@ -128,7 +166,7 @@ impl Envelope {
                 req,
                 source,
                 change,
-                room: room.unwrap_or_else(|| Room::new(0)),
+                room: budget.tool_room,
                 input_bytes,
                 tokens,
                 image_required: a.user_prompt() == Some(ion_session::UserPrompt::RequireImage),

@@ -290,6 +290,12 @@ that boundary even if the provider fails or the reply is too large. It checks
 the replacement against the current request budget. The actor commits the
 checkpoint and any required active-turn split together, or neither.
 
+Pruning invalidates the provider's usage report, not the model window.
+Ion estimates the replacement from its serialized size. Near the compaction
+threshold a tool batch can still use up to 512 bytes of the reply reserve
+for a short observation, bounded by the estimated space left in the window.
+The next request still uses the original compaction threshold.
+
 A journal revision can produce more than one displayed item. For example, a queued correction appears after the last tool result in a batch. The two share a revision, but only the result owns the file paths or command evidence. History actions use the full item identity.
 
 ## Execution evidence and interactive cost

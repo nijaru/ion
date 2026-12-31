@@ -80,6 +80,16 @@ pub struct RuntimeProfile {
 }
 
 impl RuntimeProfile {
+    pub(crate) fn context_policy(&self) -> crate::turn::ContextPolicy<'_> {
+        crate::turn::ContextPolicy {
+            context: &self.context,
+            enabled: self.compaction.enabled,
+            hints: self.compaction.hints,
+            context_window: self.compaction.context_window,
+            input_tokens: self.compaction.input_tokens(),
+        }
+    }
+
     pub(crate) fn bind_tools(mut self) -> Self {
         self.tools = self.tools.for_policy(&self.policy);
         self

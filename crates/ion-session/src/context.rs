@@ -8,6 +8,7 @@ pub use compact::{
 };
 pub use usage::{
     ContextUsage, bytes_for_tokens, estimate_context_tokens, recent_turns, recent_turns_within,
+    tokens_for_bytes,
 };
 
 use std::borrow::Cow;

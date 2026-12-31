@@ -2,7 +2,7 @@ use super::{Mode, budget::Budget};
 use crate::{
     CompactOutcome, RuntimeError, RuntimeProfile,
     actor::store::Port,
-    turn::{ContextPolicy, Hint, Projection},
+    turn::{Hint, Projection},
 };
 use ion_ai::{ReplaySource, Request};
 use ion_session::{
@@ -46,13 +46,7 @@ impl Context<'_> {
             .commit(move |s| {
                 let (head, env) = s.envelope(desired, &cfg)?;
                 let a = head.active.as_ref().ok_or(MachineError::NoActiveTurn)?;
-                let policy = ContextPolicy {
-                    context: &cfg.context,
-                    enabled: cfg.compaction.enabled,
-                    hints: cfg.compaction.hints,
-                    context_window: cfg.compaction.context_window,
-                    input_tokens: cfg.compaction.input_tokens(),
-                };
+                let policy = cfg.context_policy();
                 if let Some(tool) = env
                     .req
                     .tools

@@ -39,12 +39,9 @@ impl Room {
                 env.bytes(),
                 since,
             );
-            Ok(Self::remaining(
-                &p.context,
-                usage.estimated_bytes,
-                limit.map(|n| (n, usage.tokens)),
-            )
-            .unwrap_or_else(|| Self::new(0)))
+            Ok(p.context_policy()
+                .budget(usage.estimated_bytes, Some(usage.tokens))
+                .tool_room)
         })
         .await
     }

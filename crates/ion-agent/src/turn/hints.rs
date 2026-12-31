@@ -58,9 +58,11 @@ impl Hint {
     ) -> Option<()> {
         let bytes = ion_ai::json_len(&msg).ok()? + usize::from(!out.messages.is_empty());
         let total = out.estimated_bytes.checked_add(bytes)?;
-        let count = tokens.map(|n| n.saturating_add((bytes as u64 * 2).div_ceil(7)));
+        let count = tokens.map(|n| n.saturating_add(ion_session::context::tokens_for_bytes(bytes)));
         // An optional reminder must never force a cut or crowd out the reply.
-        super::Room::remaining(cfg.context, total, cfg.input_tokens.zip(count))?;
+        if cfg.budget(total, count).over_limit {
+            return None;
+        }
         out.messages.push(msg);
         out.estimated_bytes = total;
         *tokens = count;

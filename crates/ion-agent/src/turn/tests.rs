@@ -897,14 +897,42 @@ fn record_pair(activation: &mut Activation<'_>, tool: &str) {
 fn tool_room_uses_the_same_window_as_preflight() {
     let cfg = context();
     let bytes = cfg.max_input_bytes + 1;
-    assert!(Room::remaining(&cfg, bytes, None).is_none());
-    let room = Room::remaining(&cfg, bytes, Some((255_616, 74_817))).unwrap();
+    let mut policy = ContextPolicy {
+        context: &cfg,
+        enabled: true,
+        hints: false,
+        context_window: None,
+        input_tokens: None,
+    };
+    assert!(policy.budget(bytes, None).over_limit);
+    policy.context_window = Some(272_000);
+    policy.input_tokens = Some(255_616);
+    let budget = policy.budget(bytes, Some(74_817));
+    assert!(!budget.over_limit);
+    let room = budget.tool_room;
     let mut view = "command output".to_owned();
     let mut status = ToolStatus::Ok;
     let mut truncated = false;
     room.admit(&mut status, &mut view, &mut truncated, &mut vec![]);
     assert!(!truncated);
     assert_eq!(view, "command output");
+}
+
+#[test]
+fn batch_can_borrow_only_a_small_receipt_from_the_reply_reserve() {
+    let cfg = context();
+    let policy = ContextPolicy {
+        context: &cfg,
+        enabled: true,
+        hints: false,
+        context_window: Some(8192),
+        input_tokens: Some(6144),
+    };
+    for (tokens, limit) in [(6145, 512), (8092, 350), (8192, 0)] {
+        let budget = policy.budget(0, Some(tokens));
+        assert!(budget.over_limit);
+        assert_eq!(budget.tool_room.bytes, limit);
+    }
 }
 
 #[test]

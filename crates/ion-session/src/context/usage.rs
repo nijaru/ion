@@ -107,7 +107,7 @@ pub fn recent_turns_within(
     Some(kept.saturating_sub(1))
 }
 
-fn tokens_for_bytes(bytes: usize) -> u64 {
+pub fn tokens_for_bytes(bytes: usize) -> u64 {
     ((bytes as u128 * 2).div_ceil(7))
         .try_into()
         .unwrap_or(u64::MAX)
