@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Key, Viewport,
-    view::{Hit, live_hits, normalize},
+    view::{Anchor, Hit, live_hits, normalize},
 };
 
 use super::TuiApp;
@@ -41,8 +41,8 @@ pub(super) struct Search {
     full: Option<Full>,
     live: Vec<Hit>,
     selected: usize,
-    // Selected source and its match number within that item before reflow.
-    restore: Option<(Hit, usize)>,
+    // Selected source and match number within it before reflow or commit.
+    restore: Option<(Anchor, usize)>,
     scanned: Option<Committed>,
     live_dirty: bool,
 }
@@ -79,16 +79,16 @@ impl Search {
 
     // Each section is ordered by item. Full-content matches exclude items
     // already found in the preview, and the live tail has no item ID.
-    fn item_hits(&self, hit: Hit) -> (usize, &[Hit]) {
+    fn item_hits(&self, anchor: Anchor) -> (usize, &[Hit]) {
         let mut base = 0;
         for section in [
             self.committed.as_slice(),
             self.full_hits(),
             self.live.as_slice(),
         ] {
-            let start = section.partition_point(|h| h.item() < hit.item());
+            let start = section.partition_point(|h| h.item() < anchor.item());
             let rest = &section[start..];
-            let count = rest.partition_point(|h| h.item() == hit.item());
+            let count = rest.partition_point(|h| h.item() == anchor.item());
             if count != 0 {
                 return (base + start, &rest[..count]);
             }
@@ -344,10 +344,29 @@ impl TuiApp {
             artifacts: self.session.viewport.artifact_version(),
         };
         let reset = search.scanned != Some(stamp);
+        // A live match sorts after full-text hits, its committed preview
+        // before them. Use the source the viewport mapped at commit, even
+        // if the commit arrived halfway through a resize scan.
+        let viewport = &self.session.viewport;
+        let mapped = viewport
+            .anchor()
+            .filter(|a| viewport.is_at_hit() && a.item().is_some());
+        if !search.jump
+            && search.restore.is_none()
+            && let Some(hit) = old
+            && (reset || (hit.item().is_none() && mapped.is_some()))
+        {
+            search.restore = Some((
+                hit.anchor(),
+                search.selected - search.item_hits(hit.anchor()).0,
+            ));
+        }
+        if let Some((source @ Anchor::LiveTail { .. }, _)) = &mut search.restore
+            && let Some(committed) = mapped
+        {
+            *source = committed;
+        }
         if reset {
-            if !search.jump && search.restore.is_none() {
-                search.restore = old.map(|hit| (hit, search.selected - search.item_hits(hit).0));
-            }
             search.next = 0;
             search.committed.clear();
             search.full = None;
@@ -419,14 +438,14 @@ impl TuiApp {
         if (search.jump || search.restore.is_some()) && search.preview_pending {
             return;
         }
-        if let Some((hit, ordinal)) = search.restore {
+        if let Some((anchor, ordinal)) = search.restore {
             // Prefer a stable source anchor. Live rows have none, and wrapping
             // within a line can change the source offset of a committed row.
-            let (start, group) = search.item_hits(hit);
+            let (start, group) = search.item_hits(anchor);
             let index = (!group.is_empty()).then(|| {
                 let offset = group
                     .iter()
-                    .position(|h| h.same_source(hit))
+                    .position(|h| anchor.item().is_some() && h.anchor() == anchor)
                     .unwrap_or_else(|| ordinal.min(group.len() - 1));
                 start + offset
             });
@@ -449,7 +468,7 @@ impl TuiApp {
         } else if search.hit() != old {
             search.selected = old
                 .and_then(|hit| {
-                    let (start, group) = search.item_hits(hit);
+                    let (start, group) = search.item_hits(hit.anchor());
                     group.iter().position(|&h| h == hit).map(|i| start + i)
                 })
                 .unwrap_or_else(|| search.selected.min(search.len().saturating_sub(1)));

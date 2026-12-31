@@ -1839,6 +1839,57 @@ async fn escape_during_retry_keeps_draft_and_settles_before_next_prompt() {
 }
 
 #[tokio::test]
+async fn history_keeps_the_stream_selected_across_a_full_text_match() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("chat", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen", "--session", "find.db"]));
+    tty.ready().await;
+    tty.send("first\r").await;
+    let (mut conn, _) = request(&sock).await;
+    // Markdown hides the delimiter, so only the detached scan finds this reply.
+    say(&mut conn, "old needle**bold**").await;
+    tty.until_idle("old needlebold").await;
+    tty.send("next\r").await;
+    let (mut conn, _) = request(&sock).await;
+    conn.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let delta = json!({"choices":[{"index":0,"delta":{"content":"streaming needle** here"}}]});
+    conn.write_all(format!("data: {delta}\n\n").as_bytes())
+        .await
+        .unwrap();
+    tty.until_visible("streaming needle** here").await;
+    tty.send("draft\x1b[102;6uneedle**").await;
+    tty.until_frame("selected live result", |s| {
+        s.contains("2/2") && s.contains("streaming needle** here")
+    })
+    .await;
+
+    let stop = json!({"choices":[{"index":0,"finish_reason":"stop"}]});
+    conn.write_all(format!("data: {stop}\n\ndata: [DONE]\n\n").as_bytes())
+        .await
+        .unwrap();
+    conn.shutdown().await.unwrap();
+    // Preview hits sort before full-text hits, live hits after them.
+    tty.until_frame("same reply in its new position", |s| {
+        s.contains("1/2") && s.contains("streaming needle** here") && !s.contains("old needlebold")
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_frame("next result is the raw Markdown match", |s| {
+        s.contains("2/2") && s.contains("old needlebold")
+    })
+    .await;
+    tty.send("\x1b").await;
+    tty.until_idle("draft").await;
+    tty.send("\x03/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn dropped_large_preview_keeps_the_draft_and_retries_only_the_model_step() {
     let sock = listen().await;
     let cli = Cli::new();

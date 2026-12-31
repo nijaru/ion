@@ -9,8 +9,8 @@ pub(crate) struct Hit {
 }
 
 impl Hit {
-    pub(crate) fn same_source(self, other: Self) -> bool {
-        self.item().is_some() && self.anchor == other.anchor
+    pub(crate) fn anchor(self) -> Anchor {
+        self.anchor
     }
 
     pub fn marks(self, id: Option<ItemId>, row: usize) -> bool {
@@ -18,7 +18,13 @@ impl Hit {
     }
 
     pub(crate) fn item(self) -> Option<ItemId> {
-        match self.anchor {
+        self.anchor.item()
+    }
+}
+
+impl Anchor {
+    pub(crate) fn item(self) -> Option<ItemId> {
+        match self {
             Anchor::Item { id, .. } => Some(id),
             Anchor::LiveTail { .. } => None,
         }
