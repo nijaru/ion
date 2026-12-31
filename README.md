@@ -1053,17 +1053,21 @@ workspace tools require a native host. See the [architecture guide](docs/archite
 
 ## Checks
 
-From the checkout root, run the [same checks as Linux CI](scripts/check.sh) with
-stable Rust, rustfmt, Clippy, Node.js 22+ and Python 3:
+Run the [local checks](scripts/check.sh) with stable Rust, rustfmt, Clippy,
+Node.js 22+ and Python 3:
 
 ```sh
 rustup target add wasm32-unknown-unknown wasm32-wasip1
-bash scripts/check.sh
+bash scripts/check.sh quick  # Linux push and pull request gate
+bash scripts/check.sh        # full local qualification, including terminal PTYs
 ```
 
-[CI](.github/workflows/ci.yml) also runs all-feature tests on macOS and audits
-dependencies weekly. With `cargo-audit` installed, run `cargo audit --file Cargo.lock`
-separately. The audit may refresh its advisory database.
+The quick gate runs formatting, Clippy, workspace tests without the full-process
+terminal suites, Wasm build checks and CLI smoke. Full checks also exercise the
+terminal suites, isolated crate features and WASI. [CI](.github/workflows/ci.yml)
+runs full Linux checks, macOS workspace tests and the dependency audit weekly
+and on manual dispatch. Run that workflow before a release. For a local audit,
+run `cargo audit --file Cargo.lock`; it may refresh its advisory database.
 
 For a quick offline CLI check, run `bash scripts/smoke.sh`. The
 [terminal walkthrough](docs/terminal-walkthrough.md) covers live coding,

@@ -799,6 +799,7 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     tty.until_frame("live job controls", |frame| {
         frame.contains(&ids[0][ids[0].len() - 6..])
             && frame.contains("Send a line of input")
+            && frame.contains("Enter compose")
             && frame.contains("waiting-alpha")
     })
     .await;
@@ -832,6 +833,8 @@ async fn jobs_stop_one_reader_and_send_a_line_only_to_the_other() {
     tty.done().await;
     let mut tty = Pty::open(&mut cli.cmd(args));
     tty.ready().await;
+    // The composer is usable before replay reaches the last saved answer.
+    tty.until_idle("Checked").await;
     tty.send("/commands\r").await;
     tty.until_frame("only receipts after reopen", |frame| {
         frame.contains("Command history")

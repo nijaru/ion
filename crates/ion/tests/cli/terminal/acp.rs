@@ -291,7 +291,12 @@ async fn providers_browse_switch_in_place_cancel_and_preserve_draft() {
     tty.until_visible("Browse models").await;
     assert!(!tty.parser.screen().contents().contains("Save API key"));
     tty.send("\r").await;
-    tty.until_model_row("one", "lab").await;
+    // Pinning can reorder a catalog still being refreshed. A replacement
+    // correctly revokes confirmation until the new selection is painted.
+    tty.until_frame("settled lab models", |s| {
+        model_row(s, "one", "lab") && !s.contains("(loading)")
+    })
+    .await;
     tty.send("one\x13").await;
     tty.until_visible("Default model: lab/one").await;
     assert!(peer.messages("session/prompt").is_empty());

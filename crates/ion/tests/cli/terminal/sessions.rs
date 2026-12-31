@@ -115,7 +115,7 @@ async fn new_session_uses_reloaded_worktree_settings_without_moving_the_source()
     tty.send("/reload\r").await;
     tty.until("Reloaded configuration and resources").await;
     tty.send("!!echo SOURCE'ONLY'\r").await;
-    tty.until_visible("SOURCEONLY").await;
+    tty.until_idle("SOURCEONLY").await;
     tty.send("/new\r\x12").await;
     tty.until_visible("Prompt history").await;
     let frame = tty.parser.screen().contents();
