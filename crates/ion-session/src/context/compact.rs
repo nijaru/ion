@@ -119,6 +119,23 @@ pub fn plan_compaction(
     cfg: &ContextConfig,
     envelope_bytes: usize,
 ) -> Option<Entry> {
+    let room = cfg
+        .max_input_bytes
+        .checked_sub(cfg.reply_reserve_bytes)?
+        .checked_sub(envelope_bytes)?;
+    plan_local_checkpoint(records, target, cfg, room, None)
+}
+
+/// Size a candidate against the retained messages. On overflow only, a
+/// prospective split can make room for the summary. The caller must still
+/// use `fit_checkpoint` to validate the final projection and commit both cuts.
+pub fn plan_local_checkpoint(
+    records: &[Record],
+    target: &ReplaySource,
+    cfg: &ContextConfig,
+    room: usize,
+    overflow: Option<crate::AttemptId>,
+) -> Option<Entry> {
     let prev = previous(records);
     let covered = prev.map_or(Seq(0), |(seq, _, _)| seq);
     let checkpoint = latest_compaction(records);
@@ -139,23 +156,26 @@ pub fn plan_compaction(
             pinned: pins(&records[..split], prev),
         },
     };
+    let prefix = &records[..split];
+    let tail = &records[split..];
+    let prior = prev.map(|(_, summary, _)| summary);
+    let build = |bytes| {
+        let budget = room.checked_sub(bytes)?.min(SUMMARY_BYTES);
+        let mut recent = evidence::recent(prefix, checkpoint);
+        let (summary, files, inputs) = summarize(prefix, prior, budget, &mut recent, checkpoint)?;
+        Some((summary, files, inputs, recent))
+    };
     let req = project(
-        &records[split..],
+        tail,
         Destination::Replay(target),
         cfg.keep_recent_turns,
         Some(&rec),
         None,
     );
-    let budget = cfg
-        .max_input_bytes
-        .saturating_sub(cfg.reply_reserve_bytes)
-        .checked_sub(envelope_bytes)?
-        .checked_sub(size(&req.messages))?
-        .min(SUMMARY_BYTES);
-    let prefix = &records[..split];
-    let prior = prev.map(|(_, summary, _)| summary);
-    let mut recent = evidence::recent(prefix, checkpoint);
-    let (summary, files, inputs) = summarize(prefix, prior, budget, &mut recent, checkpoint)?;
+    let (summary, files, inputs, recent) = build(size(&req.messages)).or_else(|| {
+        let (_, view) = super::pruned_view(tail, overflow?, target, cfg, Some(&rec))?;
+        build(size(&view.messages))
+    })?;
     if let Entry::Compaction {
         summary: text,
         recent: notes,

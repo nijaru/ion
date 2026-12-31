@@ -957,13 +957,16 @@ async fn overflow_prunes_a_single_turn_and_retries_only_once() {
 
 #[tokio::test]
 async fn overflow_prunes_active_tools_only_when_settled_compaction_is_insufficient() {
-    for (saved, needs_split) in [(true, true), (false, true), (true, false)] {
+    for (remote, needs_split) in [(true, true), (false, true), (true, false), (false, false)] {
+        let limit = if needs_split { 48 } else { 128 } * 1024;
         let batch = |id| {
-            Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(calls(vec![call(
-                id,
-                "large",
-                json!({}),
-            )])))])) as EventStream)
+            let args = if id == "b" {
+                json!({"content": "x".repeat(36_000)})
+            } else {
+                json!({})
+            };
+            let response = calls(vec![call(id, "large", args)]);
+            Ok(Box::pin(stream::iter([Ok(StreamEvent::Done(response))])) as EventStream)
         };
         let script = Arc::new(ScriptedProvider::from_streams([
             done("ok"),
@@ -973,7 +976,7 @@ async fn overflow_prunes_active_tools_only_when_settled_compaction_is_insufficie
             done("recovered"),
             done("after reopen"),
         ]));
-        let summaries = Arc::new(ScriptedProvider::from_streams([if saved {
+        let summaries = Arc::new(ScriptedProvider::from_streams([if remote {
             done("small summary")
         } else {
             Err(WireError::InvalidRequest("summarizer refused".into()))
@@ -984,9 +987,13 @@ async fn overflow_prunes_active_tools_only_when_settled_compaction_is_insufficie
                 description: String::new(),
                 schema: json!({"type":"object"}),
             },
-            |_: Value, _| async {
+            |args: Value, _| async move {
                 Ok(ToolOutput {
-                    model_view: "\"".repeat(18_000),
+                    model_view: if args.get("content").is_some() {
+                        "written".into()
+                    } else {
+                        "a".repeat(18_000)
+                    },
                     ..ToolOutput::default()
                 })
             },
@@ -994,7 +1001,7 @@ async fn overflow_prunes_active_tools_only_when_settled_compaction_is_insufficie
         let rt = Runtime::builder(script.clone(), model())
             .tools(vec![Arc::new(tool)])
             .context(ContextConfig {
-                max_input_bytes: if needs_split { 48 } else { 128 } * 1024,
+                max_input_bytes: limit,
                 reply_reserve_bytes: 0,
                 keep_recent_turns: 1,
             })
@@ -1007,11 +1014,8 @@ async fn overflow_prunes_active_tools_only_when_settled_compaction_is_insufficie
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.db");
         let s = rt.open_or_create(&path).await.unwrap();
-        let prior = if needs_split {
-            "tiny".into()
-        } else {
-            "old ".repeat(2000)
-        };
+        // Neither the active split nor the settled checkpoint alone fits 48 KiB.
+        let prior = "old ".repeat(4500);
         assert_eq!(s.prompt(prior).await.unwrap().text, "ok");
         assert_eq!(
             s.prompt("large active loop").await.unwrap().text,
@@ -1019,10 +1023,20 @@ async fn overflow_prunes_active_tools_only_when_settled_compaction_is_insufficie
         );
         assert_eq!(summaries.requests().len(), 1);
         let rows = s.page(Seq(0), 64).await.unwrap();
+        let checkpoint = rows.iter().position(|r| {
+            matches!(r.entry, Entry::Compaction { local_fallback, .. } if local_fallback != remote)
+        }).expect("missing settled checkpoint");
+        if needs_split {
+            assert!(matches!(
+                rows[checkpoint + 1].entry,
+                Entry::ContextPruned { .. }
+            ));
+        }
         assert_eq!(
             rows.iter()
-                .any(|r| matches!(r.entry, Entry::Compaction { .. })),
-            saved
+                .filter(|r| matches!(r.entry, Entry::ToolResult { .. }))
+                .count(),
+            2
         );
         assert_eq!(
             rows.iter()
@@ -1044,6 +1058,7 @@ async fn overflow_prunes_active_tools_only_when_settled_compaction_is_insufficie
                 })
                 .unwrap()
         };
+        assert!(serde_json::to_vec(&reqs[4]).unwrap().len() < limit);
         assert_eq!(tool_view(&reqs[3], "a").len(), 18_000);
         if needs_split {
             assert!(tool_view(&reqs[4], "a").starts_with("[Tool output omitted]"));
@@ -1054,10 +1069,7 @@ async fn overflow_prunes_active_tools_only_when_settled_compaction_is_insufficie
         s.close().await.unwrap();
         let s = rt.open_existing(&path).await.unwrap();
         assert_eq!(s.prompt("continue").await.unwrap().text, "after reopen");
-        assert_eq!(
-            tool_view(&script.requests()[5], "a"),
-            tool_view(&reqs[4], "a")
-        );
+        assert!(script.requests()[5].messages.starts_with(&reqs[4].messages));
         s.close().await.unwrap();
     }
 }

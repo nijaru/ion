@@ -3,8 +3,8 @@ mod compact;
 mod usage;
 
 pub use compact::{
-    CompactionPlan, plan_compaction, prepare_compaction_prefix, prepare_native_prefix,
-    select_compaction_cut,
+    CompactionPlan, plan_compaction, plan_local_checkpoint, prepare_compaction_prefix,
+    prepare_native_prefix, select_compaction_cut,
 };
 pub use usage::{
     ContextUsage, bytes_for_tokens, estimate_context_tokens, recent_turns, recent_turns_within,

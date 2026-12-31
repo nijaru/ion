@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use ion_ai::{ModelContext, ReplaySource};
 use ion_session::{
     AttemptId, ContextConfig, Entry, MachineError, Record, Seq,
-    context::{RetryBudget, fit_checkpoint},
+    context::{RetryBudget, fit_checkpoint, plan_local_checkpoint},
 };
 
 use crate::turn::attempt_context;
@@ -77,6 +77,18 @@ impl<'a> Budget<'a> {
             session: head.session,
             rev: head.rev,
         })
+    }
+
+    pub fn local(&self, keep_recent_turns: usize) -> Option<Entry> {
+        let mut cfg = self.cfg.clone();
+        cfg.keep_recent_turns = keep_recent_turns;
+        plan_local_checkpoint(
+            &self.records,
+            &self.source,
+            &cfg,
+            self.limit.checked_sub(self.checkpoint)?,
+            self.overflow,
+        )
     }
 
     pub fn replacement(&self, entry: Entry) -> Option<Vec<Entry>> {

@@ -8,7 +8,7 @@ use ion_ai::{ReplaySource, Request};
 use ion_session::{
     CommitPlan, CompactionPlan, Entry, MachineError,
     context::{RetryBudget, recent_turns_within},
-    plan_compaction, prepare_compaction_prefix,
+    prepare_compaction_prefix,
 };
 use std::sync::Arc;
 
@@ -164,12 +164,7 @@ impl Context<'_> {
             .commit(move |s| {
                 let budget = Budget::new(s, desired, &p, overflow)?;
                 let rev = budget.rev;
-                let local = || {
-                    let mut cfg = p.context.clone();
-                    cfg.keep_recent_turns = keep_recent_turns;
-                    cfg.max_input_bytes = budget.limit.saturating_add(cfg.reply_reserve_bytes);
-                    plan_compaction(&budget.records, &budget.source, &cfg, budget.checkpoint)
-                };
+                let local = || budget.local(keep_recent_turns);
                 let item = summary
                     .and_then(|summary| {
                         let entry = match summary {
