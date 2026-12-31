@@ -347,7 +347,8 @@ fn inline_resize_clears_old_dock() {
     let mut pty = Pty::open("geometry", 80, 24);
     pty.until("\x1b[22;2H\x1b[?25h");
     pty.send("old-draft");
-    pty.until("\x1b[22;11H\x1b[?25h");
+    pty.until("old-draft");
+    pty.until("\x1b[?2026l");
     for h in [8, 36] {
         pty.resize(80, h);
         let out = pty.until("\x1b[6;11H\x1b[?25h");
@@ -473,7 +474,8 @@ fn resize_can_recover_after_paste_interrupted_the_startup_probe() {
     pty.send("\x1b[200~draft");
     pty.until("\x1b[22;2H\x1b[?25h");
     pty.send("\x1b[201~");
-    pty.until("\x1b[22;7H\x1b[?25h");
+    pty.until("draft");
+    pty.until("\x1b[?2026l");
     pty.resize(65, 24);
     pty.until("\x1b[2G\x1b[6n\x1b8");
     pty.send("\x1b[12;8R\x1b[12;1R\x1b[12;2R");
