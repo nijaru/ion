@@ -24,10 +24,10 @@ impl Room {
         let desired = p.model_context();
         port.call(move |s| {
             let (head, env) = s.envelope(desired, &p)?;
-            let limit = p.compaction.input_tokens();
+            let policy = p.context_policy();
             // Without a window we need the full byte estimate, not just the
             // unmeasured suffix after the last provider usage report.
-            let since = if limit.is_some() {
+            let since = if policy.context_window.is_some() {
                 s.usage_since(&env)
             } else {
                 head.rev
@@ -39,7 +39,7 @@ impl Room {
                 env.bytes(),
                 since,
             );
-            Ok(p.context_policy()
+            Ok(policy
                 .budget(usage.estimated_bytes, Some(usage.tokens))
                 .tool_room)
         })

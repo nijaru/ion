@@ -41,10 +41,18 @@ impl Hint {
                 }
             }
         }
-        let n = (*tokens).filter(|_| cfg.hints)?;
-        let window = cfg
-            .context_window
-            .unwrap_or((cfg.context.max_input_bytes / 4) as u64);
+        if !cfg.hints {
+            return None;
+        }
+        // With no model window, compaction measures the whole request in
+        // bytes, not reported tokens for a prefix. Use the same scale here.
+        let (n, window) = match cfg.context_window {
+            Some(window) => ((*tokens)?, window),
+            None => (
+                ion_session::context::tokens_for_bytes(out.estimated_bytes),
+                ion_session::context::tokens_for_bytes(cfg.context.max_input_bytes),
+            ),
+        };
         let (msg, sent) = self.note(n, window)?;
         Self::append(cfg, out, tokens, msg)?;
         Some(sent)
@@ -131,7 +139,7 @@ mod tests {
                 enabled: true,
                 hints: false,
                 context_window: None,
-                input_tokens: None,
+                reserve_tokens: 0,
             };
             let mut out = ProjectedContext::default();
             let mut tokens = None;
@@ -139,6 +147,30 @@ mod tests {
             assert_eq!(out.messages.first().map(Message::text).as_deref(), expected);
             assert!(out.estimated_bytes <= room);
         }
+    }
+
+    #[test]
+    fn unmetered_hints_follow_projected_bytes_not_provider_usage() {
+        let cfg = ContextPolicy {
+            context: &ion_session::ContextConfig {
+                max_input_bytes: 3500,
+                reply_reserve_bytes: 500,
+                keep_recent_turns: 0,
+            },
+            enabled: true,
+            hints: true,
+            context_window: None,
+            reserve_tokens: 0,
+        };
+        let mut out = ProjectedContext {
+            estimated_bytes: 1749,
+            ..Default::default()
+        };
+        let hint = Hint::default();
+        assert!(hint.inject(&cfg, &mut out, &mut Some(20_000)).is_none());
+        out.estimated_bytes += 1;
+        assert!(hint.inject(&cfg, &mut out, &mut None).is_some());
+        assert_eq!(out.messages[0].text(), "[ctx 500/1k]");
     }
 
     #[test]

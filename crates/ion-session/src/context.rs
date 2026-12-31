@@ -193,6 +193,14 @@ pub struct ContextConfig {
     pub keep_recent_turns: usize,
 }
 
+impl ContextConfig {
+    /// Byte fallback for unmetered requests and ceiling for portable checkpoints.
+    pub fn input_bytes(&self) -> usize {
+        self.max_input_bytes
+            .saturating_sub(self.reply_reserve_bytes)
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ProjectedContext {
     pub messages: Vec<Message>,
@@ -376,8 +384,7 @@ fn finish_sized(
             .collect(),
         pinned: req.pinned.to_vec(),
         microcompacted: req.microcompacted,
-        needs_compaction: estimated_bytes
-            > cfg.max_input_bytes.saturating_sub(cfg.reply_reserve_bytes),
+        needs_compaction: estimated_bytes > cfg.input_bytes(),
         estimated_bytes,
     }
 }

@@ -35,6 +35,21 @@ impl Envelope {
         Some(self.bytes())
     }
 
+    /// Size a reset request, retaining the original native input only when
+    /// there are no inline changes to move across the cut.
+    #[cfg(feature = "native")]
+    pub(crate) fn checkpoint(mut self) -> (ReplaySource, usize, Option<Request>) {
+        let previous = self.req.native_summary.take();
+        let changed = self.req.reset_history(self.source.api);
+        let bytes = self.bytes();
+        self.req.native_summary = previous;
+        let eligible = self.native
+            && !changed
+            && (self.source.api != Some(WireFormat::Responses)
+                || self.req.inactive_tools.is_empty());
+        (self.source, bytes, eligible.then_some(self.req))
+    }
+
     pub fn bytes(&self) -> usize {
         debug_assert!(self.req.messages.is_empty());
         let bytes = ion_ai::json_len(&self.req).map_or(usize::MAX, |n| n - 2);

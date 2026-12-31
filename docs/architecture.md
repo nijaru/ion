@@ -298,7 +298,11 @@ window. Ion uses that measurement to budget the next request. An explicit
 overflow can still trigger recovery before the current attempt settles.
 
 Pruning invalidates the provider's usage report, not the model window.
-Ion estimates the replacement from its serialized size. Near the compaction
+Ion estimates the replacement from its serialized size. The same policy
+derives the input threshold for projection, recovery and checkpoint sizing.
+A checkpoint must also fit the portable byte ceiling. Without a model window,
+both the threshold and usage reminders use projected bytes rather than
+provider usage for a partial prefix. Near the compaction
 threshold a tool batch can still use up to 512 bytes of the reply reserve
 for a short observation, bounded by the estimated space left in the window.
 The next request still uses the original compaction threshold.

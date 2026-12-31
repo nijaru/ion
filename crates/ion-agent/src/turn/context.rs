@@ -12,7 +12,7 @@ pub struct ContextPolicy<'a> {
     pub enabled: bool,
     pub hints: bool,
     pub context_window: Option<u64>,
-    pub input_tokens: Option<u64>,
+    pub reserve_tokens: u64,
 }
 
 pub(crate) struct InputBudget {
@@ -21,29 +21,44 @@ pub(crate) struct InputBudget {
 }
 
 impl ContextPolicy<'_> {
+    // Small local windows can be smaller than the configured reply reserve.
+    fn input_tokens(&self, window: u64) -> u64 {
+        window - self.reserve_tokens.min(window / 4)
+    }
+
+    /// A cut invalidates measured usage. The replacement must fit both
+    /// the portable byte ceiling and the next request's token estimate.
+    pub fn checkpoint_bytes(&self, overflow: Option<RetryBudget>) -> usize {
+        let mut limit = self.context.input_bytes();
+        if let Some(window) = self.context_window {
+            limit = limit.min(ion_session::context::bytes_for_tokens(
+                self.input_tokens(window),
+            ));
+        }
+        if let Some(budget) = overflow {
+            limit = limit.min(budget.original_bytes.saturating_sub(1));
+        }
+        limit
+    }
+
     /// The compaction threshold reserves the reply; it isn't the full window.
     /// Let a batch share up to one small observation from that reserve so a
     /// full page can still be followed by a cursor or mutation receipt.
     pub(crate) fn budget(&self, bytes: usize, tokens: Option<u64>) -> InputBudget {
         use ion_session::context::{bytes_for_tokens, tokens_for_bytes};
-        let (remaining, capacity) = match self.input_tokens {
-            Some(limit) => {
+        let (remaining, capacity) = match self.context_window {
+            Some(window) => {
+                let limit = self.input_tokens(window);
                 // A cut invalidates reported usage, never the model window.
                 let used = tokens.unwrap_or_else(|| tokens_for_bytes(bytes));
                 (
                     limit.checked_sub(used).map(bytes_for_tokens),
-                    bytes_for_tokens(self.context_window.unwrap_or(limit).saturating_sub(used)),
+                    bytes_for_tokens(window.saturating_sub(used)),
                 )
             }
             None => {
                 let free = self.context.max_input_bytes.saturating_sub(bytes);
-                (
-                    self.context
-                        .max_input_bytes
-                        .saturating_sub(self.context.reply_reserve_bytes)
-                        .checked_sub(bytes),
-                    free,
-                )
+                (self.context.input_bytes().checked_sub(bytes), free)
             }
         };
         let allowance = remaining.unwrap_or_default().max(capacity.min(512));
@@ -129,7 +144,7 @@ impl Envelope {
                 .context_window
                 .map(|_| ion_session::context::tokens_for_bytes(out.estimated_bytes));
             (out, tokens)
-        } else if cfg.context_window.is_some() || cfg.hints {
+        } else if cfg.context_window.is_some() {
             let (out, usage) = project_with_usage(
                 &frozen,
                 &self.source,

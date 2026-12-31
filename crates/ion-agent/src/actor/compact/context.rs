@@ -103,32 +103,19 @@ impl Context<'_> {
                 if instructions.is_none()
                     && mode_overflow.is_none()
                     && cfg.compaction.summarizer.is_none()
-                    && supports_native(&cfg, &budget.source)
+                    && let Some(mut req) = budget.native
                 {
-                    let (_, env) = s.envelope(cfg.model_context(), &cfg)?;
-                    let mut req = env.req;
-                    // A history delta may belong to the retained tail. Never
-                    // move it into the summarized prefix or change its position.
-                    if (budget.source.api != Some(ion_ai::WireFormat::Responses)
-                        || req.inactive_tools.is_empty())
-                        && req.tool_history.as_ref().is_none_or(Vec::is_empty)
-                        && req
-                            .settings_history
-                            .as_ref()
-                            .is_none_or(|h| h.systems.is_empty() && h.efforts.is_empty())
-                    {
-                        req.cache_retention = cfg.cache_retention;
-                        return Ok(ion_session::context::prepare_native_prefix(
-                            records,
-                            &context,
-                            &budget.source,
-                            cfg.context.keep_recent_turns,
-                        )
-                        .map(|plan| Prepared {
-                            plan,
-                            native: Some(req),
-                        }));
-                    }
+                    req.cache_retention = cfg.cache_retention;
+                    return Ok(ion_session::context::prepare_native_prefix(
+                        records,
+                        &context,
+                        &budget.source,
+                        cfg.context.keep_recent_turns,
+                    )
+                    .map(|plan| Prepared {
+                        plan,
+                        native: Some(req),
+                    }));
                 }
                 Ok(
                     prepare_compaction_prefix(records, &context, instructions.as_deref())

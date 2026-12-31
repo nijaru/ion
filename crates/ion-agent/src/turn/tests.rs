@@ -651,7 +651,7 @@ impl Host for Activation<'_> {
             enabled: false,
             hints: false,
             context_window: None,
-            input_tokens: None,
+            reserve_tokens: 0,
         };
         let (projection, prune) = env
             .project(
@@ -904,11 +904,10 @@ fn tool_room_uses_the_same_window_as_preflight() {
         enabled: true,
         hints: false,
         context_window: None,
-        input_tokens: None,
+        reserve_tokens: 16_384,
     };
     assert!(policy.budget(bytes, None).over_limit);
     policy.context_window = Some(272_000);
-    policy.input_tokens = Some(255_616);
     let budget = policy.budget(bytes, Some(74_817));
     assert!(!budget.over_limit);
     let room = budget.tool_room;
@@ -921,6 +920,34 @@ fn tool_room_uses_the_same_window_as_preflight() {
 }
 
 #[test]
+fn checkpoint_and_preflight_share_small_window_and_reserve_limits() {
+    let cfg = context();
+    let mut policy = ContextPolicy {
+        context: &cfg,
+        enabled: true,
+        hints: false,
+        context_window: Some(1024),
+        reserve_tokens: 16_384,
+    };
+    for (reserve, tokens) in [(16_384, 768), (100, 924), (0, 1024)] {
+        policy.reserve_tokens = reserve;
+        let limit = policy.checkpoint_bytes(None);
+        assert_eq!(limit, ion_session::context::bytes_for_tokens(tokens));
+        assert!(!policy.budget(limit, None).over_limit);
+        assert!(policy.budget(limit + 1, None).over_limit);
+    }
+    policy.context_window = None;
+    assert_eq!(policy.checkpoint_bytes(None), cfg.input_bytes());
+    assert_eq!(
+        policy.checkpoint_bytes(Some(ion_session::context::RetryBudget {
+            attempt: ion_session::AttemptId(1),
+            original_bytes: 1000,
+        })),
+        999
+    );
+}
+
+#[test]
 fn batch_can_borrow_only_a_small_receipt_from_the_reply_reserve() {
     let cfg = context();
     let policy = ContextPolicy {
@@ -928,7 +955,7 @@ fn batch_can_borrow_only_a_small_receipt_from_the_reply_reserve() {
         enabled: true,
         hints: false,
         context_window: Some(8192),
-        input_tokens: Some(6144),
+        reserve_tokens: 16_384,
     };
     for (tokens, limit) in [(6145, 512), (8092, 350), (8192, 0)] {
         let budget = policy.budget(0, Some(tokens));

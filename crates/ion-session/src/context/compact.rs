@@ -168,10 +168,7 @@ pub fn plan_compaction(
     cfg: &ContextConfig,
     envelope_bytes: usize,
 ) -> Option<Entry> {
-    let room = cfg
-        .max_input_bytes
-        .checked_sub(cfg.reply_reserve_bytes)?
-        .checked_sub(envelope_bytes)?;
+    let room = cfg.input_bytes().checked_sub(envelope_bytes)?;
     let cut = select_compaction_cut(records, cfg.keep_recent_turns)?;
     local_checkpoint(records, cut, target, cfg, room, None, None)?.pop()
 }

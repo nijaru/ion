@@ -23,14 +23,6 @@ pub struct CompactionPolicy {
     pub summarizer: Option<crate::ResolvedModel>,
 }
 
-impl CompactionPolicy {
-    pub(crate) fn input_tokens(&self) -> Option<u64> {
-        // Small local windows can be smaller than the default reserve.
-        self.context_window
-            .map(|win| win - self.reserve_tokens.min(win / 4))
-    }
-}
-
 impl Default for CompactionPolicy {
     fn default() -> Self {
         Self {
@@ -86,7 +78,7 @@ impl RuntimeProfile {
             enabled: self.compaction.enabled,
             hints: self.compaction.hints,
             context_window: self.compaction.context_window,
-            input_tokens: self.compaction.input_tokens(),
+            reserve_tokens: self.compaction.reserve_tokens,
         }
     }
 
@@ -266,7 +258,7 @@ impl RuntimeProfile {
                     || route.context_window == Some(0)
                     || route.max_output == Some(0)
             })
-            || self.context.max_input_bytes <= self.context.reply_reserve_bytes
+            || self.context.input_bytes() == 0
         {
             return Err(RuntimeError::InvalidConfig(
                 "invalid model or context limits".into(),
