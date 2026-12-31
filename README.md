@@ -930,7 +930,10 @@ Both YAML fields are optional. The first nonblank body line supplies a missing
 description. The hint is for display only. Ion reads direct, regular UTF-8 `.md`
 files, not subdirectories or symlinks. Names are case-sensitive filename stems
 of up to 128 bytes, using letters, numbers, `-`, `_` and non-leading dots.
-Built-ins win, then personal templates, then project templates. Review project
+Built-ins win, then personal templates, then project templates. A personal
+file reserves its name even if its contents are invalid or over budget.
+If Ion can't list the personal directory, it skips project templates too.
+A missing personal directory is fine. Review project
 files before invoking them. Nothing is added to the system prompt. Run `/reload`
 after edits; switching sessions loads the destination workspace's templates.
 

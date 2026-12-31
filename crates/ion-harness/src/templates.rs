@@ -83,27 +83,38 @@ fn label(text: &str) -> String {
         .collect()
 }
 
-/// A checkout cannot replace a personal command. Scan each root with its own
-/// budget, then use a stable sort to keep the first valid definition.
+/// Reserve personal names before reading bodies. A broken or over-budget
+/// personal command must not silently invoke a project template instead.
 pub fn discover(cwd: &Path, home: &Path) -> Discovery {
     let mut out = Discovery::default();
+    let mut personal = Vec::new();
     for (root, project) in [(home, false), (cwd, true)] {
-        if let Err(err) = out.scan(root, project)
-            && err.kind() != io::ErrorKind::NotFound
-        {
-            out.warning
-                .get_or_insert_with(|| format!("Could not list prompt templates: {err}"));
+        let (mut files, open) = match directory(root, project) {
+            Ok(dir) => dir,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                // Without the personal listing we cannot prove any project
+                // command is unshadowed.
+                out.warning
+                    .get_or_insert_with(|| format!("Could not list prompt templates: {err}"));
+                break;
+            }
+        };
+        if project {
+            files.retain(|file| personal.binary_search(file).is_err());
+        }
+        files.sort_unstable();
+        out.scan(&files, open);
+        if !project {
+            personal = files;
         }
     }
-    out.templates.sort_by(|a, b| a.name.cmp(&b.name));
-    out.templates.dedup_by(|a, b| a.name == b.name);
+    out.templates.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     out
 }
 
 impl Discovery {
-    fn scan(&mut self, root: &Path, project: bool) -> io::Result<()> {
-        let (mut files, open) = directory(root, project)?;
-        files.sort_unstable();
+    fn scan(&mut self, files: &[String], open: impl Fn(&str) -> io::Result<File>) {
         let mut remaining = DIRECTORY_BYTES;
         for file in files {
             let Some(name) = file.strip_suffix(".md") else {
@@ -114,7 +125,7 @@ impl Discovery {
                     .get_or_insert_with(|| "Prompt template directory exceeds 2 MiB".into());
                 break;
             }
-            let result = open(&file).and_then(|file| {
+            let result = open(file).and_then(|file| {
                 if !file.metadata()?.is_file() {
                     return Err(io::Error::other("not a regular file"));
                 }
@@ -143,7 +154,6 @@ impl Discovery {
                 }
             }
         }
-        Ok(())
     }
 }
 

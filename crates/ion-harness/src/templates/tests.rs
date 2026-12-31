@@ -134,6 +134,37 @@ fn project_symlinks_never_import_an_external_file_or_directory() -> io::Result<(
 }
 
 #[test]
+fn invalid_personal_templates_still_shadow_project_commands() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cwd = temp.path();
+    let home = cwd.join("home");
+    let personal = home.join("prompts");
+    let project = cwd.join(".ion/prompts");
+    fs::create_dir_all(&personal)?;
+    fs::create_dir_all(&project)?;
+    fs::write(personal.join("review.md"), "")?;
+    fs::write(project.join("review.md"), "wrong review")?;
+    fs::write(project.join("other.md"), "still available")?;
+    let found = discover(cwd, &home);
+    assert!(found.warning.unwrap().contains("review.md"));
+    assert_eq!(found.templates.len(), 1);
+    assert_eq!(found.templates[0].name, "other");
+
+    // The directory read budget can run out before reaching review.md.
+    for i in 0..DIRECTORY_BYTES / FILE_LIMIT {
+        fs::write(personal.join(format!("{i}.md")), vec![0xff; FILE_LIMIT])?;
+    }
+    assert_eq!(discover(cwd, &home).templates.len(), 1);
+    for i in 0..ENTRY_LIMIT {
+        fs::write(personal.join(i.to_string()), "")?;
+    }
+    let found = discover(cwd, &home);
+    assert!(found.warning.unwrap().contains("512"));
+    assert!(found.templates.is_empty());
+    Ok(())
+}
+
+#[test]
 fn oversized_template_does_not_spend_the_last_valid_siblings_budget() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join(".ion/prompts");

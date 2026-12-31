@@ -1621,7 +1621,15 @@ async fn prompt_templates_edit_reload_and_submit_literal_user_text() {
     );
     say(&mut conn, "literal accepted").await;
     tty.until_idle("literal accepted").await;
-    tty.send("/quit\r").await;
+    fs::write(&file, "").unwrap();
+    tty.send("/reload\r").await;
+    tty.until_visible("Reloaded configuration").await;
+    tty.send("/pick-me still-editing\r").await;
+    tty.until_frame("invalid personal template keeps the draft", |frame| {
+        frame.contains("Unknown command") && frame.contains("/pick-me still-editing")
+    })
+    .await;
+    tty.send("\x15/quit\r").await;
     tty.done().await;
     assert_eq!(
         journal_inputs(&journal),
