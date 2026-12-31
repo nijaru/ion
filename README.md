@@ -733,8 +733,10 @@ A failed script can still change files or start commands. Scratchpad values
 are recorded in the session. Don't store secrets there.
 
 Set `default_tools` in `config.json` or pass `--tools` with a comma-separated allowlist or
-signed changes (`+ls,-bash`). An allowlist replaces the previous selection; signed
-changes modify it. Ion applies saved settings first, then CLI options.
+signed changes (`+ls,-bash`). An explicit launch allowlist such as `--tools read`
+replaces the previous selection and disables MCP, including restored tools.
+Saved `default_tools` and signed changes select built-ins without disabling MCP.
+Ion applies saved settings first, then CLI options.
 `--exclude-tools` removes built-ins by name.
 
 | Option | Effect |

@@ -13,14 +13,22 @@ fn restricted_workspaces_keep_discovery_and_recovery_under_the_same_authority()
     let dir = tempfile::tempdir()?;
     std::fs::write(dir.path().join("AGENTS.md"), "Use the workspace formatter.")?;
     let manager = Arc::new(McpManager::new(McpConfig::default()));
-    for (no_tools, workspace_write) in [(false, false), (true, false), (false, true)] {
+    for (no_tools, workspace_write, tools) in [
+        (false, false, None),
+        (true, false, None),
+        (false, true, None),
+        (false, false, Some("read")),
+    ] {
         if workspace_write && !cfg!(any(target_os = "macos", target_os = "linux")) {
             continue;
         }
         let prepare = || {
             CodingHarness::prepare(
                 ToolSelection {
-                    access: if workspace_write {
+                    tools,
+                    access: if tools.is_some() {
+                        ion_harness::Access::FullAccess
+                    } else if workspace_write {
                         ion_harness::Access::WorkspaceWrite
                     } else {
                         ion_harness::Access::ReadOnly
@@ -62,6 +70,9 @@ fn restricted_workspaces_keep_discovery_and_recovery_under_the_same_authority()
                 .eq(names.iter().copied())
         );
         assert_eq!(names.is_empty(), no_tools);
+        if tools.is_some() {
+            assert_eq!(names, ["read"]);
+        }
         assert_eq!(
             profile.policy.permissions != ion_agent::HostPermissions::Unsandboxed,
             workspace_write

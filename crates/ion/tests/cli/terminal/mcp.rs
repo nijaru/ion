@@ -43,6 +43,35 @@ with open('shutdown', 'w') as f: f.write(str(os.getpid()))
 }
 
 #[tokio::test]
+async fn launch_allowlist_blocks_mcp_discovery_even_after_reload() {
+    use super::sessions::{request, say};
+    let sock = listen().await;
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("a", sock.local_addr().unwrap())]);
+    configure(&cli, &home);
+    let mut tty = Pty::open(&mut cli.cmd(["--tools", "read"]));
+    tty.ready().await;
+    for prompt in ["first", "second"] {
+        if prompt == "second" {
+            tty.send("/reload\r").await;
+            tty.until_visible("Reloaded configuration").await;
+        }
+        tty.send(&format!("{prompt}\r")).await;
+        let offered = extensions::call(&sock, "mcp_search", json!({})).await;
+        let (mut conn, req) = request(&sock).await;
+        assert!(!cli.path().join("starts").exists());
+        assert_eq!(offered["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(offered["tools"][0]["function"]["name"], "read");
+        let result = req["messages"].as_array().unwrap().last().unwrap();
+        assert!(result["content"].as_str().unwrap().contains("unknown tool"));
+        say(&mut conn, &format!("{prompt} complete")).await;
+        tty.until_idle(&format!("{prompt} complete")).await;
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn reload_reaps_started_mcp_server_and_replaces_catalog() {
     use super::sessions::{request, say};
     let sock = listen().await;

@@ -297,7 +297,7 @@ impl Cli {
 
 #[derive(Args, Clone, Default)]
 pub struct Tuning {
-    /// Built-in tool allowlist or signed changes (e.g. +subagent,-codemode).
+    /// Tool allowlist (omits MCP) or signed built-in changes (e.g. +subagent,-codemode).
     #[arg(
         help_heading = "Tools",
         short,

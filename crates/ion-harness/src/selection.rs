@@ -70,9 +70,10 @@ pub struct ToolSelection<'a> {
 }
 
 impl ToolSelection<'_> {
-    /// External integrations (MCP, reserved delegation) require full access with tools enabled.
+    /// An exact launch list also rules out adding tools later through MCP
+    /// discovery or journal recovery. Saved defaults only preset built-ins.
     pub fn allows_external(&self) -> bool {
-        self.access == Access::FullAccess && !self.no_tools
+        self.access == Access::FullAccess && !self.no_tools && self.tools.is_none_or(signed)
     }
 
     /// Unlike an MCP tool, a peer runs its own tool loop outside Ion's filters.
@@ -80,7 +81,7 @@ impl ToolSelection<'_> {
         self.allows_external()
             && self
                 .tools
-                .is_none_or(|raw| signed(raw) && names(raw).all(|name| name.starts_with('+')))
+                .is_none_or(|raw| names(raw).all(|name| name.starts_with('+')))
             && self.exclude_tools.is_none()
     }
 
