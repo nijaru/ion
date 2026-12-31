@@ -495,9 +495,15 @@ async fn nested_cleanup_failure_blocks_dependent_work_even_if_the_waiter_leaves(
                 Err(ToolError::Cleanup("join failed".into()))
             }
         });
+        // A fast cleanup failure can release the task before submit's
+        // caller runs again. Queue the dependent input in that task's generation.
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let release = gate.clone();
         let outer = fn_tool(spec("outer"), move |_: Value, ctx: ToolContext| {
             let entered = entered.clone();
+            let release = release.clone();
             async move {
+                release.notified().await;
                 let call = ctx.invoke_tool("inner", json!({}));
                 match mode {
                     "detach" => tokio::select! {
@@ -518,7 +524,7 @@ async fn nested_cleanup_failure_blocks_dependent_work_even_if_the_waiter_leaves(
         let provider = Arc::new(ScriptedProvider::new([
             calls(vec![call("1", "outer", json!({}))]),
             say("done"),
-            say("unexpected"),
+            say("fresh reply"),
         ]));
         let rt = Runtime::builder(provider.clone(), model())
             .tools(vec![Arc::new(outer), Arc::new(inner)])
@@ -528,13 +534,19 @@ async fn nested_cleanup_failure_blocks_dependent_work_even_if_the_waiter_leaves(
         let run = s.submit(input("run")).await.unwrap();
         let mut next = Box::pin(s.follow_up(input("dependent")));
         assert!(futures_util::poll!(&mut next).is_pending());
+        gate.notify_one();
         let result = run.wait().await;
         assert!(
             matches!(&result, Err(RuntimeError::Tool(ToolError::Cleanup(_)))),
             "{mode}: {result:?}"
         );
-        assert!(matches!(next.await, Err(RuntimeError::AdmissionCancelled)));
+        assert!(
+            matches!(next.await, Err(RuntimeError::AdmissionCancelled)),
+            "{mode}"
+        );
         assert_eq!(provider.requests().len(), 2);
+        let fresh = s.follow_up(input("fresh")).await.unwrap();
+        assert_eq!(fresh.wait().await.unwrap().text, "fresh reply");
         assert_eq!(
             s.close().await.unwrap().cleanup_errors,
             vec!["join failed"; if mode == "siblings" { 2 } else { 1 }],
