@@ -14,6 +14,7 @@ enum Fact {
     Command(CommandReceipt),
     FinalReply(serde_json::Value),
     Summary(String),
+    IncompleteSearch,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +72,15 @@ impl ToolEvidence {
         }
     }
 
+    /// Traversal missed potential matches, unlike a page with a valid cursor.
+    pub fn incomplete_search() -> Self {
+        Self(Some(Box::new(Fact::IncompleteSearch)))
+    }
+
+    pub fn search_incomplete(&self) -> bool {
+        matches!(self.0.as_deref(), Some(Fact::IncompleteSearch))
+    }
+
     /// A display summary, independent of the exact model-facing result.
     pub fn summary(mut text: String) -> Self {
         text.truncate(text.floor_char_boundary(Self::MAX_SUMMARY));
@@ -93,13 +103,18 @@ impl ToolEvidence {
                     ..Default::default()
                 })
             }
-            Some(Fact::Published(_) | Fact::FinalReply(_) | Fact::Summary(_)) => {}
+            Some(
+                Fact::Published(_)
+                | Fact::FinalReply(_)
+                | Fact::Summary(_)
+                | Fact::IncompleteSearch,
+            ) => {}
         }
     }
 
     pub(crate) fn valid(&self) -> bool {
         match self.0.as_deref() {
-            None => true,
+            None | Some(Fact::IncompleteSearch) => true,
             Some(Fact::FinalReply(args)) => args.is_object(),
             Some(Fact::Summary(text)) => text.len() <= Self::MAX_SUMMARY,
             Some(Fact::Published(paths)) => {

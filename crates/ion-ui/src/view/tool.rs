@@ -144,7 +144,11 @@ pub(super) fn render_into(
     let partial_label = branch.is_none()
         && (partial
             || (summary.is_none() && captured.is_none() && preview.contains("[output omitted]")));
-    let labels = status_labels(*status, partial_label);
+    let (labels, style) = if *status == ToolStatus::Ok && evidence.search_incomplete() {
+        (&[" · incomplete", "incomplete", "inc", "?"][..], WARN)
+    } else {
+        (status_labels(*status, partial_label), status_style(*status))
+    };
     let separate = title(
         &mut head,
         tool,
@@ -212,7 +216,7 @@ pub(super) fn render_into(
         || !labels.is_empty()
         || !children.is_empty()
     {
-        out.push(suffix(head, w, labels, status_style(*status), children), 0);
+        out.push(suffix(head, w, labels, style, children), 0);
     }
     let error = *status == ToolStatus::Error;
     let rail = output_rail(w, branch, error);
@@ -1052,13 +1056,16 @@ pub(crate) fn render_group(
 
 pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Row {
     let (mut failed, mut unknown, mut skipped, mut interrupted) = (0, 0, 0, 0);
-    let (mut yielded, mut stopping) = (0, 0);
+    let (mut yielded, mut stopping, mut incomplete) = (0, 0, 0);
     for item in items {
-        let ItemKind::Tool { status, .. } = &item.kind else {
+        let ItemKind::Tool {
+            status, evidence, ..
+        } = &item.kind
+        else {
             unreachable!()
         };
         match status {
-            ToolStatus::Ok => {}
+            ToolStatus::Ok => incomplete += usize::from(evidence.search_incomplete()),
             ToolStatus::Yielded => yielded += 1,
             ToolStatus::StopRequested => stopping += 1,
             ToolStatus::Error => failed += 1,
@@ -1069,7 +1076,7 @@ pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Ro
     }
     let style = if failed > 0 {
         ERR
-    } else if unknown > 0 {
+    } else if unknown > 0 || incomplete > 0 {
         WARN
     } else {
         DIM
@@ -1103,6 +1110,7 @@ pub(super) fn group_head(items: &[Item], w: u16, open: Option<&OpenBatch>) -> Ro
     let outcomes = [
         (unknown, "unknown", "?"),
         (failed, "failed", "!"),
+        (incomplete, "incomplete", "~"),
         (interrupted, "interrupted", "I"),
         (skipped, "skipped", "–"),
         (stopping, "stop requested", "S"),

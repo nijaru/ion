@@ -238,7 +238,7 @@ impl Complete {
             && matches!(self.token, Some(Token::File { .. }))
         {
             Some(if files.limited {
-                "Search limit reached (64,000 entries). Try @dir/"
+                "Search incomplete. Try @dir/ or check ignore rules."
             } else {
                 "No matching files"
             })

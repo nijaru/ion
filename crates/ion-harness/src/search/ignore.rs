@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use bstr::ByteSlice;
 use gix_ignore::glob::{Pattern, pattern::Case, wildmatch::Mode};
@@ -64,7 +67,7 @@ pub(super) fn repository(dir: &Path) -> Option<PathBuf> {
     Some(pointer(&admin.join("commondir"), "").unwrap_or(admin))
 }
 
-pub(super) fn parents(workspace: &Path, root: &Path) -> Vec<Rules> {
+pub(super) fn parents(workspace: &Path, root: &Path) -> io::Result<Vec<Rules>> {
     // Outside Git, narrowing a search still inherits the workspace's rules,
     // never rules from arbitrary directories above the workspace.
     let Some((top, git)) = root
@@ -72,19 +75,19 @@ pub(super) fn parents(workspace: &Path, root: &Path) -> Vec<Rules> {
         .find_map(|dir| repository(dir).map(|git| (dir.to_owned(), Some(git))))
         .or_else(|| workspace.canonicalize().ok().map(|dir| (dir, None)))
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut rules: Vec<_> = root
         .ancestors()
         .skip(1)
         .take_while(|dir| dir.starts_with(&top))
-        .filter_map(|dir| read(dir, git.as_deref().filter(|_| dir == top)))
-        .collect();
+        .filter_map(|dir| read(dir, git.as_deref().filter(|_| dir == top)).transpose())
+        .collect::<io::Result<_>>()?;
     rules.reverse();
-    rules
+    Ok(rules)
 }
 
-pub(super) fn read(dir: &Path, git: Option<&Path>) -> Option<Rules> {
+pub(super) fn read(dir: &Path, git: Option<&Path>) -> io::Result<Option<Rules>> {
     let exclude = git.map(|git| git.join("info/exclude"));
     rules(
         dir,
@@ -98,15 +101,22 @@ pub(super) fn read(dir: &Path, git: Option<&Path>) -> Option<Rules> {
 pub(crate) fn rules(
     dir: &Path,
     names: impl IntoIterator<Item = impl AsRef<Path>>,
-) -> Option<Rules> {
+) -> io::Result<Option<Rules>> {
     let mut patterns = Vec::new();
     for name in names {
-        if let Ok(Some(buf)) = crate::file::read_regular(&dir.join(name), 256 * 1024) {
+        let path = dir.join(name);
+        // Never walk a subtree with only part of its exclusion policy.
+        if let Some(buf) = crate::file::read_regular(&path, 1024 * 1024).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("cannot read ignore rules {}: {e}", path.display()),
+            )
+        })? {
             patterns.extend(gix_ignore::parse(&buf, false).map(|(pattern, _, _)| pattern));
         }
     }
-    (!patterns.is_empty()).then(|| Rules {
+    Ok((!patterns.is_empty()).then(|| Rules {
         dir: dir.into(),
         patterns,
-    })
+    }))
 }

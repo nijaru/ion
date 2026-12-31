@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{
     args, file, paths,
-    search::{Glob, Output, posix, walk},
+    search::{Glob, Output, walk},
     spec,
 };
 
@@ -61,7 +61,7 @@ impl Tool for GrepTool {
     }
 
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:grep:v3", &self.root)
+        crate::root_identity("ion-coding:grep:v4", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -151,16 +151,16 @@ fn run(
         context,
         out: Output::new(ctx.byte_budget, None, usize::MAX)?,
     };
-    let missed = walk(&workspace, &path, &ctx.cancel, |file, rel| {
-        let rel = posix(rel);
-        if glob
-            .as_ref()
-            .is_some_and(|(glob, exclude)| glob.matches(&rel) == *exclude)
-        {
-            return Ok(true);
-        }
-        match source(file, &ctx, &mut buf) {
-            Ok(true) => hits.scan(&rel, &buf, &ctx),
+    let missed = walk(
+        &workspace,
+        &path,
+        &ctx.cancel,
+        |_, rel| {
+            glob.as_ref()
+                .is_none_or(|(glob, exclude)| glob.matches(rel) != *exclude)
+        },
+        |file, rel| match source(file, &ctx, &mut buf) {
+            Ok(true) => hits.scan(rel, &buf, &ctx),
             Ok(false) => {
                 binary += 1;
                 Ok(true)
@@ -170,8 +170,8 @@ fn run(
                 skipped += 1;
                 Ok(true)
             }
-        }
-    })?;
+        },
+    )?;
     Ok(hits.out.finish_grep(binary, skipped + missed, a.offset))
 }
 

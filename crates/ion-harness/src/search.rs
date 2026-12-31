@@ -20,8 +20,9 @@ enum Walk<'a> {
 
 impl Walk<'_> {
     fn missed(&mut self) {
-        if let Self::Search(skipped) = self {
-            **skipped += 1;
+        match self {
+            Self::Search(skipped) => **skipped += 1,
+            Self::Completion { limited, .. } => *limited = true,
         }
     }
 
@@ -91,7 +92,8 @@ pub(crate) fn walk(
     workspace: &Path,
     root: &Path,
     cancel: &CancellationToken,
-    mut visit: impl FnMut(&Path, &Path) -> Result<bool, ToolError>,
+    matches: impl Fn(&Path, &str) -> bool,
+    mut visit: impl FnMut(&Path, &str) -> Result<bool, ToolError>,
 ) -> Result<usize, ToolError> {
     let mut skipped = 0;
     traverse(
@@ -99,7 +101,8 @@ pub(crate) fn walk(
         root,
         cancel,
         &mut Walk::Search(&mut skipped),
-        |path, rel, _| visit(path, rel),
+        matches,
+        |path, rel, _| visit(path, &rel),
     )?;
     Ok(skipped)
 }
@@ -164,23 +167,29 @@ fn snapshot(
         limited: false,
     };
     let mut heap = BinaryHeap::new();
-    let _ = traverse(cwd, &root, cancel, &mut mode, |_, rel, dir| {
-        let mut path = posix(rel);
-        if dir {
-            path.push('/');
-        }
-        if let Some(score) = rank(&path, &leaf) {
-            let hit = (score, path);
-            if heap.len() < limit {
-                heap.push(hit);
-            } else if let Some(mut worst) = heap.peek_mut()
-                && hit < *worst
-            {
-                *worst = hit;
+    let scan = traverse(
+        cwd,
+        &root,
+        cancel,
+        &mut mode,
+        |_, _| true,
+        |_, mut path, dir| {
+            if dir {
+                path.push('/');
             }
-        }
-        Ok(true)
-    });
+            if let Some(score) = rank(&path, &leaf) {
+                let hit = (score, path);
+                if heap.len() < limit {
+                    heap.push(hit);
+                } else if let Some(mut worst) = heap.peek_mut()
+                    && hit < *worst
+                {
+                    *worst = hit;
+                }
+            }
+            Ok(true)
+        },
+    );
     let mut files: Vec<_> = heap
         .into_iter()
         .map(|(_, path)| format!("{base}{path}"))
@@ -188,7 +197,7 @@ fn snapshot(
     files.sort_unstable();
     FileMatches {
         paths: files,
-        limited: matches!(mode, Walk::Completion { limited: true, .. }),
+        limited: scan.is_err() || matches!(mode, Walk::Completion { limited: true, .. }),
     }
 }
 
@@ -197,17 +206,21 @@ fn traverse(
     root: &Path,
     cancel: &CancellationToken,
     mode: &mut Walk,
-    mut visit: impl FnMut(&Path, &Path, bool) -> Result<bool, ToolError>,
+    matches: impl Fn(&Path, &str) -> bool,
+    mut visit: impl FnMut(&Path, String, bool) -> Result<bool, ToolError>,
 ) -> Result<(), ToolError> {
     crate::file::check_cancel(cancel)?;
     if matches!(mode, Walk::Search(_)) && root.metadata()?.is_file() {
         if let Some(name) = root.file_name() {
-            visit(root, Path::new(name), false)?;
+            let rel = posix(Path::new(name));
+            if matches(root, &rel) {
+                visit(root, rel, false)?;
+            }
         }
         return Ok(());
     }
     let root = root.canonicalize()?;
-    let mut rules = ignore::parents(workspace, &root);
+    let mut rules = ignore::parents(workspace, &root)?;
     let mut dirs = vec![enter(root.clone(), &mut rules, 0, mode, cancel)?];
     while let Some(dir) = dirs.last_mut() {
         crate::file::check_cancel(cancel)?;
@@ -224,7 +237,7 @@ fn traverse(
         if meta.is_dir() {
             if matches!(mode, Walk::Completion { .. })
                 && let Ok(rel) = path.strip_prefix(&root)
-                && !visit(&path, rel, true)?
+                && !visit(&path, posix(rel), true)?
             {
                 break;
             }
@@ -242,21 +255,30 @@ fn traverse(
             }
             continue;
         }
-        let file = if matches!(mode, Walk::Search(_)) && meta.is_symlink() {
+        let link = matches!(mode, Walk::Search(_)) && meta.is_symlink();
+        if !meta.is_file() && !link {
+            continue;
+        }
+        // Directory links are never traversed. Only a matching name can
+        // contribute a file, so other broken links cannot invalidate offsets.
+        let Ok(rel) = path.strip_prefix(&root) else {
+            continue;
+        };
+        let rel = posix(rel);
+        if !matches(&path, &rel) {
+            continue;
+        }
+        if link {
             match path.metadata() {
-                Ok(target) => target.is_file(),
+                Ok(target) if target.is_file() => {}
+                Ok(_) => continue,
                 Err(_) => {
                     mode.missed();
                     continue;
                 }
             }
-        } else {
-            meta.is_file()
-        };
-        if file
-            && let Ok(rel) = path.strip_prefix(&root)
-            && !visit(&path, rel, false)?
-        {
+        }
+        if !visit(&path, rel, false)? {
             break;
         }
     }
@@ -280,7 +302,7 @@ fn enter(
     let entries = mode.entries(&path, cancel)?.into_iter();
     let n = rules.len();
     let git = ignore::repository(&path);
-    rules.extend(ignore::read(&path, git.as_deref()));
+    rules.extend(ignore::read(&path, git.as_deref())?);
     Ok(Dir {
         start: if git.is_some() { n } else { start },
         path,
@@ -297,10 +319,16 @@ fn vanished_subtree_is_disclosed_even_at_the_result_limit() -> Result<(), ToolEr
     fs::write(root.join("a"), "")?;
     fs::create_dir(root.join("b"))?;
     let mut out = Output::new(128, Some(1), 1)?;
-    let missed = walk(root, root, &CancellationToken::new(), |_, rel| {
-        fs::remove_dir(root.join("b"))?;
-        Ok(out.push(&posix(rel)))
-    })?;
+    let missed = walk(
+        root,
+        root,
+        &CancellationToken::new(),
+        |_, _| true,
+        |_, rel| {
+            fs::remove_dir(root.join("b"))?;
+            Ok(out.push(rel))
+        },
+    )?;
     assert_eq!(missed, 1);
     assert!(
         out.finish_search("empty", missed)
@@ -611,6 +639,7 @@ impl Output {
         };
         self.footer(note);
         ToolOutput {
+            evidence: ion_session::ToolEvidence::incomplete_search(),
             truncated: true,
             ..crate::text(self.text)
         }

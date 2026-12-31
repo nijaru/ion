@@ -164,6 +164,63 @@ async fn scoped_completion_and_grep_share_workspace_exclusions() {
 }
 
 #[tokio::test]
+async fn incomplete_search_survives_grouping_and_disclosure() {
+    for mode in ["--inline", "--fullscreen"] {
+        let sock = listen().await;
+        let cli = Cli::new();
+        save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+        fs::create_dir_all(cli.path().join("src/blocked/.ignore")).unwrap();
+        fs::write(cli.path().join("src/blocked/hidden.rs"), "needle").unwrap();
+        fs::write(cli.path().join("src/public.rs"), "needle").unwrap();
+        let mut tty = Pty::sized(
+            &mut cli.cmd([mode, "--no-session", "--tools", "+grep,+find"]),
+            None,
+            72,
+            14,
+        );
+        tty.ready().await;
+        tty.send("inspect files\r").await;
+        let (mut conn, _) = request(&sock).await;
+        tty.send("draft buffer").await;
+        let calls = [
+            json!({"index":0,"id":"other","function":{"name":"find","arguments":json!({"path":"src/public.rs","pattern":"*.rs"}).to_string()}}),
+            json!({"index":1,"id":"search","function":{"name":"grep","arguments":json!({"path":"src","pattern":"needle"}).to_string()}}),
+        ];
+        respond(
+            &mut conn,
+            &[
+                json!({"choices":[{"index":0,"delta":{"tool_calls":calls}}]}),
+                json!({"choices":[{"index":0,"finish_reason":"tool_calls"}]}),
+            ],
+        )
+        .await;
+        let (mut conn, req) = request(&sock).await;
+        let messages = req["messages"].as_array().unwrap();
+        let result = messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(
+            result.starts_with("public.rs:1:needle\n[Search incomplete"),
+            "{result}"
+        );
+        assert!(!result.contains("hidden") && !result.contains("next_offset"));
+        say(&mut conn, "done").await;
+        tty.until_idle("done").await;
+        let collapsed = |s: &str| {
+            s.contains("1 incomplete")
+                && s.contains("Grep needle in src · incomplete")
+                && s.contains("draft buffer")
+        };
+        let frame = tty.parser.screen().contents();
+        assert!(collapsed(&frame), "{frame}");
+        tty.send("\x0f").await;
+        tty.until_visible("Search incomplete").await;
+        tty.send("\x0f").await;
+        tty.until_frame("restored search warning", collapsed).await;
+        tty.send("\x15/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
 async fn grep_shows_the_full_diagnostic_inside_a_generated_line() {
     let sock = listen().await;
     let cli = Cli::new();

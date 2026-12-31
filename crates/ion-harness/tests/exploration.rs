@@ -21,6 +21,80 @@ fn ctx(cwd: &Path, cap: usize) -> ToolContext {
     ToolContext::new(cwd.to_owned(), CancellationToken::new(), cap)
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn only_matching_broken_links_invalidate_search_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    for name in ["b.rs", "c.rs"] {
+        fs::write(cwd.join(name), "needle").unwrap();
+    }
+    for (tool, mut args) in [
+        (
+            &FindTool::default() as &dyn Tool,
+            json!({"pattern":"*.rs","limit":1}),
+        ),
+        (
+            &GrepTool::default(),
+            json!({"pattern":"needle","glob":"*.rs","limit":1}),
+        ),
+    ] {
+        std::os::unix::fs::symlink("missing", cwd.join("a-link")).unwrap();
+        let out = tool.execute(args.clone(), ctx(cwd, 1024)).await.unwrap();
+        assert!(out.evidence.is_empty());
+        assert!(
+            out.model_view.contains("next_offset=1"),
+            "{}",
+            out.model_view
+        );
+        args["offset"] = json!(1);
+        let out = tool.execute(args.clone(), ctx(cwd, 1024)).await.unwrap();
+        assert!(out.model_view.starts_with("c.rs") && !out.truncated);
+
+        fs::rename(cwd.join("a-link"), cwd.join("a.rs")).unwrap();
+        args["offset"] = json!(0);
+        let out = tool.execute(args, ctx(cwd, 1024)).await.unwrap();
+        fs::remove_file(cwd.join("a.rs")).unwrap();
+        assert!(out.evidence.search_incomplete());
+        assert!(out.model_view.contains("Search incomplete"));
+        assert!(!out.model_view.contains("next_offset"));
+    }
+}
+
+#[tokio::test]
+async fn large_ignore_rules_apply_or_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    fs::create_dir_all(cwd.join("src/generated")).unwrap();
+    fs::write(cwd.join("src/generated/hidden.rs"), "needle").unwrap();
+    fs::write(cwd.join("src/visible.rs"), "needle").unwrap();
+    let rules = cwd.join(".gitignore");
+    for (tool, args) in [
+        (
+            &FindTool::default() as &dyn Tool,
+            json!({"pattern":"*.rs","path":"src"}),
+        ),
+        (
+            &GrepTool::default(),
+            json!({"pattern":"needle","glob":"*.rs","path":"src"}),
+        ),
+    ] {
+        fs::write(&rules, format!("{}generated/\n", "# empty\n".repeat(33000))).unwrap();
+        let out = tool.execute(args.clone(), ctx(cwd, 1024)).await.unwrap();
+        assert!(
+            out.model_view.starts_with("visible.rs"),
+            "{}",
+            out.model_view
+        );
+        assert!(!out.model_view.contains("hidden") && !out.truncated);
+        fs::write(&rules, vec![b'#'; 1024 * 1024 + 1]).unwrap();
+        let err = tool.execute(args, ctx(cwd, 1024)).await.unwrap_err();
+        assert!(err.to_string().contains(".gitignore"), "{err}");
+        let files = ion_harness::workspace_files(cwd, "src/", &CancellationToken::new());
+        assert!(files.limited && files.paths.is_empty());
+    }
+}
+
 #[tokio::test]
 async fn search_resets_repo_rules_and_scans_non_utf8_lines() {
     let dir = tempfile::tempdir().unwrap();

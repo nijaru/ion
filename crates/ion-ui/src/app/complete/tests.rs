@@ -660,7 +660,7 @@ fn incomplete_file_scan_discloses_the_limit_and_still_owns_enter() {
     );
     let layout = app.dock_layout();
     let frame = app.frame(&layout);
-    assert!(row(&frame, 22).contains("Search limit reached (64,000 entries)"));
+    assert!(row(&frame, 22).contains("Search incomplete. Try @dir/"));
     app.step(TermEvent::Key(Key::Enter), None).unwrap();
     assert_eq!(app.next_action(), None);
     assert_eq!(app.ui.composer.text(), "@z");

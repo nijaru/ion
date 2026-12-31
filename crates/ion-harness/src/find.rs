@@ -42,7 +42,7 @@ impl Tool for FindTool {
     }
 
     fn execution_identity(&self) -> String {
-        crate::root_identity("ion-coding:find:v3", &self.root)
+        crate::root_identity("ion-coding:find:v4", &self.root)
     }
 
     fn spec(&self) -> ToolSpec {
@@ -82,21 +82,25 @@ impl Tool for FindTool {
                     .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
                 let mut out = Output::new(ctx.byte_budget, a.limit, 1000)?;
                 let mut skip = a.offset;
-                let skipped = walk(&workspace, &path, &ctx.cancel, |file, rel| {
-                    let name = posix(rel);
-                    let matched = match &base {
+                let skipped = walk(
+                    &workspace,
+                    &path,
+                    &ctx.cancel,
+                    |file, rel| match &base {
                         Some(base) => {
                             glob.matches(&posix(file))
                                 || (file != path && glob.matches(&posix(&base.join(rel))))
                         }
-                        None => glob.matches(&name),
-                    };
-                    if matched && skip > 0 {
-                        skip -= 1;
-                        return Ok(true);
-                    }
-                    Ok(!matched || out.result(&name))
-                })?;
+                        None => glob.matches(rel),
+                    },
+                    |_, name| {
+                        if skip > 0 {
+                            skip -= 1;
+                            return Ok(true);
+                        }
+                        Ok(out.result(name))
+                    },
+                )?;
                 Ok(out.finish_page("(no files found)", skipped, a.offset))
             })
             .await

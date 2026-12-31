@@ -143,7 +143,9 @@ By default, Ion groups tool calls and hides inline diffs. Press `Ctrl+O` to
 inspect tool output or `/changes` to review a recorded edit. Turn on
 **Inline diffs** in `/settings` for persistent edit and write previews.
 An edit shows a diff. A write shows the text published at the time, up to
-256 KiB, even if the file has changed since.
+256 KiB, even if the file has changed since. Both tools replace each file
+atomically. If two names are hard links to the same file, changing one
+leaves the other pointing to the original contents.
 Filter settings by name or type `tools`, `display`, `status`, or `context` to
 see a whole section.
 
@@ -174,6 +176,10 @@ or when nothing matches. Press `Esc` first to send a literal reference.
 File completion, `find` and `grep` respect repository ignore rules. Type a
 directory explicitly (for example, `@build/`) to search inside it or to narrow
 a completion scan that reached the 64,000-entry limit.
+If an ignore file can't be read or exceeds 1 MiB, Ion skips the affected
+subtree or reports an error if the rules apply to the search root.
+An **incomplete** search may have missed matches and has no reliable
+continuation offset. Press `Ctrl+O` to inspect the result.
 The completion trigger isn't part of the path. If the filename itself starts with
 `@`, Ion inserts `./@types/index.d.ts` to distinguish it from `types/index.d.ts`.
 
