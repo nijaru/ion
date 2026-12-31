@@ -130,7 +130,7 @@ pub(super) fn joined(
     end: Result<ion_agent::TurnSummary, RuntimeError>,
 ) -> Result<(), TuiError> {
     let warning = match end {
-        Ok(end) if end.outcome == ion_session::TurnOutcome::Completed => return Ok(()),
+        Ok(end) if end.succeeded() => return Ok(()),
         Ok(_) => None,
         Err(err @ RuntimeError::Tool(ToolError::Cleanup(_))) => Some(err.to_string()),
         Err(err) => return Err(err.into()),

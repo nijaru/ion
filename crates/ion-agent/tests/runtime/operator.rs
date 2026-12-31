@@ -96,7 +96,10 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
     );
     assert_eq!(h.rev().unwrap(), rev);
     let run = s.resume(proof, Default::default()).await.unwrap().unwrap();
-    assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Completed);
+    let end = run.wait().await.unwrap();
+    assert_eq!(end.outcome, TurnOutcome::Completed);
+    assert_eq!(end.operator_status, Some(ToolStatus::Unknown));
+    assert!(!end.succeeded());
     assert!(h.unfinished_turn().unwrap().is_none());
     assert!(h.page(rev, 16).unwrap().iter().any(|r| matches!(
         r.entry,
@@ -108,6 +111,7 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
     s.close().await.unwrap();
 
     let s = approved.open_existing(&path).await.unwrap();
+    assert_eq!(s.wait(end.turn).await.unwrap(), end);
     s.prompt("continue").await.unwrap();
     let requests = script.requests();
     let text = requests[0].messages[0].parts[0].text().unwrap();
@@ -175,6 +179,49 @@ async fn memory_artifact_eviction_is_distinct_from_end_of_capture() {
     );
     assert!(matches!(s.artifact_slice(spans[0].id.clone(), 0, 8).await,
         Err(ion_agent::RuntimeError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound && e.to_string().contains("evicted")));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_an_operator_failure_invalidates_dependents_not_a_repaired_tool_error() {
+    let gate = Arc::new(Notify::new());
+    let tool = fn_tool(spec(), {
+        let gate = gate.clone();
+        move |_: Value, _| {
+            let gate = gate.clone();
+            async move {
+                gate.notified().await;
+                Err(ion_agent::ToolError::Failed("failed".into()))
+            }
+        }
+    });
+    let script = Arc::new(ScriptedProvider::new([
+        super::calls(vec![super::call("a", "fixture", json!({}))]),
+        say("repaired"),
+        say("next"),
+    ]));
+    let rt = Runtime::builder(script.clone(), model())
+        .tools(vec![Arc::new(tool)])
+        .build()
+        .unwrap();
+    let s = rt.open_memory().await.unwrap();
+    let operator = s.run_tool(call()).await.unwrap();
+    let dependent = s.follow_up(super::input("do not send"));
+    gate.notify_one();
+    let end = operator.wait().await.unwrap();
+    assert_eq!(end.operator_status, Some(ToolStatus::Error));
+    assert!(!end.succeeded());
+    assert!(matches!(
+        dependent.await,
+        Err(ion_agent::RuntimeError::AdmissionCancelled)
+    ));
+    let repair = s.submit(super::input("repair")).await.unwrap();
+    let next = s.follow_up(super::input("next task"));
+    gate.notify_one();
+    assert!(repair.wait().await.unwrap().succeeded());
+    assert_eq!(next.await.unwrap().wait().await.unwrap().text, "next");
+    assert_eq!(script.requests().len(), 3);
+    assert_eq!(s.wait(end.turn).await.unwrap(), end);
     s.close().await.unwrap();
 }
 

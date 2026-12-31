@@ -815,7 +815,10 @@ pub(super) fn visit_turn_output(
     let mut stmt = db
         .prepare_cached(
             "SELECT seq, body FROM entries
-             WHERE turn = ?1 AND kind IN ('assistant_committed', 'agent_setup_failed', 'agent_interrupted', 'model_aborted', 'final_reply', 'turn_ended')
+             WHERE turn = ?1 AND (
+                 kind IN ('assistant_committed', 'agent_setup_failed', 'agent_interrupted', 'model_aborted', 'final_reply', 'turn_ended', 'operator_started')
+                 OR (kind = 'tool_result' AND EXISTS (SELECT 1 FROM entries WHERE turn = ?1 AND kind = 'operator_started'))
+             )
              AND EXISTS (SELECT 1 FROM entries WHERE turn = ?1 AND kind = 'turn_ended')
              ORDER BY seq",
         )

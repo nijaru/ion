@@ -70,9 +70,10 @@ Stopping restores unsent steering and follow-ups above your draft immediately.
 recall it with `Alt+↑`. While `Stopping` shows elapsed time, you can edit
 but not send. `Finishing…` means the turn settled but the task hasn't
 returned yet. During that interval, `Alt+Enter` still depends on success:
-if the task stops or fails, Ion restores the follow-up for editing. With
-no queued prompts, ordinary `Enter` can start a separate retry once the
-task returns. Idle shortcuts stay disabled until then.
+if the task stops or fails, Ion restores the follow-up for editing. This
+includes `!` and `!!` commands that exit unsuccessfully or have an unknown
+outcome. With no queued prompts, ordinary `Enter` can start a separate retry
+once the task returns. Idle shortcuts stay disabled until then.
 
 If a bracketed paste stalls, wait for `Receiving paste…` and press `Ctrl+C`
 to discard it. This doesn't stop a running turn. Ion also discards pastes

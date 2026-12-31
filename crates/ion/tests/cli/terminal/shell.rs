@@ -447,6 +447,67 @@ raise AssertionError("command inherited another child")
 }
 
 #[tokio::test]
+async fn shell_follow_ups_require_a_successful_exit_even_for_private_commands() {
+    for prefix in ["!", "!!"] {
+        for code in [1, 0] {
+            let sock = listen().await;
+            let cli = Cli::new();
+            save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
+            let mut tty = Pty::open(&mut cli.cmd(["--session", "shell.db"]));
+            tty.ready().await;
+            let command = format!(
+                "{prefix}mkfifo gate; exec 3<>gate; echo RE'ADY'; read line <&3; echo RESULT; exit {code}\r"
+            );
+            tty.send(&command).await;
+            tty.until_visible("READY").await;
+            tty.send("next task\x1b[13;3uprivate draft").await;
+            tty.until_frame("queued behind Bash", |frame| {
+                frame.contains("1 queued") && frame.contains("private draft")
+            })
+            .await;
+            // The shell opened its reader before READY. Fail rather than
+            // blocking the test indefinitely if it has since exited.
+            let gate = rustix::fs::open(
+                cli.path().join("gate"),
+                OFlags::WRONLY | OFlags::NONBLOCK,
+                rustix::fs::Mode::empty(),
+            )
+            .unwrap();
+            File::from(gate).write_all(b"go\n").unwrap();
+            if code == 0 {
+                let (mut conn, req) = request(&sock).await;
+                let messages = req["messages"].to_string();
+                assert!(messages.contains("next task") && !messages.contains("private draft"));
+                assert_eq!(messages.contains("RESULT"), prefix == "!");
+                say(&mut conn, "finished").await;
+                tty.until_idle("finished").await;
+            } else {
+                tokio::select! {
+                    _ = tty.until_frame("failed prerequisite", |frame| {
+                        frame.contains("Queued prompt restored") && frame.contains("next task") && frame.contains("private draft")
+                    }) => (),
+                    (_, req) = request(&sock) => panic!("sent after failed command: {}", req["messages"]),
+                }
+            }
+            assert!(tty.parser.screen().contents().contains("private draft"));
+            tty.send("\x03/quit\r").await;
+            tty.done().await;
+            let history = SqliteHistory::open(cli.path().join("shell.db")).unwrap();
+            let rows = history.page(Seq(0), 32).unwrap();
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| matches!(r.entry, Entry::TurnStarted { .. }))
+                    .count(),
+                usize::from(code == 0)
+            );
+            assert!(rows.iter().any(|r| {
+                matches!(r.entry, Entry::ToolResult { status, .. } if status.is_error() == (code != 0))
+            }));
+        }
+    }
+}
+
+#[tokio::test]
 async fn short_pane_keeps_the_stop_result_and_editable_draft() {
     for mode in ["--fullscreen", "--inline"] {
         let cli = Cli::new();

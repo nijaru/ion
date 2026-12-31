@@ -310,7 +310,7 @@ impl SqliteJournal {
         Ok(())
     }
 
-    /// Visit the assistant output and settlement of one completed turn.
+    /// Visit the assistant or operator output and settlement of one completed turn.
     pub fn visit_turn_output(
         &self,
         turn: crate::TurnId,

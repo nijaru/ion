@@ -98,7 +98,7 @@ impl MemJournal {
         Ok(journal)
     }
 
-    /// Visit the assistant output and settlement of one completed turn.
+    /// Visit the assistant or operator output and settlement of one completed turn.
     pub fn visit_turn_output(
         &self,
         turn: TurnId,
@@ -118,15 +118,17 @@ impl MemJournal {
                 )
             })
             .ok_or_else(|| storage("missing settled turn start"))?;
+        let operator = matches!(self.records[start].entry, Entry::OperatorStarted { .. });
         for rec in &self.records[start..end] {
             if matches!(
                 rec.entry,
-                Entry::AssistantCommitted { .. }
+                Entry::OperatorStarted { .. }
+                    | Entry::AssistantCommitted { .. }
                     | Entry::AgentSetupFailed { .. }
                     | Entry::AgentInterrupted { .. }
                     | Entry::ModelAborted { .. }
                     | Entry::TurnEnded { .. }
-            ) || matches!(&rec.entry, Entry::ToolResult { evidence, .. } if evidence.reply().is_some())
+            ) || matches!(&rec.entry, Entry::ToolResult { evidence, .. } if operator || evidence.reply().is_some())
             {
                 visit(rec);
             }

@@ -1,12 +1,14 @@
 //! Logical runs span physical turns but settle only after host work joins.
 use ion_ai::Usage;
-use ion_session::{Entry, PromptOrigin, Record, Seq, TurnId, TurnOutcome};
+use ion_session::{Entry, PromptOrigin, Record, Seq, ToolStatus, TurnId, TurnOutcome};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnSummary {
     pub turn: TurnId,
     pub rev: Seq,
     pub outcome: TurnOutcome,
+    /// The result of an explicit operator command, never an intermediate model tool.
+    pub operator_status: Option<ToolStatus>,
     pub agent_error: Option<ion_session::AgentErrorKind>,
     pub text: String,
     /// UTF-8 byte offset of the last assistant message, if it did not call tools.
@@ -17,6 +19,13 @@ pub struct TurnSummary {
 }
 
 impl TurnSummary {
+    /// Completing an operator turn means the observation is durable. Only a
+    /// confirmed success can release work that depends on the command.
+    pub fn succeeded(&self) -> bool {
+        self.outcome == TurnOutcome::Completed
+            && matches!(self.operator_status, None | Some(ToolStatus::Ok))
+    }
+
     /// The answer alone, without narration from earlier tool rounds.
     /// Check the turn outcome separately: the answer may be incomplete.
     pub fn final_text(&self) -> Option<&str> {
@@ -30,6 +39,7 @@ impl TurnSummary {
 /// Each TurnEnded returns the summary and resets the accumulator.
 #[derive(Default)]
 pub struct Output {
+    operator_status: Option<ToolStatus>,
     agent_error: Option<ion_session::AgentErrorKind>,
     text: String,
     answer_start: Option<usize>,
@@ -72,8 +82,19 @@ impl Output {
                 }
                 None
             }
-            Entry::ToolResult { evidence, .. } if self.reply.is_none() => {
-                self.reply = evidence.reply().cloned();
+            Entry::OperatorStarted { .. } => {
+                self.operator_status = Some(ToolStatus::Unknown);
+                None
+            }
+            Entry::ToolResult {
+                evidence, status, ..
+            } => {
+                if self.operator_status.is_some() {
+                    self.operator_status = Some(*status);
+                }
+                if self.reply.is_none() {
+                    self.reply = evidence.reply().cloned();
+                }
                 None
             }
             // A corrective attempt supersedes the prior batch even if it
@@ -88,6 +109,7 @@ impl Output {
                 None
             }
             Entry::TurnEnded { turn, outcome, .. } => Some(TurnSummary {
+                operator_status: self.operator_status.take(),
                 agent_error: self.agent_error.take(),
                 turn: *turn,
                 rev: rec.seq,
@@ -201,7 +223,7 @@ impl Lifecycle {
                 } else {
                     if let Some(run) = active {
                         run.phase = Phase::Ended {
-                            completed: ended.outcome == TurnOutcome::Completed,
+                            completed: ended.succeeded(),
                         };
                     }
                     changes.push(Change::End(ended));
@@ -393,6 +415,7 @@ mod tests {
                 changes,
                 [Change::Continue {
                     ended: TurnSummary {
+                        operator_status: None,
                         agent_error: None,
                         turn: TurnId(id),
                         rev: Seq(1),
@@ -479,6 +502,7 @@ mod tests {
                 entry: end(7, TurnOutcome::Stopped)
             }]),
             [Change::End(TurnSummary {
+                operator_status: None,
                 agent_error: None,
                 turn: TurnId(7),
                 rev: Seq(9),

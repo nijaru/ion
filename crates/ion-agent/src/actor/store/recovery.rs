@@ -895,6 +895,7 @@ async fn lost_settlement_ack_returns_saved_answer_without_repeating_effects() {
         ]
     ));
     let expected = TurnSummary {
+        operator_status: None,
         agent_error: None,
         turn: old.turn(),
         rev: records.last().unwrap().seq,
