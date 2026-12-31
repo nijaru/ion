@@ -240,7 +240,7 @@ async fn accepted_model_with_a_save_warning_is_not_a_rejected_target() {
             &self,
             session: &Session,
             target: &crate::Destination,
-        ) -> Result<crate::ModelSwitch, String> {
+        ) -> Result<crate::ProfileChange, String> {
             let mut model = session.settings().await.unwrap().model;
             model.model = ModelId(target.id.clone());
             session
@@ -253,7 +253,7 @@ async fn accepted_model_with_a_save_warning_is_not_a_rejected_target() {
                 )
                 .await
                 .unwrap();
-            Ok(crate::ModelSwitch {
+            Ok(crate::ProfileChange {
                 meta: Default::default(),
                 warnings: vec!["preferences not saved".into()],
             })
@@ -1904,7 +1904,7 @@ async fn acp_command_or_bridge_edit_on_disk_blocks_stale_model_switch() {
             &self,
             _session: &Session,
             _target: &crate::Destination,
-        ) -> Result<crate::ModelSwitch, String> {
+        ) -> Result<crate::ProfileChange, String> {
             panic!("switch_model must not run after ACP owner identity changed on disk");
         }
     }
@@ -1973,6 +1973,35 @@ async fn acp_command_or_bridge_edit_on_disk_blocks_stale_model_switch() {
         Outcome::Review
     ));
     s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn accepted_reload_with_a_cleanup_warning_is_not_a_rejected_target() {
+    struct Host;
+    impl TuiHost for Host {
+        async fn reload(&self, _: &Session) -> Result<crate::ProfileChange, String> {
+            Ok(crate::ProfileChange {
+                meta: crate::ModelMeta {
+                    context_window: Some(42_000),
+                    ..Default::default()
+                },
+                warnings: vec!["fixture retirement failure".into()],
+            })
+        }
+    }
+    let session = test_session().await;
+    let mut app = TuiApp::new(80, 24);
+    let outcome = host_action(&session, &Host, &mut app, Action::Reload).await;
+    assert_eq!(app.session.snapshot.meta.context_window, Some(42_000));
+    assert!(
+        app.session
+            .warning
+            .as_deref()
+            .unwrap()
+            .contains("fixture retirement failure")
+    );
+    assert!(matches!(outcome, Outcome::Handled));
+    session.close().await.unwrap();
 }
 
 #[tokio::test]

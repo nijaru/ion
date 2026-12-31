@@ -352,7 +352,7 @@ async fn apply(
             if app.busy() {
                 return Err("Reload when the session is idle".into());
             }
-            let reload = host.reload(session).await?;
+            let mut reload = host.reload(session).await?;
             app.attach_tools(session, host);
             let mut prefs = host.ui_prefs();
             let settings = session.settings().await.map_err(notice)?;
@@ -362,14 +362,16 @@ async fn apply(
             apply_model(app, settings, reload.meta);
             app.session.snapshot.refresh = true;
             app.invalidate_resources();
-            let history = app.sync_input_history(host).await;
+            if let Err(warning) = app.sync_input_history(host).await {
+                reload.warnings.push(warning.into());
+            }
             app.refresh_workspace(host, session).await;
-            reload
-                .retired
-                .map_err(|err| format!("Reloaded; could not retire old MCP resources: {err}"))?;
-            history.map_err(|err| format!("Reloaded; {err}"))?;
-            app.session.warning = None;
-            app.ui.status = Some("Reloaded configuration and resources".into());
+            if reload.warnings.is_empty() {
+                app.session.warning = None;
+                app.ui.status = Some("Reloaded configuration and resources".into());
+            } else {
+                app.action_failed(format!("Reloaded; {}", reload.warnings.join("; ")));
+            }
         }
         Action::SetSearch(settings) => {
             let result = host.set_search(session, settings).await;
@@ -548,9 +550,10 @@ async fn select_model(
     let settings = session.settings().await.map_err(notice)?;
     rebind_model(app, settings, selected.meta);
     // Preference or cleanup warnings do not roll back the accepted target.
-    match selected.check(&id) {
-        Ok(()) => app.ui.status = Some(model_status(&id, fast)),
-        Err(warning) => app.action_failed(warning),
+    if let Some(warning) = selected.switch_warning(&id) {
+        app.action_failed(warning);
+    } else {
+        app.ui.status = Some(model_status(&id, fast));
     }
     Ok(())
 }

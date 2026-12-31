@@ -13,8 +13,8 @@ use ion_harness::{SessionTarget, routes::ModelMeta};
 use ion_harness::{auth::CODEX_PROVIDER_ID, config::ConfigError};
 use ion_tui::PickerRow;
 use ion_ui::{
-    ForkTarget, ModelCatalog, ModelSwitch, SessionRows, SkillCommand, Task, TreeSource, TreeTarget,
-    TuiHost, UiPrefs,
+    ForkTarget, ModelCatalog, ProfileChange, SessionRows, SkillCommand, Task, TreeSource,
+    TreeTarget, TuiHost, UiPrefs,
 };
 
 use crate::{
@@ -321,7 +321,7 @@ impl TuiHost for Host<'_> {
         })
     }
 
-    async fn reload(&self, session: &Session) -> std::result::Result<ion_ui::Reload, String> {
+    async fn reload(&self, session: &Session) -> std::result::Result<ProfileChange, String> {
         self.reload_resources(session).await
     }
 
@@ -481,7 +481,7 @@ impl TuiHost for Host<'_> {
         &self,
         session: &Session,
         target: &ion_ui::Destination,
-    ) -> std::result::Result<ModelSwitch, String> {
+    ) -> std::result::Result<ProfileChange, String> {
         self.switch_route(session, target)
             .await
             .map(|(selected, _)| selected)

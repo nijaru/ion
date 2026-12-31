@@ -86,12 +86,6 @@ pub use ion_session::sqlite::HistoryBinding as TreeSource;
 pub(super) mod task;
 pub use task::Task;
 
-pub struct Reload {
-    pub meta: ModelMeta,
-    /// Failure to retire old resources does not undo an accepted profile.
-    pub retired: Result<(), String>,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ModelSave {
     #[default]
@@ -126,22 +120,17 @@ pub enum AgentChange {
     Disable,
 }
 
-pub struct ModelSwitch {
+/// The session accepted a model or profile change. Persistence and cleanup
+/// warnings do not invalidate the new settings or reject buffered input.
+pub struct ProfileChange {
     pub meta: ModelMeta,
-    /// Failures after the session accepted the switch do not undo it.
     pub warnings: Vec<String>,
 }
 
-impl ModelSwitch {
-    pub fn check(self, id: &str) -> Result<(), String> {
-        if self.warnings.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "Switched to {id}, but {}",
-                self.warnings.join("; ")
-            ))
-        }
+impl ProfileChange {
+    pub fn switch_warning(&self, id: &str) -> Option<String> {
+        (!self.warnings.is_empty())
+            .then(|| format!("Switched to {id}, but {}", self.warnings.join("; ")))
     }
 
     /// Install a prepared selection without reapplying model defaults.
@@ -399,7 +388,7 @@ pub trait TuiHost: Sized {
         Err("Logout is unavailable".into())
     }
 
-    async fn reload(&self, _session: &Session) -> Result<Reload, String> {
+    async fn reload(&self, _session: &Session) -> Result<ProfileChange, String> {
         Err("Resource reload is unavailable".into())
     }
 
@@ -489,7 +478,7 @@ pub trait TuiHost: Sized {
         &self,
         session: &Session,
         target: &Destination,
-    ) -> Result<ModelSwitch, String> {
+    ) -> Result<ProfileChange, String> {
         let ModelOptions { effort, fast, .. } = target.options;
         if target.owner.is_some() {
             return Err("This host only supports native models".into());
@@ -501,7 +490,7 @@ pub trait TuiHost: Sized {
         let meta = self.model_meta(&route.1);
         let backend = ion_agent::ExecutionBackend::Model(route.0);
         let effort = meta.resolve_effort(&backend, effort)?;
-        ModelSwitch::apply_resolved(session, (backend, route.1), meta, effort, None).await
+        ProfileChange::apply_resolved(session, (backend, route.1), meta, effort, None).await
     }
 
     /// Toggle the startup pin against the displayed config, without switching sessions.

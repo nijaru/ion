@@ -3,16 +3,22 @@ use std::sync::Arc;
 use ion_agent::{RuntimeError, Session, ToolCatalog, ToolError, ToolUpdate};
 use ion_harness::{
     config::{Config, ConfigError},
-    mcp::McpConfig,
+    mcp::{McpConfig, McpManager},
     resources::Resources,
     routes::ModelBinding,
 };
+
+use ion_ui::ProfileChange;
 
 use super::Host;
 use crate::setup::{
     peer,
     prepare::{Request, Selection},
 };
+
+pub(super) async fn close_manager(manager: Arc<McpManager>) -> Result<(), ToolError> {
+    manager.close().await
+}
 
 impl Host<'_> {
     pub(super) fn accepted_setup(&self) -> crate::setup::Setup {
@@ -159,16 +165,15 @@ impl Host<'_> {
     pub(super) async fn reload_resources(
         &self,
         session: &Session,
-    ) -> Result<ion_ui::Reload, String> {
-        self.reload_with(session, |next, accepted| self.retire(next, accepted))
-            .await
+    ) -> Result<ProfileChange, String> {
+        self.reload_with(session, close_manager).await
     }
 
     pub(super) async fn reload_with(
         &self,
         session: &Session,
-        retire: impl AsyncFnOnce(Resources, bool) -> Result<(), ToolError>,
-    ) -> Result<ion_ui::Reload, String> {
+        close: impl AsyncFnOnce(Arc<McpManager>) -> Result<(), ToolError>,
+    ) -> Result<ProfileChange, String> {
         let settings = session.settings().await.map_err(|err| err.to_string())?;
         let cfg = self.load_config().map_err(|err| err.to_string())?;
         let model = &settings.model;
@@ -230,20 +235,13 @@ impl Host<'_> {
             self.workspace.replace(workspace);
             self.tuning.replace(setup.opts.tuning);
             self.prefs.set(super::prefs(&setup.cfg));
-            Ok::<_, String>(())
+            Ok(ProfileChange {
+                meta,
+                warnings: Vec::new(),
+            })
         }
         .await;
-        let retired = retire(next, out.is_ok()).await;
-        match (out, retired) {
-            (Ok(()), retired) => Ok(ion_ui::Reload {
-                meta,
-                retired: retired.map_err(|err| err.to_string()),
-            }),
-            (Err(err), Ok(())) => Err(err),
-            (Err(err), Err(cleanup)) => Err(format!(
-                "{err}; could not close unused MCP resources: {cleanup}"
-            )),
-        }
+        self.finish_change(next, out, close).await
     }
 
     pub(super) fn load_mcp(&self) -> Result<McpConfig, ion_harness::mcp::McpConfigError> {
@@ -260,7 +258,7 @@ impl Host<'_> {
         cfg: Config,
         model: &ion_ai::ModelRef,
         search: ion_harness::SearchModels,
-    ) -> Result<(Option<ToolUpdate>, Resources), RuntimeError> {
+    ) -> Result<(ToolUpdate, Resources), RuntimeError> {
         let next = self.scope.borrow().switch_model(cfg, search);
         let mut setup = self.setup.clone();
         setup.model = model.clone();
@@ -272,18 +270,34 @@ impl Host<'_> {
                 overlay.push(setup.subagent())
             }
             let update = self.search_update(&next.cfg, &next.web, overlay)?;
-            return Ok((Some(update), next));
+            return Ok((update, next));
         }
         setup.env = next.env.clone();
         let update = setup.harness(next.mcp().as_ref(), &next.web)?.into_update();
-        Ok((Some(update), next))
+        Ok((update, next))
     }
 
-    pub(super) async fn retire(&self, next: Resources, accepted: bool) -> Result<(), ToolError> {
-        let old = self.scope.borrow_mut().finish(next, accepted);
-        if let Some(old) = old {
-            old.close().await?;
+    pub(super) async fn finish_change(
+        &self,
+        next: Resources,
+        mut result: Result<ProfileChange, String>,
+        close: impl AsyncFnOnce(Arc<McpManager>) -> Result<(), ToolError>,
+    ) -> Result<ProfileChange, String> {
+        // Publish the accepted scope synchronously before yielding to cleanup.
+        // A reused manager is still live and must never be closed here.
+        let obsolete = self.scope.borrow_mut().finish(next, result.is_ok());
+        if let Some(manager) = obsolete
+            && let Err(err) = close(manager).await
+        {
+            match &mut result {
+                Ok(change) => change
+                    .warnings
+                    .push(format!("could not retire old MCP resources: {err}")),
+                Err(reason) => {
+                    reason.push_str(&format!("; could not close unused MCP resources: {err}"))
+                }
+            }
         }
-        Ok(())
+        result
     }
 }

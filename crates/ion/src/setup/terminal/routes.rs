@@ -12,7 +12,7 @@ use ion_agent::Session;
 use ion_ai::{Effort, ModelRef};
 use ion_harness::config::{AcpProvider, Config, Credentials, Route};
 use ion_harness::routes::{ModelBinding, ModelMeta, check_effort};
-use ion_ui::{ModelSave, ModelSwitch};
+use ion_ui::{ModelSave, ProfileChange};
 
 struct Picked {
     resolved: Resolved,
@@ -297,7 +297,7 @@ impl Host<'_> {
         &self,
         session: &Session,
         target: &ion_ui::Destination,
-    ) -> std::result::Result<(ModelSwitch, Option<String>), String> {
+    ) -> std::result::Result<(ProfileChange, Option<String>), String> {
         let id = &target.id;
         let options = target.options;
         let save = options.save;
@@ -321,22 +321,17 @@ impl Host<'_> {
             .prepare_tools(session, resolved.cfg, &resolved.model, resolved.search)
             .map_err(|e| e.to_string())?;
         let meta = resolved.meta;
-        let selected = ModelSwitch::apply_resolved(
+        let selected = ProfileChange::apply_resolved(
             session,
             (resolved.backend, resolved.model),
             meta,
             resolved.effort,
-            tools,
+            Some(tools),
         )
         .await;
-        let retired = self
-            .retire(next, selected.is_ok())
-            .await
-            .map_err(|e| e.to_string());
-        let mut selected = selected.map_err(|err| match &retired {
-            Ok(()) => err,
-            Err(cleanup) => format!("{err}; closing unused tools: {cleanup}"),
-        })?;
+        let mut selected = self
+            .finish_change(next, selected, super::tools::close_manager)
+            .await?;
         if let Some(choice) = persist {
             let remembered = self.remember_choice(choice, id, options, meta);
             match remembered {
@@ -362,11 +357,6 @@ impl Host<'_> {
                         .push(format!("could not save {what}: {err}"));
                 }
             }
-        }
-        if let Err(err) = retired {
-            selected
-                .warnings
-                .push(format!("could not retire old tools: {err}"));
         }
         Ok((selected, env))
     }

@@ -126,12 +126,14 @@ impl Host<'_> {
                         },
                     },
                 )
-                .await
-                .and_then(|(selected, env)| selected.check(&id).map(|()| env));
+                .await;
             match switched {
                 Err(err) => msg = format!("{msg} · {err}"),
-                Ok(env) => {
-                    msg = format!("{msg} · selected {id}");
+                Ok((selected, env)) => {
+                    let notice = selected
+                        .switch_warning(&id)
+                        .unwrap_or_else(|| format!("selected {id}"));
+                    msg = format!("{msg} · {notice}");
                     if let Some(env) = env {
                         msg = format!("{msg} · {env} overrides the saved key");
                     }

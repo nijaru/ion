@@ -41,9 +41,9 @@ mod usage;
 use controls::Surface;
 pub use host::{
     AgentChange, CredentialChange, Destination, EffortChoice, ForkTarget, ModelCatalog, ModelFacts,
-    ModelMeta, ModelOptions, ModelPricing, ModelSave, ModelSwitch, ProviderAccess, ProviderInfo,
-    Reload, SessionRows, SkillCommand, StatusOptions, Task, ToolSetting, TreeSource, TreeTarget,
-    TuiHost, UiPrefs,
+    ModelMeta, ModelOptions, ModelPricing, ModelSave, ProfileChange, ProviderAccess, ProviderInfo,
+    SessionRows, SkillCommand, StatusOptions, Task, ToolSetting, TreeSource, TreeTarget, TuiHost,
+    UiPrefs,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};

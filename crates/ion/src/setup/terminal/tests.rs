@@ -577,11 +577,13 @@ async fn reload_without_credentials_preserves_the_unavailable_binding() {
                 Ok(())
             })
             .unwrap();
-        host.reload_resources(&session)
-            .await
-            .unwrap()
-            .retired
-            .unwrap();
+        assert!(
+            host.reload_resources(&session)
+                .await
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
         let after = session.settings().await.unwrap();
         assert_eq!(after.model, before.model);
         assert_eq!(after.cwd, before.cwd);
@@ -691,24 +693,24 @@ for line in sys.stdin:
         })
         .unwrap();
     let err = host
-        .reload_with(&session, async |next, accepted| {
-            assert!(!accepted);
+        .reload_with(&session, async |unused_manager| {
+            assert!(!Arc::ptr_eq(&unused_manager, &old));
             // Force the normally lazy candidate to own a child before disposal.
-            next.mcp()
-                .unwrap()
+            unused_manager
                 .restore(names(), Default::default())
                 .await
                 .unwrap();
             let unused = pid();
             assert_ne!(unused, live);
-            host.retire(next, accepted).await?;
+            unused_manager.close().await?;
             assert_eq!(test_kill_process(unused), Err(Errno::SRCH));
-            Ok(())
+            Err(ToolError::Cleanup("fixture disposal failure".into()))
         })
         .await
         .err()
         .unwrap();
     assert!(err.contains("turn is already active"), "{err}");
+    assert!(err.contains("fixture disposal failure"), "{err}");
     assert!(!staged());
     assert!(Arc::ptr_eq(
         &host.scope.borrow().current().mcp().unwrap(),
@@ -719,19 +721,19 @@ for line in sys.stdin:
     session.interrupt().await.unwrap();
     session.wait(turn).await.unwrap();
     let reload = host
-        .reload_with(&session, async |next, accepted| {
-            assert!(accepted);
-            host.retire(next, accepted).await?;
+        .reload_with(&session, async |displaced| {
+            assert!(Arc::ptr_eq(&displaced, &old));
+            assert!(!Arc::ptr_eq(
+                &host.scope.borrow().current().mcp().unwrap(),
+                &old
+            ));
+            displaced.close().await?;
             Err(ToolError::Cleanup("fixture retirement failure".into()))
         })
         .await
         .unwrap();
-    assert!(
-        reload
-            .retired
-            .unwrap_err()
-            .contains("fixture retirement failure")
-    );
+    assert_eq!(reload.warnings.len(), 1);
+    assert!(reload.warnings[0].contains("fixture retirement failure"));
     assert!(staged());
     assert_eq!(test_kill_process(live), Err(Errno::SRCH));
     let new = host.scope.borrow().current().mcp().unwrap();
@@ -1278,11 +1280,13 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let path = reopened.history_path().unwrap().to_owned();
     let stale = reopen::read(&path).unwrap();
     let rev = reopened.status().await.unwrap().0;
-    host.switch_model(&reopened, &native("desktop/alt-model"))
-        .await
-        .unwrap()
-        .check("desktop/alt-model")
-        .unwrap();
+    assert!(
+        host.switch_model(&reopened, &native("desktop/alt-model"))
+            .await
+            .unwrap()
+            .warnings
+            .is_empty()
+    );
     assert_eq!(
         host.model_meta(&model_ref(&alt)).pricing,
         Some(Pricing::default())
