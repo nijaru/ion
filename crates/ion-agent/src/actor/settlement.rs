@@ -170,9 +170,11 @@ impl SessionActor {
             {
                 return Ok(task.joined.subscribe());
             }
+            // The actor already owns the active turn's completion channel.
+            // Folding its unfinished output from disk cannot produce a summary.
             if !logical
-                && let Some(Ok(sum)) = self.settled.borrow().as_ref()
-                && sum.turn == turn
+                && (self.owner.lifecycle.current() == Some(turn)
+                    || matches!(self.settled.borrow().as_ref(), Some(Ok(sum)) if sum.turn == turn))
             {
                 return Ok(self.settled.subscribe());
             }
@@ -180,12 +182,22 @@ impl SessionActor {
             let (summary, next) = self
                 .store
                 .call(move |s| {
-                    let summary = s.summary(turn)?;
+                    let Some(summary) = s.summary(turn)? else {
+                        let active = s.journal().head()?.active.as_ref().map(|a| a.turn);
+                        return Err(if active == Some(turn) {
+                            RuntimeError::PassiveTurn(turn)
+                        } else {
+                            MachineError::StaleTurn {
+                                expected: turn,
+                                active,
+                            }
+                            .into()
+                        });
+                    };
                     let next = if logical
-                        && let Some(end) = &summary
-                        && let Some(rec) = s.journal().records_from(end.rev, 1)?.first()
+                        && let Some(rec) = s.journal().records_from(summary.rev, 1)?.first()
                     {
-                        continuation(end, &rec.entry)
+                        continuation(&summary, &rec.entry)
                     } else {
                         None
                     };
@@ -196,19 +208,7 @@ impl SessionActor {
                 turn = next;
                 continue;
             }
-            if let Some(out) = summary {
-                return Ok(watch::channel(Some(Ok(Arc::new(out)))).1);
-            }
-            let active = self.head().await?.active.as_ref().map(|a| a.turn);
-            if active == Some(turn) {
-                self.require_worker(turn)?;
-                return Ok(self.settled.subscribe());
-            }
-            return Err(MachineError::StaleTurn {
-                expected: turn,
-                active,
-            }
-            .into());
+            return Ok(watch::channel(Some(Ok(Arc::new(summary)))).1);
         }
     }
 }

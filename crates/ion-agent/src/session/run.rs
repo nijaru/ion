@@ -1,5 +1,5 @@
 use super::{RuntimeError, TurnSummary};
-use crate::actor::command::{Reply, Settlement};
+use crate::actor::command::{Reply, Settlement, settled};
 use ion_session::TurnId;
 
 /// An accepted execution. The actor attaches this receipt before answering the
@@ -40,16 +40,11 @@ impl Run {
     /// Wait through continuations and cleanup. A cancelled wait can be retried.
     /// The summary describes the final physical turn, including that turn's usage.
     pub fn wait(&self) -> impl Future<Output = Result<TurnSummary, RuntimeError>> + Send + use<> {
-        let mut joined = self.joined.clone();
+        let joined = self.joined.clone();
         async move {
-            let result = joined
-                .wait_for(Option::is_some)
+            settled(joined, || RuntimeError::Closed)
                 .await
-                .map_err(|_| RuntimeError::Closed)?;
-            match result.as_ref() {
-                Some(out) => out.as_deref().cloned().map_err(Clone::clone),
-                None => Err(RuntimeError::Closed),
-            }
+                .map(std::sync::Arc::unwrap_or_clone)
         }
     }
 }

@@ -1806,7 +1806,8 @@ async fn escape_during_retry_keeps_draft_and_settles_before_next_prompt() {
     let (mut conn, _) = request(&sock).await;
     conn.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
     conn.shutdown().await.unwrap();
-    tty.until_visible("Retrying 1/3").await;
+    tty.until_visible("Provider backoff · Retrying 1/3 in 60s")
+        .await;
     tty.send("fresh question").await;
     tty.until_visible("fresh question").await;
     tty.send("\x1b[27u").await;
@@ -1875,6 +1876,13 @@ async fn dropped_large_preview_keeps_the_draft_and_retries_only_the_model_step()
     conn.shutdown().await.unwrap();
     let (mut conn, retry) = request(&sock).await;
     assert_eq!(retry["messages"], before["messages"]);
+    // Hold back the first retry delta: the backoff is already over.
+    tty.until_frame("retry dispatched", |frame| {
+        frame.contains("draft stays")
+            && !frame.contains("Retrying")
+            && !frame.contains("Preview limited")
+    })
+    .await;
     say(&mut conn, "recovered answer").await;
     tty.until_idle("recovered answer").await;
     let frame = tty.parser.screen().contents();

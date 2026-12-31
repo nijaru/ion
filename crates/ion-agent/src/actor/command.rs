@@ -7,6 +7,20 @@ use tokio_util::sync::CancellationToken;
 pub(crate) type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
 pub(super) type ResultSlot<T = TurnSummary> = Option<Result<Arc<T>, RuntimeError>>;
 pub(crate) type Settlement<T = TurnSummary> = watch::Receiver<ResultSlot<T>>;
+/// The result survives the sender and any cancelled wait. Copy only the Arc
+/// under the watch lock, never a potentially large answer or child report.
+pub(crate) async fn settled<T>(
+    mut rx: Settlement<T>,
+    closed: impl FnOnce() -> RuntimeError,
+) -> Result<Arc<T>, RuntimeError> {
+    let result = rx
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|slot| slot.clone());
+    result.unwrap_or_else(|| Err(closed()))
+}
+
 pub(crate) type StopReply = watch::Sender<ResultSlot<InterruptReport>>;
 
 pub(crate) enum Reconfigure {

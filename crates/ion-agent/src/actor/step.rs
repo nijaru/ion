@@ -3,7 +3,7 @@ use crate::{
     Notice, RuntimeError,
     turn::{
         self, Projection,
-        driver::{self, Attempt, AttemptConfig, Delivery, Host, Review, Summary, SummaryResult},
+        driver::{self, Attempt, AttemptConfig, Delivery, Host, Summary, SummaryResult},
     },
 };
 use ion_ai::WireError;
@@ -142,14 +142,13 @@ impl Host for Native<'_> {
             SummaryResult::Unchanged
         })
     }
-    async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, RuntimeError> {
+    async fn check(
+        &mut self,
+        req: std::sync::Arc<ion_ai::Request>,
+    ) -> Result<Result<(), WireError>, RuntimeError> {
         let p = self.actor.profile.clone();
         let token = self.actor.token()?;
-        let job = tokio::spawn(async move {
-            model::check_request(&p, req.request(), &token)
-                .await
-                .map(|()| req)
-        });
+        let job = tokio::spawn(async move { model::check_request(&p, &req, &token).await });
         self.actor.join_step(self.inbox, job).await
     }
     async fn send(

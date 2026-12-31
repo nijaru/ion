@@ -2,7 +2,7 @@ use super::{RetryPolicy, Room, driver::Attempt};
 use ion_ai::{ContentPart, Request, Response, WireError};
 use ion_session::{AttemptId, OccurrenceId, RejectedCall, TurnId, TurnMachine};
 use serde_json::Value;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::HashSet, sync::Arc};
 
 // Turn and attempt numbers can coincide across sessions and redeliveries.
 // Keep this allocation alive until the worker returns, even on local hosts.
@@ -72,9 +72,9 @@ impl Model {
     }
 }
 
-/// Only successful transport releases the matching preflight snapshot.
+/// Transport and preflight share the exact declarations reviewed for this attempt.
 pub struct Delivery {
-    req: Request,
+    req: Arc<Request>,
     origin: Arc<Origin>,
     window: Option<u64>,
     room: Room,
@@ -82,7 +82,7 @@ pub struct Delivery {
 }
 
 impl Delivery {
-    pub(super) fn new(attempt: &Attempt, req: Request, room: Room) -> Self {
+    pub(super) fn new(attempt: &Attempt, req: Arc<Request>, room: Room) -> Self {
         Self {
             req,
             origin: Arc::new(Origin {
@@ -103,60 +103,23 @@ impl Delivery {
         self.origin.clone()
     }
 
-    pub async fn execute<S, W>(
+    pub async fn execute<S, W, F>(
         self,
         send: impl FnMut(Arc<Request>) -> S,
-        wait: impl FnMut(ion_session::transcript::RetryProgress, std::time::Duration) -> W,
+        wait: impl FnMut(ion_session::transcript::RetryProgress) -> W,
         cancelled: impl Fn() -> bool,
-    ) -> Result<Delivered, WireError>
+        mut authorize: impl FnMut(PreToolCall) -> F,
+    ) -> Result<Model, WireError>
     where
         S: Future<Output = Result<Response, WireError>>,
         W: Future<Output = Result<(), WireError>>,
+        F: Future<Output = Result<Value, Refusal>>,
     {
-        // Freeze direct declarations before handing the request to transport.
-        let direct = self
-            .req
-            .tools
-            .iter()
-            .map(|tool| tool.name.clone())
-            .collect();
-        let inactive = self
-            .req
-            .inactive_tools
-            .iter()
-            .map(|tool| tool.name.clone())
-            .collect();
-        let response = self.retry.request(self.req, send, wait, cancelled).await?;
-        Ok(Delivered {
-            origin: self.origin,
-            window: self.window,
-            room: self.room,
-            direct,
-            inactive,
-            response,
-        })
-    }
-}
-
-/// The transport reply and the declarations actually offered to the provider.
-pub struct Delivered {
-    origin: Arc<Origin>,
-    window: Option<u64>,
-    room: Room,
-    direct: BTreeSet<String>,
-    inactive: BTreeSet<String>,
-    response: Response,
-}
-
-impl Delivered {
-    /// Check the actual direct declarations before consulting policy or invoking hooks.
-    /// Hosted authorizers may borrow local state across waits; no executor is required.
-    pub async fn prepare<F: Future<Output = Result<Value, Refusal>>>(
-        self,
-        cancelled: bool,
-        mut authorize: impl FnMut(PreToolCall) -> F,
-    ) -> Result<Model, WireError> {
-        let mut resp = self.response;
+        let mut resp = self
+            .retry
+            .request(self.req.clone(), send, wait, &cancelled)
+            .await?;
+        let cancelled = cancelled();
         if self
             .window
             .is_some_and(|n| ion_ai::is_silent_overflow(&resp, n))
@@ -175,6 +138,9 @@ impl Delivered {
             .map_err(|err| WireError::Protocol(err.into()))?
             .unwrap_or_default();
         if count > 0 {
+            // Index borrowed names only when the reply actually calls tools.
+            let direct: HashSet<_> = self.req.tools.iter().map(|t| t.name.as_str()).collect();
+            let mut inactive = None;
             let calls = resp.parts.iter_mut().filter_map(|part| match part {
                 ContentPart::ToolCall {
                     id,
@@ -187,8 +153,15 @@ impl Delivered {
             for (i, (id, name, args, replay)) in calls.enumerate() {
                 let idx = u16::try_from(i)
                     .map_err(|_| WireError::Protocol("tool batch too large".into()))?;
-                if !self.direct.contains(name) {
-                    let reason = if self.inactive.contains(name) {
+                if !direct.contains(name.as_str()) {
+                    let disabled = inactive.get_or_insert_with(|| {
+                        self.req
+                            .inactive_tools
+                            .iter()
+                            .map(|t| t.name.as_str())
+                            .collect::<HashSet<_>>()
+                    });
+                    let reason = if disabled.contains(name.as_str()) {
                         "tool disabled for this request; choose an enabled tool"
                     } else {
                         "unknown tool; check the current tool names"

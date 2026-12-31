@@ -42,12 +42,7 @@ impl Delegation {
     /// Await this particular run, including child shutdown and, for background
     /// work, acknowledgement of the report. Waiting never takes ownership.
     pub async fn wait(&self) -> Result<Arc<ChildOutcome>, RuntimeError> {
-        let mut joined = self.joined.clone();
-        let result = joined
-            .wait_for(Option::is_some)
-            .await
-            .map_err(|_| RuntimeError::Closed)?;
-        result.clone().ok_or(RuntimeError::Closed)?
+        super::command::settled(self.joined.clone(), || RuntimeError::Closed).await
     }
 
     pub fn stopping(&self) -> bool {

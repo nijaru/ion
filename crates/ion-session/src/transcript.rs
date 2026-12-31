@@ -151,7 +151,8 @@ pub struct LiveTail {
 pub struct RetryProgress {
     pub number: u8,
     pub limit: u8,
-    pub refused: bool,
+    pub reason: ion_ai::RetryReason,
+    pub delay: std::time::Duration,
 }
 
 fn append_preview(dst: &mut String, limited: &mut bool, delta: &str) -> bool {

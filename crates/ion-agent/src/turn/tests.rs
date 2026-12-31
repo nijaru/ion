@@ -1,5 +1,5 @@
 use super::*;
-use driver::{Attempt, AttemptConfig, Host, Review};
+use driver::{Attempt, AttemptConfig, Host};
 use ion_ai::{
     ContentPart, Message, ModelContext, ModelId, ProviderId, Response, Role, ToolSpec, WireError,
 };
@@ -28,7 +28,7 @@ struct Local {
     file: String,
     executed: Vec<String>,
     admissions: Vec<Admission>,
-    approvals: Vec<Vec<Message>>,
+    approvals: Vec<Arc<ion_ai::Request>>,
     sends: Vec<Arc<Request>>,
     trace: Vec<(Arc<Request>, Response)>,
     pending: Rc<Cell<bool>>,
@@ -360,14 +360,19 @@ fn steering_during_approval_requires_ack_and_fresh_review_before_delivery() {
                 .count(),
             1
         );
+        let approvals: Vec<_> = local
+            .approvals
+            .iter()
+            .map(|req| req.messages.clone())
+            .collect();
         let first = vec![user("fix")];
         if cut == Cut::LostSteeringAck {
-            assert_eq!(local.approvals, [first]);
+            assert_eq!(approvals, [first]);
             assert!(local.sends.is_empty());
             assert!(local.trace.is_empty());
         } else {
             let updated = vec![user("fix"), user("instead")];
-            assert_eq!(local.approvals, [first, updated.clone()]);
+            assert_eq!(approvals, [first, updated.clone()]);
             assert_eq!(local.trace.len(), 1);
             assert_eq!(local.trace[0].0.messages, updated);
         }
@@ -560,11 +565,11 @@ fn backoff_preserves_approval_and_checks_stop_after_a_successful_wait() {
             assert!(matches!(run.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
         }
         assert_eq!(local.approvals.len(), 2);
-        assert_eq!(local.sends[0].messages, local.approvals[1]);
+        assert!(Arc::ptr_eq(&local.sends[0], &local.approvals[1]));
         assert_eq!(local.sends.len(), if cancel { 1 } else { 2 });
         assert_eq!(local.trace.len(), usize::from(!cancel));
         if !cancel {
-            assert_eq!(local.sends[0], local.sends[1]);
+            assert!(Arc::ptr_eq(&local.sends[0], &local.sends[1]));
         }
     }
 }
@@ -661,8 +666,11 @@ impl Host for Activation<'_> {
         assert!(prune.is_none());
         Ok(projection)
     }
-    async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, JournalError> {
-        self.local.approvals.push(req.request().messages.clone());
+    async fn check(
+        &mut self,
+        req: Arc<ion_ai::Request>,
+    ) -> Result<Result<(), WireError>, JournalError> {
+        self.local.approvals.push(req);
         if self.local.approvals.len() == 1 {
             yield_once().await;
             let head = self.local.journal.head()?;
@@ -678,7 +686,7 @@ impl Host for Activation<'_> {
                 .unwrap();
             self.commit(step)?;
         }
-        Ok(Ok(req))
+        Ok(Ok(()))
     }
     async fn clear_live(&mut self, _: TurnId) -> Result<(), JournalError> {
         unreachable!()
@@ -699,7 +707,8 @@ impl Host for Activation<'_> {
         let transient = self.cut == Some(Cut::Backoff);
         let stop = &self.stop;
         let local = &mut self.local;
-        let result = delivery
+        let pending = local.pending.clone();
+        let model = delivery
             .execute(
                 |req| {
                     assert_eq!(req.tools, local.desired.tools);
@@ -712,37 +721,30 @@ impl Host for Activation<'_> {
                         Ok(resp)
                     })
                 },
-                |progress, _| async move {
+                |progress| async move {
                     assert_eq!((progress.number, progress.limit), (1, 1));
                     yield_once().await;
                     Ok(())
                 },
                 || stop.get(),
+                |mut call| {
+                    let pending = pending.clone();
+                    async move {
+                        if pending.replace(false) {
+                            yield_once().await;
+                        }
+                        if call.args["path"] == "./a" {
+                            call.args["path"] = json!("a");
+                        }
+                        Ok(call.args)
+                    }
+                },
             )
             .await;
+        assert_eq!(self.local.journal.head().unwrap(), head);
         if transient {
             self.observe_stop()?;
         }
-        let delivered = match result {
-            Ok(delivered) => delivered,
-            Err(err) => return Ok(Err(err)),
-        };
-        let pending = &self.local.pending;
-        let model = delivered
-            .prepare(false, |mut call| {
-                let pending = pending.clone();
-                async move {
-                    if pending.replace(false) {
-                        yield_once().await;
-                    }
-                    if call.args["path"] == "./a" {
-                        call.args["path"] = json!("a");
-                    }
-                    Ok(call.args)
-                }
-            })
-            .await;
-        assert_eq!(self.local.journal.head().unwrap(), head);
         Ok(model)
     }
     async fn advance(&mut self, update: Update) -> Result<Disposition, JournalError> {
@@ -1601,14 +1603,13 @@ fn run_with_cleanup(writable: bool, cleanup_failed: bool) -> Local {
 fn preflight(attempt: &Attempt) -> Model {
     let (req, response) = run_local(true).trace.remove(0);
     let model = async {
-        driver::Delivery::new(attempt, (*req).clone(), Room::new(512))
+        driver::Delivery::new(attempt, req, Room::new(512))
             .execute(
                 |_| std::future::ready(Ok(response.clone())),
-                |_, _| std::future::ready(Ok(())),
+                |_| std::future::ready(Ok(())),
                 || false,
+                |call| async move { Ok(call.args) },
             )
-            .await?
-            .prepare(false, |call| async move { Ok(call.args) })
             .await
     };
     let Poll::Ready(Ok(model)) = pin!(model).poll(&mut Context::from_waker(Waker::noop())) else {

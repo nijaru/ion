@@ -30,32 +30,37 @@ pub(super) async fn attempt(
         .provider()
         .ok_or_else(|| WireError::InvalidRequest("Expected model route".into()))?;
     let timing = OnceLock::new();
-    let sink = Some((port, delivery.turn()));
-    let delivered = delivery
+    let turn = delivery.turn();
+    // Unlike intermediate deltas, both edges of backoff must reach late readers.
+    let retry = |retry| async move {
+        port.live(
+            turn,
+            LiveTail {
+                retry,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|err| WireError::Protocol(err.to_string()))
+    };
+    let model = delivery
         .execute(
-            |req| stream(provider, req, sink, cancel, Some(&timing)),
-            |progress, delay| async move {
-                publish(
-                    sink,
-                    &LiveTail {
-                        retry: Some(progress),
-                        ..Default::default()
-                    },
-                )?;
-                cancelled(cancel, sleep(delay)).await
+            |req| stream(provider, req, Some((port, turn)), cancel, Some(&timing)),
+            |progress| async move {
+                retry(Some(progress)).await?;
+                cancelled(cancel, sleep(progress.delay)).await?;
+                retry(None).await
             },
             || cancel.is_cancelled(),
+            |call| async move {
+                authorize(p, session, call, cancel)
+                    .await
+                    .map_err(|err| match err {
+                        ToolError::Cancelled => Refusal::Cancelled,
+                        other => Refusal::Denied(other.to_string()),
+                    })
+            },
         )
-        .await?;
-    let model = delivered
-        .prepare(cancel.is_cancelled(), |call| async move {
-            authorize(p, session, call, cancel)
-                .await
-                .map_err(|err| match err {
-                    ToolError::Cancelled => Refusal::Cancelled,
-                    other => Refusal::Denied(other.to_string()),
-                })
-        })
         .await?;
     Ok((
         model.describe(|name, args| p.tools.facts(name, args)),
@@ -81,9 +86,9 @@ pub(super) async fn summarize(
 ) -> Result<Response, WireError> {
     p.retry
         .request(
-            req,
+            Arc::new(req),
             |req| stream(provider, req, None, cancel, None),
-            |_, delay| cancelled(cancel, sleep(delay)),
+            |progress| cancelled(cancel, sleep(progress.delay)),
             || cancel.is_cancelled(),
         )
         .await

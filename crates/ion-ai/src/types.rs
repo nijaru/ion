@@ -521,6 +521,17 @@ fn retry_hint(ms: Option<u64>) -> String {
     }
 }
 
+/// Safe to publish without including a provider message or endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryReason {
+    /// Includes overload and transient errors carrying a provider retry delay.
+    ProviderBackoff,
+    TruncatedStream,
+    Transport,
+    ConnectionRefused,
+}
+
 impl WireError {
     /// Whether the HTTP request returned 401 before a stream was opened.
     pub fn is_unauthorized(&self) -> bool {
@@ -528,13 +539,17 @@ impl WireError {
     }
 
     pub fn is_retryable(&self) -> bool {
-        matches!(
-            self,
-            Self::RateLimit { .. }
-                | Self::TruncatedStream(_)
-                | Self::Transport(_)
-                | Self::ConnectionRefused(_)
-        )
+        self.retry_reason().is_some()
+    }
+
+    pub fn retry_reason(&self) -> Option<RetryReason> {
+        Some(match self {
+            Self::RateLimit { .. } => RetryReason::ProviderBackoff,
+            Self::TruncatedStream(_) => RetryReason::TruncatedStream,
+            Self::Transport(_) => RetryReason::Transport,
+            Self::ConnectionRefused(_) => RetryReason::ConnectionRefused,
+            _ => return None,
+        })
     }
 
     pub fn retry_after_ms(&self) -> Option<u64> {

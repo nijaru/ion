@@ -257,12 +257,6 @@ impl Lifecycle {
         });
     }
 
-    pub(super) fn active(&self) -> bool {
-        self.run
-            .as_ref()
-            .is_some_and(|run| run.phase == Phase::Active)
-    }
-
     /// Physical target for new input; waiters identify the run by its first turn.
     pub fn current(&self) -> Option<TurnId> {
         self.run

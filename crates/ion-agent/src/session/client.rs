@@ -376,12 +376,9 @@ impl SessionClient {
         self.tx.send(make(tx)).await.map_err(|_| self.closed())?;
         rx.await.map_err(|_| self.closed())?
     }
-    pub(crate) async fn settle<T: Clone>(&self, mut rx: Settlement<T>) -> Result<T, RuntimeError> {
-        loop {
-            if let Some(out) = rx.borrow_and_update().as_ref() {
-                return out.as_deref().cloned().map_err(Clone::clone);
-            }
-            rx.changed().await.map_err(|_| self.closed())?;
-        }
+    async fn settle<T: Clone>(&self, rx: Settlement<T>) -> Result<T, RuntimeError> {
+        crate::actor::command::settled(rx, || self.closed())
+            .await
+            .map(Arc::unwrap_or_clone)
     }
 }

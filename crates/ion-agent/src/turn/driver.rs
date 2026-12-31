@@ -6,6 +6,7 @@ use super::{
 };
 use ion_ai::{CacheRetention, Request, StopReason, WireError};
 use ion_session::{AttemptId, TurnId, WallMs, context::RetryBudget};
+use std::sync::Arc;
 
 pub enum Summary {
     BeforeModel(Option<String>),
@@ -36,16 +37,6 @@ pub struct AttemptConfig {
 }
 
 pub use super::response::Delivery;
-
-/// Hooks may inspect a prepared request, not replace what was budgeted and
-/// recorded. Ownership lets a host move the review to a worker without copying.
-pub struct Review(Request);
-
-impl Review {
-    pub fn request(&self) -> &Request {
-        &self.0
-    }
-}
 
 /// A conversation has a single driver. Waits must service host controls and join
 /// owned work before returning. Host errors abort the driver; wire errors are
@@ -91,7 +82,8 @@ pub trait Host {
     async fn summarize(&mut self, _mode: Summary) -> Result<SummaryResult, Self::Error> {
         Ok(SummaryResult::Skipped)
     }
-    async fn check(&mut self, req: Review) -> Result<Result<Review, WireError>, Self::Error>;
+    /// Review the same immutable request used by transport and preflight.
+    async fn check(&mut self, req: Arc<Request>) -> Result<Result<(), WireError>, Self::Error>;
     /// Deliver the request and use its matching snapshot to preflight the reply.
     async fn send(&mut self, delivery: Delivery) -> Result<Result<Model, WireError>, Self::Error>;
     async fn clear_live(&mut self, turn: TurnId) -> Result<(), Self::Error>;
@@ -275,11 +267,11 @@ async fn infer<H: Host>(
             config.store,
             image_required,
         );
-        if config.hooks {
-            req = match host.check(Review(req)).await? {
-                Ok(Review(req)) => req,
-                Err(err) => return Ok(Err(err)),
-            };
+        let req = Arc::new(req);
+        if config.hooks
+            && let Err(err) = host.check(req.clone()).await?
+        {
+            return Ok(Err(err));
         }
         // A draft offered during preparation or review invalidates the
         // projection and its approval, never a frozen transport retry.

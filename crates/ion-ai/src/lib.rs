@@ -27,7 +27,7 @@ pub use sse::{SseDecoder, SseEvent};
 pub use types::{
     CacheRetention, CheckpointProof, ContentPart, Effort, EffortSet, ImageData, Message, ModelId,
     ModelRef, NativeSummary, OpaqueSig, ProviderId, ReplaySource, Request, Response, ResponsesCall,
-    ResponsesMessage, ResponsesStatus, ResponsesWindow, Role, SettingsHistory, SignedSummary,
-    StopReason, StreamEvent, SummarySignature, ToolPeriod, ToolSpec, Usage, WireError, WireFormat,
-    is_silent_overflow, retry_backoff,
+    ResponsesMessage, ResponsesStatus, ResponsesWindow, RetryReason, Role, SettingsHistory,
+    SignedSummary, StopReason, StreamEvent, SummarySignature, ToolPeriod, ToolSpec, Usage,
+    WireError, WireFormat, is_silent_overflow, retry_backoff,
 };

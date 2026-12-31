@@ -64,18 +64,23 @@ impl TuiApp {
         if phase == Phase::Running
             && let Some(retry) = live.retry
         {
-            let reason = if retry.refused {
-                "Connection refused · "
-            } else {
-                ""
+            use ion_ai::RetryReason;
+            let reason = match retry.reason {
+                RetryReason::ProviderBackoff => "Provider backoff",
+                RetryReason::TruncatedStream => "Stream interrupted",
+                RetryReason::Transport => "Transport error",
+                RetryReason::ConnectionRefused => "Connection refused",
             };
-            return Some(
-                Row::plain(
-                    format!("{reason}Retrying {}/{}", retry.number, retry.limit),
-                    DIM,
-                )
-                .clipped(w),
+            let status = format!(
+                "Retrying {}/{} in {:?}",
+                retry.number, retry.limit, retry.delay
             );
+            let label = if reason.len() + 3 + status.len() <= usize::from(w) {
+                format!("{reason} · {status}")
+            } else {
+                status
+            };
+            return Some(Row::plain(label, DIM).clipped(w));
         }
         let tick = self.session.activity.tick;
         let seconds = tick * STEP.as_millis() / 1000;

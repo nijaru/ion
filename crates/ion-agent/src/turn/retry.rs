@@ -26,16 +26,15 @@ impl RetryPolicy {
     /// waits; neither the transport nor the timer needs a Send future.
     pub async fn request<S, W>(
         self,
-        req: Request,
+        req: Arc<Request>,
         mut send: impl FnMut(Arc<Request>) -> S,
-        mut wait: impl FnMut(RetryProgress, Duration) -> W,
+        mut wait: impl FnMut(RetryProgress) -> W,
         cancelled: impl Fn() -> bool,
     ) -> Result<Response, WireError>
     where
         S: Future<Output = Result<Response, WireError>>,
         W: Future<Output = Result<(), WireError>>,
     {
-        let req = Arc::new(req);
         let mut retry = 0;
         loop {
             if cancelled() {
@@ -46,9 +45,9 @@ impl RetryPolicy {
             }
             let out = send(Arc::clone(&req)).await;
             let Err(err) = out else { return out };
-            if !err.is_retryable() || cancelled() {
+            let Some(reason) = err.retry_reason().filter(|_| !cancelled()) else {
                 return Err(err);
-            }
+            };
             let delay = match err.retry_after_ms() {
                 Some(ms @ 0..=60_000) => Duration::from_millis(ms),
                 Some(_) => return Err(err),
@@ -57,14 +56,12 @@ impl RetryPolicy {
                     ion_ai::retry_backoff(self.initial_delay, retry.into(), jitter)
                 }
             };
-            wait(
-                RetryProgress {
-                    number: retry + 1,
-                    limit: self.max_retries,
-                    refused: matches!(err, WireError::ConnectionRefused(_)),
-                },
+            wait(RetryProgress {
+                number: retry + 1,
+                limit: self.max_retries,
+                reason,
                 delay,
-            )
+            })
             .await?;
             retry += 1;
         }

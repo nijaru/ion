@@ -81,7 +81,7 @@ impl Resume<'_> {
 
 impl Owner {
     pub fn running(&self) -> bool {
-        self.lifecycle.active()
+        self.lifecycle.current().is_some()
     }
 
     /// Probe the provider only for fresh submits, after sampling cancellation.
@@ -418,7 +418,7 @@ impl Owner {
         let mut installed = Installed {
             changes: self.lifecycle.committed(&applied.records),
             // Recovery can settle a lost turn without starting another worker.
-            stop: cancelled && self.lifecycle.active(),
+            stop: cancelled && self.running(),
             signal: None,
         };
         // Stop and steering can commit while work is waiting for dispatch.
