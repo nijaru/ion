@@ -55,6 +55,7 @@ pub struct Projection {
     pub room: Room,
     pub input_bytes: usize,
     pub tokens: Option<u64>,
+    pub image_required: bool,
     pub pruned: bool,
     pub compact: bool,
     pub split: bool,
@@ -130,6 +131,7 @@ impl Envelope {
                 room: room.unwrap_or_else(|| Room::new(0)),
                 input_bytes,
                 tokens,
+                image_required: a.prompt == Some(ion_session::PromptOrigin::UserImage),
                 pruned: a.context_pruned || prune.is_some(),
                 compact,
                 split: compact

@@ -97,7 +97,7 @@ pub(super) fn apply(
             }
             if let Some(req) = compact {
                 let intent = active.pending_intents.get(occ);
-                if active.prompt != Some(crate::PromptOrigin::User)
+                if !active.is_user_prompt()
                     || active.compact.is_some()
                     || *status != ToolStatus::Ok
                     || tool != "compact"

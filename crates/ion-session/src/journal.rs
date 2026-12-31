@@ -117,6 +117,8 @@ pub(crate) enum Scheduled {
 pub enum PromptOrigin {
     #[default]
     User,
+    /// An explicitly reviewed attachment, not eligible for text-only fallback.
+    UserImage,
     Continuation,
 }
 

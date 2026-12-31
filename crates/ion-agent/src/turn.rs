@@ -33,7 +33,6 @@ pub const VIEW_LIMIT: usize = 50 * 1024;
 #[derive(Default)]
 pub struct Requests {
     pub(crate) images_unsupported: Option<ModelRef>,
-    pub(crate) image_required: Option<ion_session::TurnId>,
     sent: Option<ion_ai::ResponsePrefix>,
     anchor: Option<ion_ai::Continuation>,
 }
@@ -76,13 +75,15 @@ impl Requests {
         source: ReplaySource,
         cache: CacheRetention,
         store: bool,
+        image_required: bool,
     ) -> bool {
         let scope = source
             .scope
             .filter(|_| source.api == Some(WireFormat::Responses) && store);
         req.cache_retention = cache;
         req.store_responses = scope.is_some();
-        let sent_images = if self.images_unsupported.as_ref() == Some(&req.model) {
+        let sent_images = if !image_required && self.images_unsupported.as_ref() == Some(&req.model)
+        {
             images::omit(req);
             false
         } else {

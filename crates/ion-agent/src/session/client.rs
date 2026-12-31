@@ -98,11 +98,13 @@ impl SessionClient {
         text: String,
         image: ion_ai::ImageData,
     ) -> Result<Run, RuntimeError> {
-        let input = Message {
-            role: Role::User,
-            parts: vec![ContentPart::Text(text), ContentPart::Image(image)],
-        };
-        self.ask(|tx| Command::Image { model, input, tx }).await
+        self.ask(|tx| Command::Image {
+            model,
+            text,
+            image,
+            tx,
+        })
+        .await
     }
 
     pub async fn submit_keyed(

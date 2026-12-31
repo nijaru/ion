@@ -98,14 +98,16 @@ impl Owner {
             if cancelled {
                 return Err(Refusal::Cancelled);
             }
-            if matches!(event, Event::Submit { .. } | Event::Operator { .. })
-                && head.active.is_none()
+            if matches!(
+                event,
+                Event::Submit { .. } | Event::SubmitImage { .. } | Event::Operator { .. }
+            ) && head.active.is_none()
                 && let Some(turn) = self.lifecycle.unsettled()
             {
                 return Err(MachineError::TurnActive(turn).into());
             }
             match &event {
-                Event::Submit { .. } => {
+                Event::Submit { .. } | Event::SubmitImage { .. } => {
                     if let Some(active) = &head.active
                         && !self.running()
                     {

@@ -458,7 +458,12 @@ impl SessionActor {
                 let out = self.admit(ev, next, guard).await;
                 reply(tx, out)?;
             }
-            Command::Image { model, input, tx } => {
+            Command::Image {
+                model,
+                text,
+                image,
+                tx,
+            } => {
                 let out = async {
                     if self.profile.model != model {
                         return Err(RuntimeError::InvalidConfig(
@@ -473,16 +478,13 @@ impl SessionActor {
                     }
                     let next = self.prepare_tools();
                     let authority = self.profile.authority_with(&next.tools);
-                    let event = Event::Submit {
-                        key: None,
-                        input,
+                    let event = Event::SubmitImage {
+                        text,
+                        image,
                         authority,
                         wall_ms,
                     };
-                    let run = self.admit(event, Some(next), None).await?.into_run()?;
-                    // The actor cannot drive the first attempt until this handler returns.
-                    self.owner.requests.image_required = Some(run.turn());
-                    Ok(run)
+                    self.admit(event, Some(next), None).await?.into_run()
                 }
                 .await;
                 reply(tx, out)?;

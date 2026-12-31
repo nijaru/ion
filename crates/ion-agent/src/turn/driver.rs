@@ -264,13 +264,17 @@ async fn infer<H: Host>(
             room,
             input_bytes,
             hint,
+            image_required,
             pruned,
             ..
         } = ctx;
-        let sent_images =
-            host.owner()
-                .requests
-                .prepare(&mut req, source, config.cache, config.store);
+        let sent_images = host.owner().requests.prepare(
+            &mut req,
+            source,
+            config.cache,
+            config.store,
+            image_required,
+        );
         if config.hooks {
             req = match host.check(Review(req)).await? {
                 Ok(Review(req)) => req,
@@ -324,7 +328,7 @@ async fn infer<H: Host>(
             Err(WireError::UnsupportedImage(_)) if sent_images => {
                 let requests = &mut host.owner().requests;
                 requests.images_unsupported = Some(model);
-                if requests.image_required == Some(attempt.turn) {
+                if image_required {
                     return Ok(out);
                 }
                 host.clear_live(attempt.turn).await?;

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{RuntimeError, RuntimeProfile, ToolContext};
 use ion_session::{
-    ActiveTool, ActiveTurnSummary, LiveTail, MachineError, OccurrenceId, PromptOrigin, ToolStatus,
+    ActiveTool, ActiveTurnSummary, LiveTail, MachineError, OccurrenceId, ToolStatus,
 };
 use tokio::{sync::watch, task::JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -85,7 +85,7 @@ impl SessionActor {
         let cancel = self.token()?;
         let Group { calls, budget } = group;
         let turn = active.turn;
-        let compact = active.prompt == Some(PromptOrigin::User)
+        let compact = active.is_user_prompt()
             && !active.compaction_scheduled()
             && self.profile.summarizer_available();
         let active_tools = calls

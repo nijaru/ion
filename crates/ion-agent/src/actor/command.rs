@@ -59,7 +59,8 @@ pub(crate) enum Command {
     },
     Image {
         model: ModelRef,
-        input: Message,
+        text: String,
+        image: ion_ai::ImageData,
         tx: Reply<crate::Run>,
     },
     Operator {

@@ -70,6 +70,12 @@ pub enum Event {
         authority: Authority,
         wall_ms: WallMs,
     },
+    SubmitImage {
+        text: String,
+        image: ImageData,
+        authority: Authority,
+        wall_ms: WallMs,
+    },
     Operator {
         call: OperatorCall,
         authority: Authority,
@@ -401,7 +407,36 @@ impl TurnMachine {
                 if let Some(rec) = Self::submission_receipt(receipt, key.as_ref(), &input)? {
                     return Ok(Step::Existing(rec));
                 }
-                Self::start(head, key, input, authority, wall_ms)
+                Self::start(
+                    head,
+                    key,
+                    input,
+                    crate::PromptOrigin::User,
+                    authority,
+                    wall_ms,
+                )
+            }
+            Event::SubmitImage {
+                text,
+                image,
+                authority,
+                wall_ms,
+            } => {
+                let input = Message {
+                    role: Role::User,
+                    parts: vec![
+                        ion_ai::ContentPart::Text(text),
+                        ion_ai::ContentPart::Image(image),
+                    ],
+                };
+                Self::start(
+                    head,
+                    None,
+                    input,
+                    crate::PromptOrigin::UserImage,
+                    authority,
+                    wall_ms,
+                )
             }
             Event::Operator {
                 call,
@@ -453,6 +488,7 @@ impl TurnMachine {
         head: &JournalHead,
         key: Option<RequestKey>,
         input: Message,
+        origin: crate::PromptOrigin,
         authority: Authority,
         wall_ms: WallMs,
     ) -> Result<Step, MachineError> {
@@ -461,14 +497,7 @@ impl TurnMachine {
         }
         let mut step = Proposal::new(head, Vec::new());
         let turn = head.next_turn;
-        step.start(
-            turn,
-            key,
-            input,
-            crate::PromptOrigin::User,
-            authority,
-            wall_ms,
-        )?;
+        step.start(turn, key, input, origin, authority, wall_ms)?;
         step.receipt = Some(turn);
         step.model(turn, AttemptId(1));
         Ok(step.build())
@@ -605,7 +634,10 @@ impl TurnMachine {
                 });
                 return tools::after_observation(step, active, compact.as_ref(), wall_ms);
             }
-            Event::Submit { .. } | Event::Steer { .. } | Event::Operator { .. } => {
+            Event::Submit { .. }
+            | Event::SubmitImage { .. }
+            | Event::Steer { .. }
+            | Event::Operator { .. } => {
                 return Err(invalid("unexpected admission"));
             }
         }

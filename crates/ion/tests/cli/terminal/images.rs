@@ -123,9 +123,59 @@ async fn image_review_is_reversible_and_only_explicit_send_includes_bytes() {
     }
 }
 
+async fn refuse_image(mut conn: tokio::net::TcpStream) {
+    use tokio::io::AsyncWriteExt;
+    let body = r#"{"error":{"message":"model does not support image input"}}"#;
+    conn.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn recovered_explicit_image_cannot_fall_back_to_text() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("text", sock.local_addr().unwrap())]);
+    fs::write(cli.path().join("shot.png"), STANDARD.decode(PNG).unwrap()).unwrap();
+    let flags = ["--session", "image.db"];
+    let mut tty = Pty::open(&mut cli.cmd(flags));
+    tty.ready().await;
+    tty.send("describe").await;
+    attach(&mut tty, "shot.png").await;
+    tty.send("\x1bs").await;
+    let (first, req) = request(&sock).await;
+    assert!(req["messages"].to_string().contains(PNG));
+    tty.child.kill().await.unwrap();
+    drop((tty, first));
+    let history = SqliteHistory::open(cli.path().join("image.db")).unwrap();
+    let rev = history.rev().unwrap();
+    let mut tty = Pty::open(&mut cli.cmd(flags));
+    tty.reply_cursor().await;
+    tty.until_visible("/recover").await;
+    assert_eq!(history.rev().unwrap(), rev);
+    tty.send("/recover\r").await;
+    let (conn, retry) = request(&sock).await;
+    assert_eq!(retry["messages"], req["messages"]);
+    refuse_image(conn).await;
+    tokio::select! {
+        _ = tty.until_idle("unsupported image input") => (),
+        (_, req) = request(&sock) => panic!("unexpected fallback: {}", req["messages"]),
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let rows = history.page(rev, 64).unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| matches!(r.entry, Entry::ModelAborted { .. }))
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|r| matches!(r.entry, Entry::AssistantCommitted { .. }))
+    );
+    assert_eq!(inputs(&history).len(), 1);
+}
+
 #[tokio::test]
 async fn image_refusal_never_retries_as_text_or_consumes_the_next_draft() {
-    use tokio::io::AsyncWriteExt;
     let sock = listen().await;
     let cli = Cli::new();
     save(&cli, vec![route("text", sock.local_addr().unwrap())]);
@@ -152,15 +202,13 @@ async fn image_refusal_never_retries_as_text_or_consumes_the_next_draft() {
     tty.send("\x15board.gif\r").await;
     tty.until_visible("Attached: board.gif").await;
     tty.send("\x1bs").await;
-    let (mut conn, req) = request(&sock).await;
+    let (conn, req) = request(&sock).await;
     assert!(
         req["messages"]
             .to_string()
             .contains("data:image/gif;base64,R0lGODlh")
     );
-    let body = r#"{"error":{"message":"model does not support image input"}}"#;
-    conn.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
-    drop(conn);
+    refuse_image(conn).await;
     tty.until_idle("unsupported image input").await;
     tty.send("second draft").await;
     attach(&mut tty, "board.gif").await;

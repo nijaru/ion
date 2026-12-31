@@ -122,7 +122,7 @@ execution, storage and control servicing; it needs no native session handle.
 
 A request to fix a failing test follows the same decision path during normal execution and after reopening at a committed revision:
 
-1. **Accept the input.** Commit it before acknowledging acceptance. For keyed submissions, the same key and content return the original receipt; conflicting reuse fails. Cancelling a queued follow-up rechecks its key because another caller may have committed it while it waited.
+1. **Accept the input.** Commit it before acknowledging acceptance. An explicit image submission records that the image is required, so recovery cannot retry it as text alone. For keyed submissions, the same key and content return the original receipt; conflicting reuse fails. Cancelling a queued follow-up rechecks its key because another caller may have committed it while it waited.
 2. **Request a response.** Assemble instructions, available tools and relevant history. Streaming progress is provisional until the response commits.
 3. **Authorize each call.** Validate the proposed call against current authority and record the authorized attempt before dispatch. Only a newly applied commit releases work. An existing receipt or a no-op cannot do so.
 4. **Record the outcome.** Publish observed results after commit. Independent operations can finish out of order; the model receives results in call order. A passing check before an edit says nothing about the edited file.

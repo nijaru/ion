@@ -95,7 +95,12 @@ pub(crate) fn apply_entry(
                 Entry::TurnStarted {
                     input, origin, key, ..
                 } if input.is_user_input()
-                    && (*origin == crate::PromptOrigin::User || key.is_none()) =>
+                    && (*origin == crate::PromptOrigin::User || key.is_none())
+                    && (*origin != crate::PromptOrigin::UserImage
+                        || input
+                            .parts
+                            .iter()
+                            .any(|p| matches!(p, ion_ai::ContentPart::Image(_)))) =>
                 {
                     (Some(*origin), None, Arc::default())
                 }
@@ -600,6 +605,13 @@ impl ActiveTurnSummary {
 
     pub fn check_message(&self, mail: &crate::Mail) -> Result<(), &'static str> {
         self.mail.check(mail)
+    }
+
+    pub fn is_user_prompt(&self) -> bool {
+        matches!(
+            self.prompt,
+            Some(crate::PromptOrigin::User | crate::PromptOrigin::UserImage)
+        )
     }
 
     pub fn is_operator(&self) -> bool {

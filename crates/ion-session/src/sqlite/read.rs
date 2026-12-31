@@ -373,7 +373,7 @@ impl SqliteHistory {
             let input = match serde_json::from_slice(body).map_err(storage)? {
                 Entry::TurnStarted {
                     input,
-                    origin: crate::PromptOrigin::User,
+                    origin: crate::PromptOrigin::User | crate::PromptOrigin::UserImage,
                     ..
                 }
                 | Entry::SteerAdmitted { input, .. } => input,
@@ -424,7 +424,7 @@ impl SqliteHistory {
                 let message = match record(row)?.entry {
                     Entry::TurnStarted {
                         input,
-                        origin: crate::PromptOrigin::User,
+                        origin: crate::PromptOrigin::User | crate::PromptOrigin::UserImage,
                         ..
                     }
                     | Entry::SteerAdmitted { input, .. } => input,
