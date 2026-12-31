@@ -100,6 +100,100 @@ async fn wait(run: &ion_agent::Run) -> ion_agent::TurnSummary {
 }
 
 #[tokio::test]
+async fn unfinished_peer_tool_keeps_its_outcome_inside_the_observation_limit() {
+    let (backend, mut peers) = backend("a");
+    let session = RuntimeBuilder::new(backend, route("one"))
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let run = session.submit(user("check")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let prompt = request(&mut peer, "session/prompt").await;
+    update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"pending","title":"run","kind":"execute","rawInput":{"command":"x".repeat(1024)}})).await;
+    for _ in 0..2 {
+        update(&mut peer, json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a".repeat(4*1024*1024-900)}})).await;
+    }
+    reply(&mut peer, &prompt["id"], json!({"stopReason":"end_turn"})).await;
+    let outcome = wait(&run).await.outcome;
+    let mut bytes = 0;
+    let mut statuses = Vec::new();
+    for record in session.page(Seq(0), 64).await.unwrap() {
+        if let Entry::AgentProgress { update, .. } = record.entry {
+            bytes += ion_ai::json_len(&update).unwrap();
+            if let AgentUpdate::Tool { status, .. } = update {
+                statuses.push(status);
+            }
+        }
+    }
+    assert!(bytes <= 8 * 1024 * 1024, "{bytes} bytes");
+    assert_eq!(statuses, [None, Some(ToolStatus::Unknown)]);
+    assert!(matches!(outcome, TurnOutcome::Failed(_)), "{outcome:?}");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_terminal_output_preserves_failed_call_and_full_command() {
+    let (backend, mut peers) = backend("a");
+    let session = RuntimeBuilder::new(backend, route("one"))
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let run = session.submit(user("check")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let prompt = request(&mut peer, "session/prompt").await;
+    let command = format!("{} --check", "x".repeat(1500));
+    update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"run","kind":"execute","rawInput":{"command":command}})).await;
+    for _ in 0..2 {
+        update(&mut peer, json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"a".repeat(4*1024*1024-2048)}})).await;
+    }
+    let output = "漢\n\0".repeat(512);
+    update(&mut peer, json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"failed","rawOutput":output})).await;
+    reply(&mut peer, &prompt["id"], json!({"stopReason":"end_turn"})).await;
+    assert!(
+        matches!(wait(&run).await.outcome, TurnOutcome::Failed(msg) if msg.contains("observation limit"))
+    );
+    let mut bytes = 0;
+    let mut calls = Vec::new();
+    let mut replay = session.replay(Seq(0)).await.unwrap();
+    while let Some(record) = replay.next().await.unwrap() {
+        if let Entry::AgentProgress { update, .. } = record.entry {
+            bytes += ion_ai::json_len(&update).unwrap();
+            if let AgentUpdate::Tool {
+                occ,
+                facts,
+                status,
+                output: preview,
+                ..
+            } = update
+            {
+                assert_eq!(facts.as_deref(), Some(&ToolFacts::Command(command.clone())));
+                if status.is_some() {
+                    assert!(
+                        !preview.is_empty()
+                            && preview.len() < output.len()
+                            && output.starts_with(&preview)
+                    );
+                }
+                calls.push((occ.unwrap(), status));
+            }
+        }
+    }
+    assert!(
+        (8 * 1024 * 1024 - 5..=8 * 1024 * 1024).contains(&bytes),
+        "{bytes}"
+    );
+    assert_eq!(
+        calls,
+        [(calls[0].0, None), (calls[0].0, Some(ToolStatus::Error))]
+    );
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn committed_stream_tools_and_review_are_projected_without_local_execution() {
     let (backend, mut peers) = backend("a");
     let host = DecisionInbox::default();

@@ -530,7 +530,16 @@ fn event(
             let effective_title = ev
                 .title
                 .or_else(|| entry_ref.and_then(|c| c.title.as_deref()));
+            // The actor already retains the full published facts. A status-only
+            // update must not replace them with our bounded split-field cache.
             let facts = match effective_kind {
+                _ if ev.kind.is_none()
+                    && ev_cmd.is_none()
+                    && ev_path.is_none()
+                    && ev.title.is_none() =>
+                {
+                    None
+                }
                 Some("execute") if effective_cmd.is_some() => {
                     Some(ToolFacts::Command(effective_cmd?.into()))
                 }

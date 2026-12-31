@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ion_session::{
     AgentBinding, AgentUpdate, AttemptId, CommitOutcome, CommitPlan, Entry, Event, MachineError,
-    Seq, ToolStatus, TurnId, TurnMachine,
+    Seq, TurnId, TurnMachine,
 };
 use tokio::sync::mpsc;
 
@@ -16,6 +16,7 @@ use crate::{
 };
 
 mod input;
+mod observations;
 mod tools;
 pub(super) use input::excerpt;
 use tools::Workspace;
@@ -313,16 +314,13 @@ async fn observe(
         cancel: crate::CancellationToken,
         reply: InvokeReply,
     }
-    let mut tools = std::collections::BTreeMap::new();
-    let mut completed_tools = std::collections::HashSet::new();
+    let mut observations = observations::Observations::new(seq);
     let mut pending_invokes: std::collections::VecDeque<PendingInvoke> =
         std::collections::VecDeque::new();
     let mut active_invoke: Option<ActiveInvoke> = None;
     let mut active_cancel: Option<crate::CancellationToken> = None;
     let mut rx_closed = false;
-    let mut next = 0u16;
     let mut parts = Vec::new();
-    let mut remaining = 8 * 1024 * 1024usize;
     let drain_active = |active: Option<ActiveInvoke>, cancel: Option<crate::CancellationToken>| async move {
         if let Some(cancel) = cancel {
             cancel.cancel();
@@ -348,21 +346,19 @@ async fn observe(
                 (ws, req.reply, res)
             })
         };
-    loop {
+    let complete = loop {
         if active_invoke.is_none()
             && let Some(req) = pending_invokes.pop_front()
             && let Some(ws) = workspace.take()
         {
-            if next >= 4096 {
-                return Ok(None);
-            }
-            let occ = OccurrenceId { seq, idx: next };
-            next += 1;
+            let Some(occ) = observations.occurrence() else {
+                break false;
+            };
             active_cancel = Some(req.cancel.clone());
             active_invoke = Some(start_invoke(ws, port.clone(), occ, req));
         }
         if rx_closed && active_invoke.is_none() {
-            break;
+            break true;
         }
         let event = tokio::select! {
             (ws, reply, res) = async {
@@ -385,14 +381,14 @@ async fn observe(
                 }
             }
         };
-        let update = match event {
+        let (update, clipped) = match event {
             AgentEvent::Text(text) => {
                 if let Some(ContentPart::Text(last)) = parts.last_mut() {
                     last.push_str(&text);
                 } else {
                     parts.push(ContentPart::Text(text.clone()));
                 }
-                AgentUpdate::Text(text)
+                (AgentUpdate::Text(text), false)
             }
             AgentEvent::Reasoning(text) => {
                 if let Some(ContentPart::Reasoning { text: last, .. }) = parts.last_mut() {
@@ -404,7 +400,7 @@ async fn observe(
                         source: None,
                     });
                 }
-                AgentUpdate::Reasoning(text)
+                (AgentUpdate::Reasoning(text), false)
             }
             AgentEvent::Invoke {
                 tool,
@@ -437,110 +433,35 @@ async fn observe(
                 output,
                 success,
             } => {
-                if completed_tools.contains(&id) {
+                if observations.completed(&id) {
                     continue;
                 }
-                let (occ, mut name, mut description, mut preview) =
-                    if let Some(old) = tools.remove(&id) {
-                        old
-                    } else {
-                        let occ = OccurrenceId { seq, idx: next };
-                        if next >= 4096 || tools.len() >= 256 {
-                            drain_active(active_invoke.take(), active_cancel.take()).await?;
-                            return Ok(None);
-                        }
-                        next += 1;
-                        (occ, "agent".into(), None, String::new())
-                    };
-                if let Some(tool) = tool {
-                    name = tool;
-                }
-                // A progress title is only a fallback, not a new path or command.
-                if let Some(facts) = facts
-                    && (!matches!(facts, ion_session::ToolFacts::Label(_))
-                        || matches!(
-                            description.as_deref(),
-                            None | Some(ion_session::ToolFacts::Label(_))
-                        ))
-                {
-                    description = Some(Box::new(facts));
-                }
-                if let Some(text) = output {
-                    preview = text;
-                }
-                if success.is_none() {
-                    tools.insert(
-                        id.clone(),
-                        (occ, name.clone(), description.clone(), preview.clone()),
-                    );
-                } else if completed_tools.len() < 4096 {
-                    completed_tools.insert(id.clone());
-                }
-                AgentUpdate::Tool {
-                    occ: Some(occ),
-                    id,
-                    tool: name,
-                    facts: description,
-                    output: preview,
-                    execution: None,
-                    status: success.map(|ok| {
-                        if ok {
-                            ToolStatus::Ok
-                        } else {
-                            ToolStatus::Error
-                        }
-                    }),
-                }
+                let Some(update) = observations.tool(id, tool, facts, output, success) else {
+                    break false;
+                };
+                update
             }
         };
-        let bytes = ion_ai::json_len(&update).unwrap_or(usize::MAX);
-        let Some(room) = remaining.checked_sub(bytes) else {
-            drain_active(active_invoke.take(), active_cancel.take()).await?;
-            return Ok(None);
-        };
-        remaining = room;
+        if !matches!(update, AgentUpdate::Tool { .. }) && observations.admit(&update).is_none() {
+            break false;
+        }
         if let Err(err) = record(&port, turn, attempt, update).await {
             let _ = drain_active(active_invoke.take(), active_cancel.take()).await;
             return Err(err);
         }
-    }
-    for (id, (occ, tool, facts, mut output)) in tools {
-        // Bound synthetic Unknown records against the remaining observation
-        // budget so unfinished peer tools cannot double the 8 MiB cap.
-        let mut update = AgentUpdate::Tool {
-            occ: Some(occ),
-            id,
-            tool,
-            facts,
-            output: String::new(),
-            execution: None,
-            status: Some(ToolStatus::Unknown),
-        };
-        let base_bytes = ion_ai::json_len(&update).unwrap_or(usize::MAX);
-        if let Some(room) = remaining.checked_sub(base_bytes) {
-            if output.len() > room {
-                output.truncate(output.floor_char_boundary(room));
-            }
-            loop {
-                if let AgentUpdate::Tool {
-                    output: ref mut out,
-                    ..
-                } = update
-                {
-                    *out = output.clone();
-                }
-                let bytes = ion_ai::json_len(&update).unwrap_or(usize::MAX);
-                if bytes <= remaining || output.is_empty() {
-                    remaining = remaining.saturating_sub(bytes);
-                    break;
-                }
-                let half = output.floor_char_boundary(output.len() / 2);
-                output.truncate(half);
-            }
+        if clipped {
+            break false;
         }
+    };
+    if !complete {
+        drop(rx);
+        drop(pending_invokes);
+        drain_active(active_invoke, active_cancel).await?;
+    }
+    for update in observations.unfinished() {
         record(&port, turn, attempt, update).await?;
     }
-    Ok(Some(parts))
+    Ok(complete.then_some(parts))
 }
 
 async fn record(

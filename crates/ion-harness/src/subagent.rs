@@ -300,9 +300,9 @@ fn child_error(failure: &ion_agent::SavedChildError) -> ToolError {
     let error = failure.source.to_string();
     view["truncated"] = json!(false);
     let room = 512usize.saturating_sub(view.to_string().len());
-    let n = preview_len(&error, room);
-    view["error"] = json!(&error[..n]);
-    view["truncated"] = json!(n < error.len());
+    let (prefix, _) = ion_ai::json_prefix(&error, room);
+    view["error"] = json!(prefix);
+    view["truncated"] = json!(prefix.len() < error.len());
     if unknown {
         // The child worker already recorded cleanup under the parent lease.
         ToolError::Unknown(view.to_string())
@@ -384,7 +384,7 @@ fn output(out: &ChildOutcome, budget: usize) -> ToolOutput {
         view["truncated"] = json!(true);
         view["error"] = json!("");
         let room = budget.saturating_sub(view.to_string().len());
-        view["error"] = json!(&error[..preview_len(error, room)]);
+        view["error"] = json!(ion_ai::json_prefix(error, room).0);
         return ToolOutput {
             model_view: view.to_string(),
             truncated: true,
@@ -464,7 +464,7 @@ fn output(out: &ChildOutcome, budget: usize) -> ToolOutput {
             }
         }
         let room = budget.saturating_sub(view.to_string().len());
-        view["error"] = json!(&err[..preview_len(err, room.min(512))]);
+        view["error"] = json!(ion_ai::json_prefix(err, room.min(512)).0);
     } else if view.to_string().len() > budget {
         let mut minimal = json!({"outcome": outcome, "truncated": false});
         if let Some(commands) = &commands {
@@ -488,9 +488,9 @@ fn output(out: &ChildOutcome, budget: usize) -> ToolOutput {
     let diagnostic = error.filter(|err| view["error"] != *err);
     let room = budget.saturating_sub(view.to_string().len());
     let n = if view.get("text").is_some() {
-        let n = preview_len(text, room.min(8192));
-        view["text"] = json!(&text[..n]);
-        n
+        let (prefix, _) = ion_ai::json_prefix(text, room.min(8192));
+        view["text"] = json!(prefix);
+        prefix.len()
     } else {
         0
     };
@@ -681,19 +681,4 @@ fn partial_children_and_tight_failures_are_explicit() {
     let view: Value = serde_json::from_str(&out.model_view).unwrap();
     assert_eq!(view["outcome"], "stopped");
     assert_eq!(view["resume"], "0194f2a0-0000-7000-8000-000000000002");
-}
-
-fn preview_len(text: &str, budget: usize) -> usize {
-    let mut used = 0;
-    for (i, ch) in text.char_indices() {
-        used += match ch {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-            '\0'..='\u{1f}' => 6,
-            _ => ch.len_utf8(),
-        };
-        if used > budget {
-            return i;
-        }
-    }
-    text.len()
 }
