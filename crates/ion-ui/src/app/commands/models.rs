@@ -357,7 +357,7 @@ impl TuiApp {
             self.session.menu = None;
             self.session.actions.push_back(super::Action::Model {
                 id: pick.id,
-                effort: Some(pick.effort),
+                effort: crate::EffortChoice::Exact(pick.effort),
                 save: crate::ModelSave::Remember,
                 fast: Some(fast),
             });

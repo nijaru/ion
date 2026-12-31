@@ -585,7 +585,9 @@ advertise the same provider/model ID, select the intended endpoint with `ion use
 `--model` overrides the choice for a settled session, not an interrupted turn's authority.
 `/resume` resolves thinking effort like a fresh launch: `--thinking`, then an explicit
 model suffix, then the model's saved default. It doesn't carry over a session-only
-thinking level from the conversation you leave.
+thinking level from the conversation you leave. A fork or clone on the same
+model keeps the current level, including the provider default, unless a model
+suffix supplies a level.
 
 If the endpoint changes, Ion keeps the public conversation and tool results but
 omits the previous endpoint's private reasoning and native response metadata.

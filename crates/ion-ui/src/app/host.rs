@@ -99,10 +99,31 @@ pub enum ModelSave {
     Remember,
 }
 
+/// A live session already chose its effort, including leaving it to the provider.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EffortChoice {
+    #[default]
+    Saved,
+    Exact(Option<Effort>),
+}
+
+impl EffortChoice {
+    pub fn from_override(level: Option<Effort>) -> Self {
+        level.map_or(Self::Saved, |level| Self::Exact(Some(level)))
+    }
+
+    /// Only the dedicated remove-default action erases a saved preference.
+    pub fn remembered(self, saved: Option<Effort>) -> Option<Effort> {
+        match self {
+            Self::Exact(Some(level)) => Some(level),
+            _ => saved,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelOptions {
-    /// None inherits the saved preference; Some(None) selects provider default.
-    pub effort: Option<Option<Effort>>,
+    pub effort: EffortChoice,
     pub save: ModelSave,
     /// None uses the model's saved speed.
     pub fast: Option<bool>,
@@ -141,17 +162,6 @@ impl ModelSwitch {
                 self.warnings.join("; ")
             ))
         }
-    }
-
-    pub async fn apply(
-        session: &Session,
-        route: (ion_agent::ExecutionBackend, ModelRef),
-        meta: ModelMeta,
-        effort: Option<Effort>,
-        tools: Option<ToolUpdate>,
-    ) -> Result<Self, String> {
-        let effort = meta.resolve_effort(&route.0, effort)?;
-        Self::apply_resolved(session, route, meta, effort, tools).await
     }
 
     /// Install a prepared selection without reapplying model defaults.
@@ -197,27 +207,24 @@ impl ModelMeta {
     pub fn resolve_effort(
         self,
         backend: &ion_agent::ExecutionBackend,
-        effort: Option<Effort>,
+        choice: EffortChoice,
     ) -> Result<Option<Effort>, String> {
+        let EffortChoice::Exact(effort) = choice else {
+            return Ok(self.effective_default());
+        };
         // ACP choices are suggestions until the peer selects the model and
         // returns its current options. Don't reject an explicit level on cache data.
         if matches!(backend, ion_agent::ExecutionBackend::Agent(_)) {
-            return Ok(effort.or(self.effective_default()));
+            return Ok(effort);
         }
-        if let Some(level) = effort
-            && !self.levels().any(|e| e == Some(level))
-        {
-            return Err(format!(
-                "Thinking level {} is unsupported by this model",
-                level.label()
-            ));
-        }
-        Ok(effort.or(self.effective_default()))
+        ion_harness::routes::check_effort(self.supported_levels(), effort)
+            .map_err(|err| err.to_string())?;
+        Ok(effort)
     }
 
     pub fn effective_default(self) -> Option<Effort> {
         self.default_effort
-            .filter(|saved| self.levels().any(|level| level == Some(*saved)))
+            .filter(|saved| self.supported_levels().contains(*saved))
     }
 
     pub(super) fn marks_default(self, level: Option<Effort>) -> bool {
@@ -232,15 +239,16 @@ impl ModelMeta {
         std::iter::once(None).chain(self.levels())
     }
 
+    fn supported_levels(self) -> ion_ai::EffortSet {
+        self.efforts.unwrap_or_else(|| {
+            std::iter::once(Effort::Off)
+                .chain(Effort::STANDARD.iter().copied())
+                .collect()
+        })
+    }
+
     pub(super) fn levels(self) -> impl Iterator<Item = Option<Effort>> + Clone {
-        self.efforts
-            .unwrap_or_else(|| {
-                std::iter::once(Effort::Off)
-                    .chain(Effort::STANDARD.iter().copied())
-                    .collect()
-            })
-            .levels()
-            .map(Some)
+        self.supported_levels().levels().map(Some)
     }
 }
 
@@ -579,11 +587,8 @@ pub trait TuiHost: Sized {
         let route = self.model(id).await?;
         let meta = self.model_meta(&route.1);
         let backend = ion_agent::ExecutionBackend::Model(route.0);
-        if effort == Some(None) {
-            ModelSwitch::apply_resolved(session, (backend, route.1), meta, None, None).await
-        } else {
-            ModelSwitch::apply(session, (backend, route.1), meta, effort.flatten(), None).await
-        }
+        let effort = meta.resolve_effort(&backend, effort)?;
+        ModelSwitch::apply_resolved(session, (backend, route.1), meta, effort, None).await
     }
 
     /// Toggle the startup pin against the displayed config, without switching sessions.

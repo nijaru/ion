@@ -2140,6 +2140,43 @@ async fn tree_prompt_does_not_replace_a_parked_tip_draft() {
 }
 
 #[tokio::test]
+async fn clone_keeps_provider_default_while_new_uses_saved_effort() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    let mut base = route("base", sock.local_addr().unwrap());
+    save(&cli, vec![base.clone()]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "source.db"]));
+    tty.ready().await;
+    tty.send("first\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert!(req.get("reasoning_effort").is_none());
+    say(&mut conn, "source answer").await;
+    tty.until_idle("source answer").await;
+
+    // Saving a preference does not change the active session.
+    base.default_effort = Some(ion_ai::Effort::High);
+    save(&cli, vec![base]);
+    tty.send("/clone\r").await;
+    tty.until_visible("Cloned session").await;
+    tty.send("branch\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert!(
+        req.get("reasoning_effort").is_none(),
+        "{:?}",
+        req.get("reasoning_effort")
+    );
+    say(&mut conn, "branch answer").await;
+    tty.until_idle("branch answer").await;
+    tty.send("/new\rfresh\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(req["reasoning_effort"], "high");
+    say(&mut conn, "new answer").await;
+    tty.until_idle("new answer").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn fork_clone_and_tree_switch_branches() {
     let sock = listen().await;
     let cli = Cli::new();

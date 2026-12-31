@@ -181,7 +181,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         Action::Model {
             id: "priced".into(),
             fast: Some(false),
-            effort: None,
+            effort: crate::EffortChoice::Saved,
             save: crate::ModelSave::Remember,
         },
     )
@@ -211,7 +211,7 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         Action::Model {
             id: "unknown".into(),
             fast: Some(false),
-            effort: None,
+            effort: crate::EffortChoice::Saved,
             save: crate::ModelSave::Remember,
         },
     )
@@ -255,7 +255,7 @@ async fn accepted_model_with_a_save_warning_is_not_a_rejected_target() {
     let mut app = TuiApp::new(80, 24);
     let action = Action::Model {
         id: "new".into(),
-        effort: None,
+        effort: crate::EffortChoice::Saved,
         fast: None,
         save: crate::ModelSave::Remember,
     };
@@ -389,7 +389,7 @@ async fn speed_saves_only_the_default_and_selects_only_the_live_tier() {
         app.next_action(),
         Some(Action::Model {
             id: "lab/test".into(),
-            effort: Some(None),
+            effort: crate::EffortChoice::Exact(None),
             fast: Some(true),
             save: crate::ModelSave::Temporary,
         })

@@ -11,9 +11,9 @@ use ion_harness::{
     config::{AcpProvider, Config, IonHome, Route},
     mcp::McpConfig,
     resources::credential_names,
-    routes::{ModelBinding, check_effort, resolve_effort},
+    routes::ModelBinding,
 };
-use ion_ui::{ModelMeta, ModelPricing};
+use ion_ui::{EffortChoice, ModelMeta, ModelPricing};
 
 use super::{Options, Setup, input, peer, reopen::route_id, startup::Mode};
 use crate::Result;
@@ -34,11 +34,10 @@ pub(super) enum Source {
 #[derive(Clone, Copy)]
 pub(super) enum Request {
     Launch(Mode),
-    Reopen {
-        inherited: Option<Effort>,
-    },
+    Reopen,
+    Branch(Option<Effort>),
     Select {
-        effort: Option<Option<Effort>>,
+        effort: EffortChoice,
         fast: bool,
     },
     Reload {
@@ -129,47 +128,38 @@ impl Selection {
                 (backend, meta)
             }
         };
-        let effort = if let Request::Select {
-            effort: Some(None),
-            fast,
-        } = request
-        {
-            // An explicit provider default must survive a saved preference.
-            meta.fast = fast;
-            None
-        } else if let Request::Reload {
-            effort,
-            model_available,
-        } = request
-        {
-            // None is an active choice on reload, not a request for the new default.
-            check_effort(route, effort)
-                .map_err(|err| input(format!("{err}; choose /thinking first")))?;
-            if model_available && backend.provider().is_some_and(|p| !p.available()) {
-                return Err(
-                    input("Current model is unavailable; run /login or choose /model").into(),
-                );
-            }
-            effort
-        } else {
-            let explicit = if let Request::Select { effort, fast } = request {
+        let choice = match request {
+            Request::Launch(_) | Request::Reopen => EffortChoice::from_override(
+                opts.tuning
+                    .thinking
+                    .map(crate::args::Thinking::effort)
+                    .or(self.effort),
+            ),
+            Request::Select { effort, fast } => {
                 meta.fast = fast;
-                effort.flatten()
-            } else {
-                opts.tuning.thinking.map(crate::args::Thinking::effort)
-            };
-            let inherited = match request {
-                Request::Reopen { inherited } => inherited,
-                _ => None,
-            };
-            let level = resolve_effort(explicit, self.effort, route, inherited)?;
-            // Try explicit levels live, but never assume a saved preference
-            // works for a model whose capabilities are unknown or have changed.
-            match self.source {
-                Source::Agent(_) => level.or(meta.effective_default()),
-                Source::Native(..) => level,
+                effort
+            }
+            Request::Branch(level) | Request::Reload { effort: level, .. } => {
+                EffortChoice::Exact(level)
             }
         };
+        let effort = meta.resolve_effort(&backend, choice).map_err(|err| {
+            if matches!(request, Request::Reload { .. }) {
+                input(format!("{err}; choose /thinking first"))
+            } else {
+                input(err)
+            }
+        })?;
+        if matches!(
+            request,
+            Request::Reload {
+                model_available: true,
+                ..
+            }
+        ) && backend.provider().is_some_and(|p| !p.available())
+        {
+            return Err(input("Current model is unavailable; run /login or choose /model").into());
+        }
         Ok(Resolved {
             search: match self.source {
                 Source::Agent(_) => SearchModels::Peer,

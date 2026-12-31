@@ -96,23 +96,9 @@ impl ModelBinding {
     }
 }
 
-pub fn resolve_effort(
-    explicit: Option<Effort>,
-    suffix: Option<Effort>,
-    route: Option<&Route>,
-    fork_inherited: Option<Effort>,
-) -> io::Result<Option<Effort>> {
-    let effort = fork_inherited
-        .or(explicit)
-        .or(suffix)
-        .or_else(|| route.and_then(Route::supported_default_effort));
-    check_effort(route, effort)?;
-    Ok(effort)
-}
-
-pub fn check_effort(route: Option<&Route>, effort: Option<Effort>) -> io::Result<()> {
-    if let Some((route, level)) = route.zip(effort)
-        && !route.supports_effort(level)
+pub fn check_effort(levels: ion_ai::EffortSet, effort: Option<Effort>) -> io::Result<()> {
+    if let Some(level) = effort
+        && !levels.contains(level)
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

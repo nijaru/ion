@@ -168,7 +168,7 @@ impl Host<'_> {
                     return Err(input("route changed during selection").into());
                 }
                 if options.save != ModelSave::Temporary {
-                    selected.default_effort = options.effort.flatten().or(selected.default_effort);
+                    selected.default_effort = options.effort.remembered(selected.default_effort);
                     if let Some(fast) = options.fast {
                         selected.fast = fast;
                     }
@@ -246,7 +246,7 @@ impl Host<'_> {
         options: ion_ui::ModelOptions,
         meta: ModelMeta,
     ) -> std::result::Result<Option<Effort>, String> {
-        let effort = options.effort.flatten().or(meta.default_effort);
+        let effort = options.effort.remembered(meta.default_effort);
         match choice {
             Source::Native(_, Some(route)) => self.remember(route, options).map(|()| effort),
             Source::Agent(peer) => self.remember_peer(&peer, id, options.save, meta, effort),
@@ -431,7 +431,7 @@ impl Host<'_> {
                 }
                 match preference {
                     Preference::Thinking(effort) => {
-                        check_effort(Some(&route), effort)?;
+                        check_effort(route.efforts(), effort)?;
                         route.default_effort = effort;
                     }
                     Preference::Speed(fast) if route.supports_priority() => route.fast = fast,

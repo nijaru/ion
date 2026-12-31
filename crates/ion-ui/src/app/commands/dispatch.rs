@@ -478,7 +478,7 @@ impl TuiApp {
                 self.session.expected_model_owner = Some((id.clone(), expected_owner));
                 Action::Model {
                     id,
-                    effort: effort.map(Some),
+                    effort: crate::EffortChoice::from_override(effort),
                     save: crate::ModelSave::Remember,
                     // Let the host resolve the route's saved speed, as for /model ID.
                     fast: None,
@@ -495,7 +495,7 @@ impl TuiApp {
                 Action::Model {
                     id,
                     fast: Some(fast),
-                    effort: Some(
+                    effort: crate::EffortChoice::Exact(
                         self.session
                             .snapshot
                             .settings

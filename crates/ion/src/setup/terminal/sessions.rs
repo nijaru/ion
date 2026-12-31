@@ -153,20 +153,18 @@ impl Host<'_> {
                 None,
             );
         }
-        // Only a fork inherits temporary effort. New and resumed sessions use startup policy.
-        let fork_effort = (matches!(target, Target::Fork(..))
+        // The provider default is itself a live choice. A fork inherits it
+        // just like an explicit level; new and resumed sessions use startup policy.
+        let request = if matches!(target, Target::Fork(..))
             && selected.model == settings.model
-            && selected.effort.is_none())
-        .then_some(settings.effort)
-        .flatten();
+            && selected.effort.is_none()
+        {
+            Request::Branch(settings.effort)
+        } else {
+            Request::Reopen
+        };
         let inferred = selected.inferred(&cfg);
-        let resolved = self.prepare(
-            &selected,
-            cfg,
-            Request::Reopen {
-                inherited: fork_effort,
-            },
-        )?;
+        let resolved = self.prepare(&selected, cfg, request)?;
         let setup = self.session_setup(resolved)?;
         if explicit.is_some()
             && !matches!(target, Target::Memory)

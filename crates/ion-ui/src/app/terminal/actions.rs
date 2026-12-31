@@ -236,7 +236,7 @@ async fn apply(
                 && let Some(row) = rows.nth(*i).filter(|r| r.available)
             {
                 let options = ModelOptions {
-                    effort: found.effort.map(Some),
+                    effort: crate::EffortChoice::from_override(found.effort),
                     ..remember
                 };
                 select_model(session, host, app, &row.id, options, None).await?;

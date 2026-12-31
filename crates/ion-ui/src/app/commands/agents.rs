@@ -120,7 +120,7 @@ impl TuiApp {
                     id: format!("{peer}/{}", settings.model.model.0),
                     owner: settings.peer_id.clone(),
                     options: crate::ModelOptions {
-                        effort: Some(settings.effort),
+                        effort: crate::EffortChoice::Exact(settings.effort),
                         ..Default::default()
                     },
                 };

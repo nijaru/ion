@@ -233,7 +233,7 @@ fn selection_and_pinning_use_route_defaults_without_staging_options() {
                 app.next_action(),
                 Some(crate::Action::Model {
                     id: id.into(),
-                    effort: None,
+                    effort: crate::EffortChoice::Saved,
                     fast: None,
                     save: crate::ModelSave::Remember,
                 })
@@ -286,7 +286,7 @@ fn right_offers_the_only_explicit_level_of_a_variant_family() {
     assert!(matches!(
         app.next_action(),
         Some(crate::Action::Model {
-            effort: Some(Some(ion_ai::Effort::High)),
+            effort: crate::EffortChoice::Exact(Some(ion_ai::Effort::High)),
             ..
         })
     ));
@@ -334,7 +334,7 @@ fn enter_offers_unsaved_options_but_right_always_allows_overrides() {
             assert!(matches!(
                 app.next_action(),
                 Some(crate::Action::Model {
-                    effort: None,
+                    effort: crate::EffortChoice::Saved,
                     fast: None,
                     ..
                 })
@@ -432,7 +432,7 @@ fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
         app.next_action(),
         Some(crate::Action::Model {
             id: "b/model".into(),
-            effort: Some(Some(ion_ai::Effort::High)),
+            effort: crate::EffortChoice::Exact(Some(ion_ai::Effort::High)),
             save: crate::ModelSave::Remember,
             fast: Some(true)
         })
@@ -468,7 +468,9 @@ fn confirmation_preserves_effort_but_refresh_can_reveal_a_literal_id() {
                 }
                 .into(),
                 fast: None,
-                effort: (!literal).then_some(Some(ion_ai::Effort::Low)),
+                effort: crate::EffortChoice::from_override(
+                    (!literal).then_some(ion_ai::Effort::Low)
+                ),
                 save: crate::ModelSave::Remember,
             })
         );

@@ -2329,7 +2329,7 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
         Some(Action::Model {
             id: "beta/two".into(),
             fast: None,
-            effort: None,
+            effort: crate::EffortChoice::Saved,
             save: crate::ModelSave::Remember
         })
     );
