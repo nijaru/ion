@@ -284,6 +284,12 @@ visible. Deleting a key does not erase older journal records.
 - **Developer:** Drafts, selection, scrolling and disclosure belong to the client. A slow observer can miss transient progress and resynchronize from committed history. Dropping the observer does not stop the run.
 - **Storage:** In-memory history lasts only as long as its owner. Saved sessions use SQLite WAL. Detached readers can page a snapshot without taking the writer lease. Compaction does not delete the original conversation.
 
+Compaction selects a settled prefix before asking the provider for a summary.
+[CompactionPlan::finish](../crates/ion-session/src/context/compact.rs) keeps
+that boundary even if the provider fails or the reply is too large. It checks
+the replacement against the current request budget. The actor commits the
+checkpoint and any required active-turn split together, or neither.
+
 A journal revision can produce more than one displayed item. For example, a queued correction appears after the last tool result in a batch. The two share a revision, but only the result owns the file paths or command evidence. History actions use the full item identity.
 
 ## Execution evidence and interactive cost

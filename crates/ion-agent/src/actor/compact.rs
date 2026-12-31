@@ -3,7 +3,11 @@ pub(super) mod context;
 
 use context::Context;
 use ion_ai::{ContentPart, Message, Request, Role, StopReason, WireError};
-use ion_session::{CompactionPlan, Entry, context::RetryBudget, estimate_context_tokens};
+use ion_session::{
+    CompactionPlan,
+    context::{CompactionSummary as Summary, RetryBudget},
+    estimate_context_tokens,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -31,15 +35,10 @@ impl Mode {
     }
 }
 
-pub(super) enum Summary {
-    Text(Entry),
-    Window(ion_ai::ResponsesWindow),
-}
-
 pub(super) struct Compacted {
     mode: Mode,
     summary: Result<Summary, WireError>,
-    keep_recent_turns: usize,
+    plan: CompactionPlan,
 }
 
 impl SessionActor {
@@ -96,11 +95,7 @@ impl SessionActor {
         } else {
             self.context().plan(&mode, instructions).await
         };
-        let context::Prepared {
-            plan,
-            keep_recent_turns,
-            native,
-        } = match plan {
+        let context::Prepared { mut plan, native } = match plan {
             Ok(Some(plan)) => plan,
             out => {
                 if let Mode::Manual { tx: Some(tx), .. } = mode {
@@ -131,14 +126,14 @@ impl SessionActor {
         let id = self.id.0.clone();
         self.work = Work::Compact(tokio::spawn(async move {
             let summary = if remote {
-                summarize(&p, plan, native, id, &cancel).await
+                summarize(&p, &mut plan, native, id, &cancel).await
             } else {
                 Err(unavailable())
             };
             Next::Compacted(Box::new(Compacted {
                 mode,
                 summary,
-                keep_recent_turns,
+                plan,
             }))
         }));
         Ok(true)
@@ -154,8 +149,7 @@ impl SessionActor {
         let saved = if cancelled {
             Ok(None)
         } else {
-            self.commit_compaction(summary, out.keep_recent_turns, overflow)
-                .await
+            self.commit_compaction(out.plan, summary, overflow).await
         };
         self.publish(Notice::Compacting(false));
         let saved = match saved {
@@ -196,14 +190,11 @@ impl SessionActor {
 
     async fn commit_compaction(
         &mut self,
+        plan: CompactionPlan,
         summary: Option<Summary>,
-        keep_recent_turns: usize,
         overflow: Option<RetryBudget>,
     ) -> Result<Option<CompactOutcome>, RuntimeError> {
-        let saved = self
-            .context()
-            .save(summary, keep_recent_turns, overflow)
-            .await?;
+        let saved = self.context().save(plan, summary, overflow).await?;
         if saved.is_some() {
             self.hint = Default::default();
             if let Some(n) = self.context_tokens().await? {
@@ -216,7 +207,7 @@ impl SessionActor {
 
 pub(super) async fn summarize(
     p: &RuntimeProfile,
-    mut plan: CompactionPlan,
+    plan: &mut CompactionPlan,
     native: Option<Request>,
     id: String,
     cancel: &CancellationToken,
@@ -233,31 +224,22 @@ pub(super) async fn summarize(
         if *result.source() != p.replay_source() {
             return Err(WireError::Protocol("compaction route changed".into()));
         }
-        let signed = match result {
+        match &result {
             ion_ai::NativeSummary::Window(window) => {
                 if window.envelope != envelope || !window.valid() {
                     return Err(WireError::Protocol("invalid compacted window".into()));
                 }
-                return Ok(Summary::Window(window));
             }
-            ion_ai::NativeSummary::Signed(s) => s,
-        };
-        if signed.proof.source.api != Some(ion_ai::WireFormat::Anthropic)
-            || signed.content.trim().is_empty()
-            || signed.proof.signature.trim().is_empty()
-        {
-            return Err(WireError::Protocol("invalid signed summary".into()));
+            ion_ai::NativeSummary::Signed(signed) => {
+                if signed.proof.source.api != Some(ion_ai::WireFormat::Anthropic)
+                    || signed.content.trim().is_empty()
+                    || signed.proof.signature.trim().is_empty()
+                {
+                    return Err(WireError::Protocol("invalid signed summary".into()));
+                }
+            }
         }
-        return Ok(Summary::Text(Entry::Compaction {
-            covered_through: plan.covered_through,
-            summary: signed.content,
-            local_fallback: false,
-            proof: Some(Box::new(ion_ai::CheckpointProof::Signed(signed.proof))),
-            pinned: plan.pinned,
-            recent: plan.recent,
-            recent_inputs: plan.recent_inputs,
-            files: plan.files,
-        }));
+        return Ok(Summary::Native(result));
     }
     let route = p.compaction.summarizer.as_ref();
     let (provider, model, window) = match route {
@@ -323,16 +305,7 @@ pub(super) async fn summarize(
     if summary.is_empty() {
         return Err(WireError::Protocol("summarizer returned no text".into()));
     }
-    Ok(Summary::Text(Entry::Compaction {
-        covered_through: plan.covered_through,
-        summary,
-        pinned: plan.pinned,
-        recent: plan.recent,
-        recent_inputs: plan.recent_inputs,
-        files: plan.files,
-        local_fallback: false,
-        proof: None,
-    }))
+    Ok(Summary::Text(summary))
 }
 
 fn message(text: String) -> Message {

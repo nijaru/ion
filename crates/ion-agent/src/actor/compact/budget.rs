@@ -1,10 +1,7 @@
 use std::borrow::Cow;
 
 use ion_ai::{ModelContext, ReplaySource};
-use ion_session::{
-    AttemptId, ContextConfig, Entry, MachineError, Record, Seq,
-    context::{RetryBudget, fit_checkpoint, plan_local_checkpoint},
-};
+use ion_session::{MachineError, Record, Seq, context::RetryBudget};
 
 use crate::turn::attempt_context;
 use crate::{RuntimeError, RuntimeProfile, actor::store::Owner};
@@ -31,19 +28,16 @@ pub(super) fn check_summary(
 pub(super) struct Budget<'a> {
     pub records: Cow<'a, [Record]>,
     pub source: ReplaySource,
-    pub limit: usize,
-    pub checkpoint: usize,
+    pub room: usize,
     pub session: ion_session::SessionId,
     pub rev: Seq,
-    cfg: &'a ContextConfig,
-    overflow: Option<AttemptId>,
 }
 
 impl<'a> Budget<'a> {
     pub fn new(
         s: &'a Owner,
         desired: ModelContext,
-        profile: &'a RuntimeProfile,
+        profile: &RuntimeProfile,
         overflow: Option<RetryBudget>,
     ) -> Result<Self, RuntimeError> {
         let (head, mut env) = s.envelope(desired, profile)?;
@@ -66,51 +60,12 @@ impl<'a> Budget<'a> {
         }
         env.req.native_summary = None;
         env.req.reset_history(env.source.api);
-        let checkpoint = env.bytes();
         Ok(Self {
             records,
-            cfg,
-            overflow: overflow.map(|budget| budget.attempt),
+            room: limit.saturating_sub(env.bytes()),
             source: env.source,
-            limit,
-            checkpoint,
             session: head.session,
             rev: head.rev,
         })
-    }
-
-    pub fn local(&self, keep_recent_turns: usize) -> Option<Entry> {
-        let mut cfg = self.cfg.clone();
-        cfg.keep_recent_turns = keep_recent_turns;
-        plan_local_checkpoint(
-            &self.records,
-            &self.source,
-            &cfg,
-            self.limit.checked_sub(self.checkpoint)?,
-            self.overflow,
-        )
-    }
-
-    pub fn replacement(&self, entry: Entry) -> Option<Vec<Entry>> {
-        let extra = match &entry {
-            Entry::Compaction { proof: Some(p), .. } => match p.as_ref() {
-                ion_ai::CheckpointProof::Window(w) => w.bytes(),
-                _ => 0,
-            },
-            _ => 0,
-        };
-        fit_checkpoint(
-            &self.records,
-            Record {
-                seq: Seq(self.rev.0.checked_add(1)?),
-                entry,
-            },
-            &self.source,
-            self.cfg,
-            self.limit
-                .checked_sub(self.checkpoint)?
-                .checked_sub(extra)?,
-            self.overflow,
-        )
     }
 }

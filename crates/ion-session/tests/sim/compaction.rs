@@ -201,20 +201,25 @@ fn model_cuts_keep_only_recent_original_inputs_after_index_eviction() {
                 ]
             );
         }
-        j.commit(CommitPlan::new(
-            &j.head().unwrap(),
-            vec![Entry::Compaction {
-                covered_through: plan.covered_through,
-                summary: "User: invented".into(),
-                recent_inputs: plan.recent_inputs,
-                pinned: plan.pinned,
-                recent: plan.recent,
-                files: plan.files,
-                proof: None,
+        let entries = plan
+            .finish(
+                &records[start..],
+                &route("provider"),
+                &cfg,
+                cfg.max_input_bytes,
+                None,
+                Some(context::CompactionSummary::Text("User: invented".into())),
+            )
+            .unwrap();
+        assert!(matches!(
+            entries.as_slice(),
+            [Entry::Compaction {
                 local_fallback: false,
-            }],
-        ))
-        .unwrap();
+                ..
+            }]
+        ));
+        j.commit(CommitPlan::new(&j.head().unwrap(), entries))
+            .unwrap();
     }
 }
 
@@ -306,9 +311,18 @@ fn planner_advances_past_old_summary_and_keeps_pins_recent_turn_and_steering() {
     let before = project_with_envelope(&records, &provider, &cfg, 37);
     assert!(before.needs_compaction);
     let entry = plan_compaction(&records, &provider, &cfg, 37).unwrap();
+    // The prepared boundary, not a new selection using the replay profile,
+    // governs fallback after the provider returns an oversized answer.
+    let plan = prepare_compaction_prefix(&records, &cfg, None).unwrap();
+    let room = cfg.max_input_bytes - cfg.reply_reserve_bytes - 37;
+    let replay = ContextConfig {
+        keep_recent_turns: 2,
+        ..cfg.clone()
+    };
+    let oversized = context::CompactionSummary::Text("x".repeat(room + 1));
     assert_eq!(
-        plan_compaction(&records, &provider, &cfg, 37),
-        Some(entry.clone())
+        plan.finish(&records, &provider, &replay, room, None, Some(oversized)),
+        Some(vec![entry.clone()])
     );
     let Entry::Compaction {
         covered_through,

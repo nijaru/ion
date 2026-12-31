@@ -1,8 +1,8 @@
 use std::{borrow::Cow, collections::BTreeSet};
 
-use ion_ai::{ContentPart, Message, ReplaySource};
+use ion_ai::{CheckpointProof, ContentPart, Message, NativeSummary, ReplaySource};
 
-use crate::{CheckpointFiles, Entry, ExecutionNote, Record, Seq, ToolStatus};
+use crate::{AttemptId, CheckpointFiles, Entry, ExecutionNote, Record, Seq, ToolStatus};
 
 pub(super) mod evidence;
 mod files;
@@ -112,7 +112,59 @@ fn prepare_prefix(
     })
 }
 
-/// Plans a settled-prefix compaction if the retained context and summary fit the input budget.
+/// Provider output for a prepared cut. The session owns the evidence and
+/// decides whether the complete replacement fits, not the summarizer.
+pub enum CompactionSummary {
+    Text(String),
+    Native(NativeSummary),
+}
+
+impl CompactionPlan {
+    /// Finish the prepared cut against the current frozen input. Return only
+    /// entries that fit together, including any split needed on overflow.
+    /// A missing or oversized provider result falls back to local evidence.
+    pub fn finish(
+        self,
+        records: &[Record],
+        target: &ReplaySource,
+        cfg: &ContextConfig,
+        room: usize,
+        overflow: Option<AttemptId>,
+        summary: Option<CompactionSummary>,
+    ) -> Option<Vec<Entry>> {
+        let cut = self.covered_through;
+        let local = |window| local_checkpoint(records, cut, target, cfg, room, overflow, window);
+        summary
+            .and_then(|summary| {
+                let (summary, proof) = match summary {
+                    CompactionSummary::Text(text) => (text, None),
+                    CompactionSummary::Native(NativeSummary::Signed(s)) => {
+                        (s.content, Some(Box::new(CheckpointProof::Signed(s.proof))))
+                    }
+                    CompactionSummary::Native(NativeSummary::Window(window)) => {
+                        return local(Some(window));
+                    }
+                };
+                let rec = Record {
+                    seq: Seq(records.last()?.seq.0.checked_add(1)?),
+                    entry: Entry::Compaction {
+                        covered_through: cut,
+                        summary,
+                        recent: self.recent,
+                        recent_inputs: self.recent_inputs,
+                        files: self.files,
+                        local_fallback: false,
+                        proof,
+                        pinned: self.pinned,
+                    },
+                };
+                super::fit_checkpoint(records, rec, target, cfg, room, overflow)
+            })
+            .or_else(|| local(None))
+    }
+}
+
+/// Plan a local-only checkpoint without building a model transcript.
 pub fn plan_compaction(
     records: &[Record],
     target: &ReplaySource,
@@ -123,25 +175,27 @@ pub fn plan_compaction(
         .max_input_bytes
         .checked_sub(cfg.reply_reserve_bytes)?
         .checked_sub(envelope_bytes)?;
-    plan_local_checkpoint(records, target, cfg, room, None)
+    let cut = select_compaction_cut(records, cfg.keep_recent_turns)?;
+    local_checkpoint(records, cut, target, cfg, room, None, None)?.pop()
 }
 
-/// Size a candidate against the retained messages. On overflow only, a
-/// prospective split can make room for the summary. The caller must still
-/// use `fit_checkpoint` to validate the final projection and commit both cuts.
-pub fn plan_local_checkpoint(
+fn local_checkpoint(
     records: &[Record],
+    cut: Seq,
     target: &ReplaySource,
     cfg: &ContextConfig,
     room: usize,
-    overflow: Option<crate::AttemptId>,
-) -> Option<Entry> {
+    overflow: Option<AttemptId>,
+    window: Option<ion_ai::ResponsesWindow>,
+) -> Option<Vec<Entry>> {
+    // Native windows have no readable summary. Reserve the opaque payload
+    // before sizing the portable evidence for the same settled cut.
+    let room = room.checked_sub(window.as_ref().map_or(0, ion_ai::ResponsesWindow::bytes))?;
     let prev = previous(records);
     let covered = prev.map_or(Seq(0), |(seq, _, _)| seq);
     let checkpoint = latest_compaction(records);
     let after = records.partition_point(|rec| rec.seq <= covered);
     let records = &records[after..];
-    let cut = select_cut(records, cfg.keep_recent_turns)?;
     let split = records.partition_point(|rec| rec.seq <= cut);
     let mut rec = Record {
         seq: Seq(records.last()?.seq.0.checked_add(1)?),
@@ -151,8 +205,8 @@ pub fn plan_local_checkpoint(
             recent: Vec::new(),
             recent_inputs: Vec::new(),
             files: CheckpointFiles::default(),
-            local_fallback: true,
-            proof: None,
+            local_fallback: window.is_none(),
+            proof: window.map(|w| Box::new(CheckpointProof::Window(w))),
             pinned: pins(&records[..split], prev),
         },
     };
@@ -189,7 +243,7 @@ pub fn plan_local_checkpoint(
         *recent_inputs = inputs;
         *paths = files;
     }
-    Some(rec.entry)
+    super::fit_checkpoint(records, rec, target, cfg, room, overflow)
 }
 
 pub fn select_compaction_cut(records: &[Record], keep_recent_turns: usize) -> Option<Seq> {

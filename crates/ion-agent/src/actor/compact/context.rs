@@ -21,7 +21,6 @@ pub(in crate::actor) struct Context<'a> {
 
 pub(super) struct Prepared {
     pub plan: CompactionPlan,
-    pub keep_recent_turns: usize,
     pub native: Option<Request>,
 }
 
@@ -101,13 +100,12 @@ impl Context<'_> {
                             .context_window
                             .map_or(0, |_| cfg.compaction.keep_recent_tokens),
                         context.keep_recent_turns,
-                        budget.limit.saturating_sub(budget.checkpoint),
+                        budget.room,
                     ) else {
                         return Ok(None);
                     };
                     keep
                 };
-                let keep_recent_turns = context.keep_recent_turns;
                 if instructions.is_none()
                     && mode_overflow.is_none()
                     && cfg.compaction.summarizer.is_none()
@@ -134,19 +132,13 @@ impl Context<'_> {
                         )
                         .map(|plan| Prepared {
                             plan,
-                            keep_recent_turns,
                             native: Some(req),
                         }));
                     }
                 }
                 Ok(
-                    prepare_compaction_prefix(records, &context, instructions.as_deref()).map(
-                        |plan| Prepared {
-                            plan,
-                            keep_recent_turns,
-                            native: None,
-                        },
-                    ),
+                    prepare_compaction_prefix(records, &context, instructions.as_deref())
+                        .map(|plan| Prepared { plan, native: None }),
                 )
             })
             .await
@@ -154,8 +146,8 @@ impl Context<'_> {
 
     pub(super) async fn save(
         &self,
+        plan: CompactionPlan,
         summary: Option<super::Summary>,
-        keep_recent_turns: usize,
         overflow: Option<RetryBudget>,
     ) -> Result<Option<CompactOutcome>, RuntimeError> {
         let p = self.profile.clone();
@@ -163,44 +155,26 @@ impl Context<'_> {
         self.port
             .commit(move |s| {
                 let budget = Budget::new(s, desired, &p, overflow)?;
-                let rev = budget.rev;
-                let local = || budget.local(keep_recent_turns);
-                let item = summary
-                    .and_then(|summary| {
-                        let entry = match summary {
-                            super::Summary::Text(entry) => entry,
-                            super::Summary::Window(window) => {
-                                // A window has no readable summary. Derive a portable
-                                // checkpoint from the same settled cut without a second call.
-                                let mut entry = local()?;
-                                let Entry::Compaction {
-                                    proof,
-                                    local_fallback,
-                                    ..
-                                } = &mut entry
-                                else {
-                                    return None;
-                                };
-                                *local_fallback = false;
-                                *proof = Some(Box::new(ion_ai::CheckpointProof::Window(window)));
-                                entry
-                            }
-                        };
-                        budget
-                            .replacement(entry)
-                            .map(|entries| (entries, CompactOutcome::Compacted))
-                    })
-                    .or_else(|| {
-                        local()
-                            .and_then(|entry| budget.replacement(entry))
-                            .map(|entries| (entries, CompactOutcome::LocalFallback))
-                    });
-                let Some((entries, outcome)) = item else {
+                let Some(entries) = plan.finish(
+                    &budget.records,
+                    &budget.source,
+                    &p.context,
+                    budget.room,
+                    overflow.map(|b| b.attempt),
+                    summary,
+                ) else {
                     return Ok(None);
+                };
+                let outcome = match entries.first() {
+                    Some(Entry::Compaction {
+                        local_fallback: true,
+                        ..
+                    }) => CompactOutcome::LocalFallback,
+                    _ => CompactOutcome::Compacted,
                 };
                 s.commit(CommitPlan {
                     session: budget.session,
-                    expected_rev: rev,
+                    expected_rev: budget.rev,
                     entries,
                 })?;
                 Ok(Some(outcome))

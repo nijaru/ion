@@ -3,7 +3,7 @@ mod compact;
 mod usage;
 
 pub use compact::{
-    CompactionPlan, plan_compaction, plan_local_checkpoint, prepare_compaction_prefix,
+    CompactionPlan, CompactionSummary, plan_compaction, prepare_compaction_prefix,
     prepare_native_prefix, select_compaction_cut,
 };
 pub use usage::{
@@ -384,7 +384,7 @@ fn finish_sized(
 /// Return the exact entries to commit, preferring the complete active turn.
 /// An overflow may require an additional split. Size both projections against
 /// the same borrowed tail without cloning the journal or its tool results.
-pub fn fit_checkpoint(
+fn fit_checkpoint(
     records: &[Record],
     mut checkpoint: Record,
     target: &ReplaySource,
