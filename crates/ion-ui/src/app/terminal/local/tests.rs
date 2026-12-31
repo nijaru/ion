@@ -180,9 +180,12 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         &mut app,
         Action::Model {
             id: "priced".into(),
-            fast: Some(false),
-            effort: crate::EffortChoice::Saved,
-            save: crate::ModelSave::Remember,
+            owner: crate::ExpectedOwner::Native,
+            options: crate::ModelOptions {
+                fast: Some(false),
+                effort: crate::EffortChoice::Saved,
+                save: crate::ModelSave::Remember,
+            },
         },
     )
     .await;
@@ -210,9 +213,12 @@ async fn model_action_refreshes_limits_and_prices_without_resetting_totals() {
         &mut app,
         Action::Model {
             id: "unknown".into(),
-            fast: Some(false),
-            effort: crate::EffortChoice::Saved,
-            save: crate::ModelSave::Remember,
+            owner: crate::ExpectedOwner::Native,
+            options: crate::ModelOptions {
+                fast: Some(false),
+                effort: crate::EffortChoice::Saved,
+                save: crate::ModelSave::Remember,
+            },
         },
     )
     .await;
@@ -230,11 +236,10 @@ async fn accepted_model_with_a_save_warning_is_not_a_rejected_target() {
         async fn switch_model(
             &self,
             session: &Session,
-            id: &str,
-            _: crate::ModelOptions,
+            target: &crate::Destination,
         ) -> Result<crate::ModelSwitch, String> {
             let mut model = session.settings().await.unwrap().model;
-            model.model = ModelId(id.into());
+            model.model = ModelId(target.id.clone());
             session
                 .set_model(
                     std::sync::Arc::new(ScriptedProvider::new([])),
@@ -255,9 +260,12 @@ async fn accepted_model_with_a_save_warning_is_not_a_rejected_target() {
     let mut app = TuiApp::new(80, 24);
     let action = Action::Model {
         id: "new".into(),
-        effort: crate::EffortChoice::Saved,
-        fast: None,
-        save: crate::ModelSave::Remember,
+        owner: crate::ExpectedOwner::Native,
+        options: crate::ModelOptions {
+            effort: crate::EffortChoice::Saved,
+            fast: None,
+            save: crate::ModelSave::Remember,
+        },
     };
     assert!(matches!(
         host_action(&session, &Host, &mut app, action).await,
@@ -389,9 +397,12 @@ async fn speed_saves_only_the_default_and_selects_only_the_live_tier() {
         app.next_action(),
         Some(Action::Model {
             id: "lab/test".into(),
-            effort: crate::EffortChoice::Exact(None),
-            fast: Some(true),
-            save: crate::ModelSave::Temporary,
+            owner: crate::ExpectedOwner::Native,
+            options: crate::ModelOptions {
+                effort: crate::EffortChoice::Exact(None),
+                fast: Some(true),
+                save: crate::ModelSave::Temporary,
+            }
         })
     );
     session.close().await.unwrap();
@@ -590,6 +601,33 @@ async fn explicit_model_lookup_crosses_the_picker_scope_but_offline_does_not_sel
     let s = rt.open_memory().await.unwrap();
     let mut app = TuiApp::new(100, 24);
     app.session.snapshot = Snapshot::read(&s, &Host).await.unwrap();
+    // A cancelled options screen must not authorize or veto the next lookup
+    // of the same ID. The fresh catalog now routes this model natively.
+    let mut old = Host.models().await.unwrap();
+    old.agents.insert("local".into());
+    old.agent_owners.insert("local".into(), "old-peer".into());
+    old.facts.insert(
+        "local/outside".into(),
+        crate::ModelFacts {
+            controls: Some(crate::ModelMeta::default()),
+            ..Default::default()
+        },
+    );
+    old.rows.retain(|r| r.id == "local/outside");
+    app.start_models("");
+    app.model_rows(&Host, app.models_request().unwrap(), Ok(old), Some(Ok(())));
+    let mut out = ShadowDiff::new(Vec::new());
+    app.render(Instant::now(), &mut out).unwrap();
+    app.key(crate::Key::Right);
+    app.render(Instant::now(), &mut out).unwrap();
+    assert!(matches!(
+        app.session.menu.as_ref().unwrap().screen,
+        MenuScreen::Thinking
+    ));
+    app.key(crate::Key::Escape);
+    app.render(Instant::now(), &mut out).unwrap();
+    app.key(crate::Key::Escape);
+    assert!(app.session.menu.is_none());
     app.session.model_scope = Some(vec!["local/inside".into()]);
     host_action(
         &s,
@@ -1862,38 +1900,64 @@ async fn acp_command_or_bridge_edit_on_disk_blocks_stale_model_switch() {
         async fn switch_model(
             &self,
             _session: &Session,
-            _id: &str,
-            _options: crate::ModelOptions,
+            _target: &crate::Destination,
         ) -> Result<crate::ModelSwitch, String> {
             panic!("switch_model must not run after ACP owner identity changed on disk");
         }
     }
 
     let s = test_session().await;
+    for staged in [false, true] {
+        let mut app = TuiApp::new(80, 24);
+        app.start_models("");
+        let token = app.models_request().expect("models request");
+        let initial = ChangingPeerHost.models().await.unwrap();
+        app.model_rows(&ChangingPeerHost, token, Ok(initial), None);
+        // Simulate a background refresh observing the edited identity on disk while
+        // the rows stay identical: it must not overwrite the displayed owner.
+        let mut refreshed = ChangingPeerHost.models().await.unwrap();
+        refreshed
+            .agent_owners
+            .insert("peer".into(), "owner-after-disk-edit".into());
+        if staged {
+            refreshed.facts.insert(
+                "peer/model".into(),
+                crate::ModelFacts {
+                    controls: Some(crate::ModelMeta::default()),
+                    ..Default::default()
+                },
+            );
+        }
+        app.model_rows(&ChangingPeerHost, token, Ok(refreshed), Some(Ok(())));
+        if staged {
+            app.render(Instant::now(), &mut ShadowDiff::new(Vec::new()))
+                .unwrap();
+            app.key(Key::Right);
+        }
+        app.render(Instant::now(), &mut ShadowDiff::new(Vec::new()))
+            .unwrap();
+        app.key(Key::Enter);
+        let action = app.next_action().expect("model switch action");
+        assert!(matches!(
+            host_action(&s, &ChangingPeerHost, &mut app, action).await,
+            Outcome::Review
+        ));
+        assert_eq!(
+            app.session.warning.as_deref(),
+            Some("Model ownership changed on disk; reopen /model")
+        );
+    }
     let mut app = TuiApp::new(80, 24);
-    app.start_models("");
-    let token = app.models_request().expect("models request");
-    let initial = ChangingPeerHost.models().await.unwrap();
-    app.model_rows(&ChangingPeerHost, token, Ok(initial), None);
-    // Simulate a background refresh observing the edited identity on disk while
-    // the rows stay identical: it must not overwrite the displayed owner.
-    let mut refreshed = ChangingPeerHost.models().await.unwrap();
-    refreshed
-        .agent_owners
-        .insert("peer".into(), "owner-after-disk-edit".into());
-    app.model_rows(&ChangingPeerHost, token, Ok(refreshed), Some(Ok(())));
-    app.render(Instant::now(), &mut ShadowDiff::new(Vec::new()))
-        .unwrap();
-    app.key(Key::Enter);
-    let action = app.next_action().expect("model switch action");
     assert!(matches!(
-        host_action(&s, &ChangingPeerHost, &mut app, action).await,
+        host_action(
+            &s,
+            &ChangingPeerHost,
+            &mut app,
+            Action::FindModel("peer/model".into())
+        )
+        .await,
         Outcome::Review
     ));
-    assert_eq!(
-        app.session.warning.as_deref(),
-        Some("Model ownership changed on disk; reopen /model")
-    );
     s.close().await.unwrap();
 }
 

@@ -119,6 +119,7 @@ impl MenuScreen {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::app) struct Pick {
     pub(super) id: String,
+    owner: crate::ExpectedOwner,
     effort: Option<ion_ai::Effort>,
     saved_fast: bool,
     fast: Option<bool>,
@@ -314,6 +315,7 @@ impl TuiApp {
         };
         let Some(meta) = facts.controls else { return };
         let pick = Pick {
+            owner: menu.selected_owner(),
             id: id.clone(),
             effort,
             saved_fast: meta.default_fast.unwrap_or(false),
@@ -357,9 +359,12 @@ impl TuiApp {
             self.session.menu = None;
             self.session.actions.push_back(super::Action::Model {
                 id: pick.id,
-                effort: crate::EffortChoice::Exact(pick.effort),
-                save: crate::ModelSave::Remember,
-                fast: Some(fast),
+                owner: pick.owner,
+                options: crate::ModelOptions {
+                    effort: crate::EffortChoice::Exact(pick.effort),
+                    save: crate::ModelSave::Remember,
+                    fast: Some(fast),
+                },
             });
             return;
         }
@@ -626,14 +631,16 @@ impl Menu {
             (MenuScreen::Models(browser), Some(Choice::Model(id))) if browser.models.peer(id).is_some())
     }
 
-    pub(in crate::app) fn selected_owner(&self) -> crate::app::ExpectedOwner {
+    pub(in crate::app) fn selected_owner(&self) -> crate::ExpectedOwner {
         match (&self.screen, self.picker.selected().map(|r| &r.id)) {
-            (MenuScreen::Models(browser), Some(Choice::Model(id)))
-                if browser.models.peer(id).is_some() =>
-            {
-                crate::app::ExpectedOwner::Peer(browser.models.peer_owner(id).map(str::to_owned))
+            (MenuScreen::Models(browser), Some(Choice::Model(id))) => {
+                crate::ExpectedOwner::catalog(
+                    id,
+                    &browser.models.agents,
+                    &browser.models.agent_owners,
+                )
             }
-            _ => crate::app::ExpectedOwner::Native,
+            _ => crate::ExpectedOwner::Native,
         }
     }
 }

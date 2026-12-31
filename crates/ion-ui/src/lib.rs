@@ -13,10 +13,10 @@ use ion_tui::{
 };
 
 pub use app::{
-    Action, AgentChange, CredentialChange, Destination, EffortChoice, ForkTarget, Intent, Mode,
-    ModelCatalog, ModelFacts, ModelMeta, ModelOptions, ModelPricing, ModelSave, ModelSwitch,
-    ProviderAccess, ProviderInfo, Reload, SessionRows, SkillCommand, StatusOptions, Task,
-    TerminalStart, ToolSetting, TreeSource, TreeTarget, TuiApp, TuiError, TuiHost, UiPrefs,
+    Action, AgentChange, CredentialChange, Destination, EffortChoice, ExpectedOwner, ForkTarget,
+    Intent, Mode, ModelCatalog, ModelFacts, ModelMeta, ModelOptions, ModelPricing, ModelSave,
+    ModelSwitch, ProviderAccess, ProviderInfo, Reload, SessionRows, SkillCommand, StatusOptions,
+    Task, TerminalStart, ToolSetting, TreeSource, TreeTarget, TuiApp, TuiError, TuiHost, UiPrefs,
     run_terminal, run_terminal_with_host, run_terminal_with_mode,
 };
 #[cfg(windows)]

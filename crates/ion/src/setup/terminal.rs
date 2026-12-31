@@ -480,10 +480,9 @@ impl TuiHost for Host<'_> {
     async fn switch_model(
         &self,
         session: &Session,
-        id: &str,
-        options: ion_ui::ModelOptions,
+        target: &ion_ui::Destination,
     ) -> std::result::Result<ModelSwitch, String> {
-        self.switch_route(session, id, options)
+        self.switch_route(session, target)
             .await
             .map(|(selected, _)| selected)
     }

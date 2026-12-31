@@ -117,10 +117,13 @@ impl Host<'_> {
             let switched = self
                 .switch_route(
                     session,
-                    &id,
-                    ModelOptions {
-                        save: ion_ui::ModelSave::Remember,
-                        ..Default::default()
+                    &ion_ui::Destination {
+                        id: id.clone(),
+                        owner: None,
+                        options: ModelOptions {
+                            save: ion_ui::ModelSave::Remember,
+                            ..Default::default()
+                        },
                     },
                 )
                 .await

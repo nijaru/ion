@@ -94,10 +94,9 @@ pub enum Action {
     },
     SaveSpeed(bool),
     Model {
-        fast: Option<bool>,
         id: String,
-        effort: EffortChoice,
-        save: ModelSave,
+        owner: ExpectedOwner,
+        options: ModelOptions,
     },
     Agents,
     Agent(String),
@@ -185,9 +184,36 @@ struct UiState {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::app) enum ExpectedOwner {
+pub enum ExpectedOwner {
     Native,
     Peer(Option<String>),
+}
+
+impl ExpectedOwner {
+    fn from_peer(peer: Option<String>) -> Self {
+        peer.map_or(Self::Native, |id| Self::Peer(Some(id)))
+    }
+
+    fn catalog(
+        id: &str,
+        agents: &std::collections::BTreeSet<String>,
+        owners: &std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        match id.split_once('/') {
+            Some((provider, _)) if agents.contains(provider) => {
+                Self::Peer(owners.get(provider).cloned())
+            }
+            _ => Self::Native,
+        }
+    }
+
+    fn matches(&self, owner: Option<&str>) -> bool {
+        match self {
+            Self::Native => owner.is_none(),
+            Self::Peer(None) => owner.is_some(),
+            Self::Peer(Some(id)) => owner == Some(id.as_str()),
+        }
+    }
 }
 
 // Replaced as a unit on handoff. No projection, pending action or
@@ -219,7 +245,6 @@ struct SessionState {
     task_pending: bool,
     operator: bool,
     settled: Option<TurnId>,
-    expected_model_owner: Option<(String, ExpectedOwner)>,
     pending: turns::Pending,
     stop: turns::Stop,
     compacting: bool,

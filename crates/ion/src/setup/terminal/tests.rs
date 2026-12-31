@@ -13,6 +13,14 @@ use crate::setup::{Open, Target, reopen};
 use ion_harness::routes::model_ref;
 use ion_ui::ModelPricing;
 
+fn native(id: &str) -> ion_ui::Destination {
+    ion_ui::Destination {
+        id: id.into(),
+        owner: None,
+        options: Default::default(),
+    }
+}
+
 #[tokio::test]
 async fn tree_does_not_restore_a_prompt_before_an_intervening_model_change() {
     let dir = tempfile::tempdir().unwrap();
@@ -180,7 +188,7 @@ async fn search_authority_follows_accepted_settings_through_toggle_switch_and_re
         Ok(())
     })
     .unwrap();
-    host.switch_model(&session, "local/second", Default::default())
+    host.switch_model(&session, &native("local/second"))
         .await
         .unwrap();
     assert_eq!(identity(), Some(direct));
@@ -249,12 +257,12 @@ async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env
     let status = || host.search_settings().unwrap().state;
     let first = id().unwrap();
     assert_eq!(status(), "On · Native (OpenAI)");
-    host.switch_model(&session, "openai/second", Default::default())
+    host.switch_model(&session, &native("openai/second"))
         .await
         .unwrap();
     assert_ne!(first, id().unwrap());
     assert_eq!(status(), "On · Native (OpenAI)");
-    host.switch_model(&session, "google/gemini", Default::default())
+    host.switch_model(&session, &native("google/gemini"))
         .await
         .unwrap();
     let google = id().unwrap();
@@ -269,7 +277,7 @@ async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env
     assert!(id().is_none());
     assert_eq!(status(), "Unavailable");
     assert!(
-        host.switch_model(&session, "google/gemini", Default::default())
+        host.switch_model(&session, &native("google/gemini"))
             .await
             .is_err()
     );
@@ -285,7 +293,7 @@ async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env
     assert_eq!(status(), "On · Native (Gemini)");
     assert_eq!(id(), Some(google));
     host.set_tool(&session, WebSearch, false).await.unwrap();
-    host.switch_model(&session, "proxy/gemini", Default::default())
+    host.switch_model(&session, &native("proxy/gemini"))
         .await
         .unwrap();
     host.set_tool(&session, WebSearch, true).await.unwrap();
@@ -316,16 +324,16 @@ async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env
     assert_eq!(status(), "On · Gemini");
     host.set_search(&session, Default::default()).await.unwrap();
     assert!(id().is_none());
-    host.switch_model(&session, "openrouter/google/gemini", Default::default())
+    host.switch_model(&session, &native("openrouter/google/gemini"))
         .await
         .unwrap();
     assert_eq!(status(), "On · Native (OpenRouter)");
     assert!(id().is_some());
-    host.switch_model(&session, "proxy/gemini", Default::default())
+    host.switch_model(&session, &native("proxy/gemini"))
         .await
         .unwrap();
     assert!(id().is_none());
-    host.switch_model(&session, "openai/first", Default::default())
+    host.switch_model(&session, &native("openai/first"))
         .await
         .unwrap();
     assert_eq!(id(), Some(first));
@@ -397,7 +405,7 @@ async fn model_changes_keep_the_idle_loadout_until_resource_reload() {
             .unwrap();
     };
     edit("find", "ION_TEST_FIRST_KEY");
-    host.switch_model(&session, "local/second", Default::default())
+    host.switch_model(&session, &native("local/second"))
         .await
         .unwrap();
     assert_eq!(names(), ["grep", "read", "subagent"]);
@@ -1270,7 +1278,7 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let path = reopened.history_path().unwrap().to_owned();
     let stale = reopen::read(&path).unwrap();
     let rev = reopened.status().await.unwrap().0;
-    host.switch_model(&reopened, "desktop/alt-model", Default::default())
+    host.switch_model(&reopened, &native("desktop/alt-model"))
         .await
         .unwrap()
         .check("desktop/alt-model")

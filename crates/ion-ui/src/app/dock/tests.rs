@@ -2328,9 +2328,12 @@ fn modal_picker_filters_isolates_paste_and_wheel_and_invalidates_paint_on_resize
         app.next_action(),
         Some(Action::Model {
             id: "beta/two".into(),
-            fast: None,
-            effort: crate::EffortChoice::Saved,
-            save: crate::ModelSave::Remember
+            owner: crate::ExpectedOwner::Native,
+            options: crate::ModelOptions {
+                fast: None,
+                effort: crate::EffortChoice::Saved,
+                save: crate::ModelSave::Remember
+            }
         })
     );
     assert_eq!(app.ui.composer.text(), "draft stays safe");

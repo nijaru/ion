@@ -226,7 +226,7 @@ async fn apply(
     match action {
         Action::Agent(agent) => {
             let id = host.agent_model(&agent)?;
-            select_model(session, host, app, &id, remember, Some(&agent)).await?;
+            select_model(session, host, app, id, remember, None, Some(&agent)).await?;
         }
         Action::FindModel(query) => {
             let catalog = app.model_routes(host.models().await?);
@@ -239,7 +239,18 @@ async fn apply(
                     effort: crate::EffortChoice::from_override(found.effort),
                     ..remember
                 };
-                select_model(session, host, app, &row.id, options, None).await?;
+                let owner =
+                    crate::ExpectedOwner::catalog(&row.id, &catalog.agents, &catalog.agent_owners);
+                select_model(
+                    session,
+                    host,
+                    app,
+                    row.id.clone(),
+                    options,
+                    Some(owner),
+                    None,
+                )
+                .await?;
             } else {
                 app.start_models(&query);
                 if let Some(id) = app.models_request() {
@@ -249,21 +260,10 @@ async fn apply(
         }
         Action::CycleModel { backward } => {
             let id = cycle(app, host, backward).await?;
-            select_model(session, host, app, &id, ModelOptions::default(), None).await?;
+            select_model(session, host, app, id, ModelOptions::default(), None, None).await?;
         }
-        Action::Model {
-            id,
-            effort,
-            save,
-            fast,
-        } => {
-            let options = ModelOptions {
-                effort,
-                save,
-                fast,
-                ..ModelOptions::default()
-            };
-            select_model(session, host, app, &id, options, None).await?;
+        Action::Model { id, owner, options } => {
+            select_model(session, host, app, id, options, Some(owner), None).await?;
         }
         Action::Agents => app.agents(host).await?,
         Action::ConfigureAgent(id, change) => {
@@ -509,63 +509,47 @@ async fn select_model(
     session: &Session,
     host: &impl TuiHost,
     app: &mut TuiApp,
-    id: &str,
-    mut options: crate::ModelOptions,
+    id: String,
+    options: crate::ModelOptions,
+    expected: Option<crate::ExpectedOwner>,
     agent: Option<&str>,
 ) -> Result<(), String> {
-    let expected_owner = app
+    let active = app
         .session
-        .expected_model_owner
-        .take()
-        .and_then(|(expected_id, owner)| (expected_id == id).then_some(owner));
-    if options.save != crate::ModelSave::Temporary || expected_owner.is_some() {
-        let owner = host.model_owner(id)?;
-        let mismatched = match &expected_owner {
-            Some(crate::app::ExpectedOwner::Native) => owner.is_some(),
-            Some(crate::app::ExpectedOwner::Peer(None)) => owner.is_none(),
-            Some(crate::app::ExpectedOwner::Peer(Some(expected))) => {
-                owner.as_deref() != Some(expected.as_str())
-            }
-            None => false,
-        };
-        if mismatched {
-            return Err("Model ownership changed on disk; reopen /model".into());
-        }
-        options.expected_owner = Some(owner.clone());
-        if options.save != crate::ModelSave::Temporary {
-            let active = app
-                .session
-                .snapshot
-                .settings
-                .as_ref()
-                .and_then(|s| s.peer_id.as_ref());
-            if active == owner.as_ref() {
-                if let Some(agent) = agent {
-                    app.ui.status = Some(format!("Already using {agent}"));
-                    return Ok(());
-                }
-            } else if let Some(excerpt) = session.handoff_excerpt().await.map_err(notice)? {
-                app.offer_handoff(
-                    crate::Destination {
-                        id: id.into(),
-                        owner,
-                        options,
-                    },
-                    excerpt,
-                    None,
-                );
-                return Ok(());
-            }
-        }
+        .snapshot
+        .settings
+        .as_ref()
+        .and_then(|s| s.peer_id.clone());
+    let temporary = options.save == crate::ModelSave::Temporary;
+    // Temporary actions cannot cross owners. The host rechecks the exact
+    // destination against disk before replacing tools or opening a session.
+    let owner = if temporary {
+        active.clone()
+    } else {
+        host.model_owner(&id)?
+    };
+    if expected.is_some_and(|expected| !expected.matches(owner.as_deref())) {
+        return Err("Model ownership changed on disk; reopen /model".into());
     }
-    let selected = host.switch_model(session, id, options).await?;
+    let target = crate::Destination { id, owner, options };
+    if active == target.owner {
+        if let Some(agent) = agent {
+            app.ui.status = Some(format!("Already using {agent}"));
+            return Ok(());
+        }
+    } else if let Some(excerpt) = session.handoff_excerpt().await.map_err(notice)? {
+        app.offer_handoff(target, excerpt, None);
+        return Ok(());
+    }
+    let selected = host.switch_model(session, &target).await?;
+    let id = target.id;
     app.ui.search_settings = host.search_settings();
     let fast = selected.meta.fast;
     let settings = session.settings().await.map_err(notice)?;
     rebind_model(app, settings, selected.meta);
     // Preference or cleanup warnings do not roll back the accepted target.
-    match selected.check(id) {
-        Ok(()) => app.ui.status = Some(model_status(id, fast)),
+    match selected.check(&id) {
+        Ok(()) => app.ui.status = Some(model_status(&id, fast)),
         Err(warning) => app.action_failed(warning),
     }
     Ok(())

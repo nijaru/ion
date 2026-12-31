@@ -183,17 +183,9 @@ impl Host<'_> {
         Ok(())
     }
 
-    fn resolve_route(
-        &self,
-        id: &str,
-        options: ion_ui::ModelOptions,
-    ) -> std::result::Result<Picked, String> {
-        let ion_ui::ModelOptions {
-            save,
-            fast,
-            effort,
-            expected_owner: _,
-        } = options;
+    fn resolve_route(&self, target: &ion_ui::Destination) -> std::result::Result<Picked, String> {
+        let id = &target.id;
+        let ion_ui::ModelOptions { save, fast, effort } = target.options;
         let cfg = self.load_config().map_err(|e| e.to_string())?;
         let (p, m) = id.split_once('/').ok_or("Expected provider/model")?;
         let mut persist = save != ModelSave::Temporary;
@@ -232,6 +224,11 @@ impl Host<'_> {
         let resolved = self
             .prepare(&selection, cfg, Request::Select { effort, fast })
             .map_err(|e| e.to_string())?;
+        // Both in-place changes and handoffs must still resolve to the
+        // exact execution owner selected before this configuration read.
+        if resolved.owner() != target.owner.as_deref() {
+            return Err("Model ownership changed on disk; reopen /model".into());
+        }
         Ok(Picked {
             resolved,
             save: persist.then_some(selection.source),
@@ -261,12 +258,7 @@ impl Host<'_> {
         excerpt: Option<String>,
     ) -> Result<ion_ui::Task<Self>> {
         let settings = current.settings().await?;
-        let Picked { resolved, save, .. } = self
-            .resolve_route(&target.id, target.options.clone())
-            .map_err(input)?;
-        if resolved.owner() != target.owner.as_deref() {
-            return Err(input("Execution owner changed; choose a model again").into());
-        }
+        let Picked { resolved, save, .. } = self.resolve_route(target).map_err(input)?;
         let meta = resolved.meta;
         let mut setup = self.session_setup(resolved)?;
         // A handoff changes conversation ownership, not the checkout. Even a
@@ -290,9 +282,9 @@ impl Host<'_> {
             );
         }
         if let Some(choice) = save
-            && let Err(err) =
-                task.host
-                    .remember_choice(choice, &target.id, target.options.clone(), meta)
+            && let Err(err) = task
+                .host
+                .remember_choice(choice, &target.id, target.options, meta)
         {
             task.notice = Some(format!(
                 "Switched, but could not save model preferences: {err}"
@@ -304,22 +296,16 @@ impl Host<'_> {
     pub(super) async fn switch_route(
         &self,
         session: &Session,
-        id: &str,
-        options: ion_ui::ModelOptions,
+        target: &ion_ui::Destination,
     ) -> std::result::Result<(ModelSwitch, Option<String>), String> {
+        let id = &target.id;
+        let options = target.options;
         let save = options.save;
-        let expected_owner = options.expected_owner.clone();
         let Picked {
             resolved,
             save: persist,
             env,
-        } = self.resolve_route(id, options.clone())?;
-        // Revalidate even if config changed after the picker, cycle or owner check.
-        if let Some(expected) = expected_owner.as_ref()
-            && resolved.owner() != expected.as_deref()
-        {
-            return Err("Model ownership changed on disk; reopen /model".into());
-        }
+        } = self.resolve_route(target)?;
         let active = session.settings().await.map_err(|e| e.to_string())?;
         if resolved.owner() != active.peer_id.as_deref()
             && (save == ModelSave::Temporary

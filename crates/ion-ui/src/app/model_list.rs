@@ -41,11 +41,6 @@ impl Models {
             .filter(|p| self.agents.contains(*p))
     }
 
-    pub fn peer_owner(&self, id: &str) -> Option<&str> {
-        self.peer(id)
-            .and_then(|p| self.agent_owners.get(p).map(String::as_str))
-    }
-
     // Preserve favorites and break search ties in the active owner's favor.
     pub fn prioritize(&self, rows: &mut [PickerRow<Choice>], owner: Option<&str>) {
         if !self.agents.is_empty() {

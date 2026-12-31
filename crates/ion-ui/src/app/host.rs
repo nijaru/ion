@@ -121,15 +121,12 @@ impl EffortChoice {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModelOptions {
     pub effort: EffortChoice,
     pub save: ModelSave,
     /// None uses the model's saved speed.
     pub fast: Option<bool>,
-    /// Optional execution owner (`None` for native, `Some(peer_id)` for ACP)
-    /// already validated by the UI so the host rejects a disk change before switch.
-    pub expected_owner: Option<Option<String>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -577,14 +574,16 @@ pub trait TuiHost: Sized {
     async fn switch_model(
         &self,
         session: &Session,
-        id: &str,
-        options: ModelOptions,
+        target: &Destination,
     ) -> Result<ModelSwitch, String> {
-        let ModelOptions { effort, fast, .. } = options;
+        let ModelOptions { effort, fast, .. } = target.options;
+        if target.owner.is_some() {
+            return Err("This host only supports native models".into());
+        }
         if fast == Some(true) {
             return Err("Fast mode is unavailable".into());
         }
-        let route = self.model(id).await?;
+        let route = self.model(&target.id).await?;
         let meta = self.model_meta(&route.1);
         let backend = ion_agent::ExecutionBackend::Model(route.0);
         let effort = meta.resolve_effort(&backend, effort)?;

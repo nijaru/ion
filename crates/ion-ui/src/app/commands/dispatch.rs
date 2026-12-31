@@ -469,19 +469,18 @@ impl TuiApp {
             }
             Choice::Model(id) => {
                 let effort = models::resolve(&menu.all_rows, &menu.query).effort;
-                let expected_owner = menu.selected_owner();
                 if select == Selection::Options {
-                    self.session.expected_model_owner = Some((id.clone(), expected_owner));
                     self.model_options(id, effort);
                     return;
                 }
-                self.session.expected_model_owner = Some((id.clone(), expected_owner));
                 Action::Model {
                     id,
-                    effort: crate::EffortChoice::from_override(effort),
-                    save: crate::ModelSave::Remember,
-                    // Let the host resolve the route's saved speed, as for /model ID.
-                    fast: None,
+                    owner: menu.selected_owner(),
+                    options: crate::ModelOptions {
+                        effort: crate::EffortChoice::from_override(effort),
+                        save: crate::ModelSave::Remember,
+                        fast: None,
+                    },
                 }
             }
             Choice::Speed(fast) if save => {
@@ -492,17 +491,17 @@ impl TuiApp {
                 let Some(Choice::Model(id)) = self.current_model() else {
                     return;
                 };
+                let Some(settings) = self.session.snapshot.settings.as_ref() else {
+                    return;
+                };
                 Action::Model {
                     id,
-                    fast: Some(fast),
-                    effort: crate::EffortChoice::Exact(
-                        self.session
-                            .snapshot
-                            .settings
-                            .as_ref()
-                            .and_then(|s| s.effort),
-                    ),
-                    save: crate::ModelSave::Temporary,
+                    owner: crate::ExpectedOwner::from_peer(settings.peer_id.clone()),
+                    options: crate::ModelOptions {
+                        fast: Some(fast),
+                        effort: crate::EffortChoice::Exact(settings.effort),
+                        save: crate::ModelSave::Temporary,
+                    },
                 }
             }
             Choice::Pick(pick) => {
