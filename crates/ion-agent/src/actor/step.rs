@@ -65,11 +65,11 @@ impl Host for Native<'_> {
         turn::Room::estimate(&self.actor.store.port(), self.actor.profile.clone()).await
     }
     fn parallel_group(&self, tool: &str) -> Option<&'static str> {
-        self.actor
-            .profile
-            .tools
-            .get(tool)
-            .and_then(crate::Tool::parallel_group)
+        let tool = self.actor.profile.tools.get(tool)?;
+        // Intents are committed. A broken opt-in to concurrency must not
+        // strand the batch or allow this call to overlap another effect.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tool.parallel_group()))
+            .unwrap_or(None)
     }
     async fn service_controls(&mut self) -> Result<(), RuntimeError> {
         self.actor.service_controls(self.inbox).await

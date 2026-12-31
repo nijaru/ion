@@ -387,6 +387,7 @@ pub trait Tool: Send + Sync {
 
     /// Only consecutive calls with the same group key may overlap.
     /// None is a barrier, including between two calls to the same tool.
+    /// The session actor also uses a barrier if this scheduling hint unwinds.
     fn parallel_group(&self) -> Option<&'static str> {
         self.parallel().then_some("default")
     }

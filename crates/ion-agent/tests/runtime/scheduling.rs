@@ -31,6 +31,7 @@ impl Tool for Record {
     fn parallel_group(&self) -> Option<&'static str> {
         match self.name {
             "serial" => None,
+            "broken_group" => panic!("cannot determine concurrency"),
             "scan" => Some("reads"),
             _ => Some("default"),
         }
@@ -220,10 +221,10 @@ async fn parallel_groups_bound_fanout_and_drain_before_another_group() {
 }
 
 #[tokio::test]
-async fn parallel_batches_stop_at_a_serial_call() {
+async fn parallel_batches_stop_at_a_serial_call_or_panicking_group() {
     let (entered, mut rx) = mpsc::unbounded_channel();
     let release = Arc::new(Semaphore::new(0));
-    let names = ["p1", "serial", "p2"];
+    let names = ["p1", "serial", "p2", "broken_group", "p3"];
     let p = ScriptedProvider::new([
         calls(
             names
