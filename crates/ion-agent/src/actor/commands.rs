@@ -257,15 +257,6 @@ impl Command {
         }
     }
 
-    async fn join(&self) -> Option<String> {
-        let task = self.task.lock().await.take()?;
-        match task.await {
-            Err(e) => Some(e.to_string()),
-            Ok(Err(ToolError::Cleanup(e))) => Some(e),
-            _ => None,
-        }
-    }
-
     async fn join_settlement(
         &self,
         already_stopped: bool,
@@ -327,7 +318,7 @@ impl Drop for Launch<'_> {
             let commands = self.commands.clone();
             let id = self.id;
             self.runtime.spawn(async move {
-                if let Some(err) = cmd.join().await {
+                if let Some((_, Some(err))) = cmd.join_settlement(true).await {
                     guard.record_cleanup(err);
                 }
                 commands.lock().entries.remove(&id);
