@@ -100,6 +100,21 @@ impl SessionActor {
                     self.install_update(update);
                 }
             }
+            Reconfigure::Assignment(profile, catalog) => {
+                self.idle().await?;
+                if self.depth == 0 || self.profile.cwd != profile.cwd {
+                    return Err(RuntimeError::InvalidConfig(
+                        "expected a delegated session in the same workspace".into(),
+                    ));
+                }
+                // No ModelSelected entry: this is a new assignment, not a
+                // durable selection until its input and authority commit.
+                self.close_peer().await;
+                self.profile = profile;
+                self.catalog = catalog;
+                self.owner.requests = Default::default();
+                self.hint = Default::default();
+            }
             Reconfigure::Reload(mut profile) => {
                 self.require_idle_root("profile reload requires an idle root session")
                     .await?;

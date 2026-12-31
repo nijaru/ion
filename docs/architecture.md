@@ -180,7 +180,18 @@ before returning it. Unknown sibling effects make the report incomplete and
 identify the affected occurrences alongside the reply. Pending steering
 requires another model step and supersedes the earlier answer. A missing
 reply is a failed delegation, not a prose fallback. Resuming a child submits
-the follow-up only after the previous turn recovers cleanly.
+the follow-up only after the previous turn recovers cleanly. Under the same
+writer lease, the supervisor binds the interrupted turn to its saved model
+and the follow-up to its requested model. Recovery still requires the old
+workspace, matching reply schema if any, and every previously admitted tool
+within the current grant. New tools, a new reply requirement and explicit
+effort overrides apply only to the follow-up. The actor installs its new
+restricted catalog after recovery joins; the next input commits its authority.
+
+The actor owns effective settings. A supervisor can update effort for a live
+run after fresh admission. The actor checks the run when handling the request,
+just as for steering. Success changes future request preparation, not an
+already prepared request, and does not guarantee another inference.
 
 [Messaging](../crates/ion-agent/src/actor/mail.rs) is independent of
 supervision. Each root gets a private `AgentGroup` unless the host explicitly

@@ -112,6 +112,7 @@ impl SessionActor {
             profile, source, session, None, children, 0, None, group, None,
         )
         .await
+        .map(|(session, _)| session)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -125,7 +126,7 @@ impl SessionActor {
         inheritance: Option<scope::Inheritance>,
         group: AgentGroup,
         child: Option<mail::Origin>,
-    ) -> Result<Session, RuntimeError> {
+    ) -> Result<(Session, Option<scope::PendingAssignment>), RuntimeError> {
         profile.validate()?;
         let (notices, _) = broadcast::channel(256);
         let workspace = profile.cwd.to_str().map(str::to_owned);
@@ -139,6 +140,7 @@ impl SessionActor {
         ) = Store::open(source, session, notices.clone(), workspace).await?;
 
         // Read under the writer lease, before fixing the child's catalog ceiling.
+        let mut assignment = None;
         if let Some(inheritance) = inheritance {
             let restored = store
                 .call(move |s| {
@@ -148,7 +150,10 @@ impl SessionActor {
                 })
                 .await;
             profile = match restored {
-                Ok(restored) => Arc::new(restored),
+                Ok((restored, next)) => {
+                    assignment = next;
+                    Arc::new(restored)
+                }
                 Err(err) => {
                     return Err(match store.close().await {
                         Ok(()) => err,
@@ -210,7 +215,7 @@ impl SessionActor {
         let roster = actor.delegations.roster();
         let commands = actor.commands.view();
         let task = tokio::spawn(actor.run(control::Inbox::new(rx, urgent, close)));
-        Ok(Session {
+        let session = Session {
             client: Arc::new(SessionClient {
                 steering,
                 follow_ups,
@@ -228,7 +233,8 @@ impl SessionActor {
             shutdown,
             catalog,
             task,
-        })
+        };
+        Ok((session, assignment))
     }
 
     async fn run(mut self, mut inbox: control::Inbox) -> Result<CloseReport, RuntimeError> {

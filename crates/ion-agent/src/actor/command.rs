@@ -22,6 +22,7 @@ pub(crate) enum Reconfigure {
         effort: Option<ion_ai::Effort>,
         tools: Option<crate::ToolUpdate>,
     },
+    Assignment(Arc<RuntimeProfile>, crate::CatalogHandle),
     Reload(Arc<RuntimeProfile>),
     Update(crate::ToolUpdate),
     Tools {
@@ -113,6 +114,7 @@ pub(crate) enum Command {
         tx: Reply<()>,
     },
     SetEffort {
+        run: Option<uuid::Uuid>,
         effort: Option<ion_ai::Effort>,
         tx: Reply<()>,
     },

@@ -223,6 +223,13 @@ impl SessionActor {
         }
     }
 
+    fn delegated_turn(&self, run: uuid::Uuid) -> Option<ion_session::TurnId> {
+        self.owner
+            .lifecycle
+            .current()
+            .filter(|_| self.membership.run() == Some(run))
+    }
+
     pub(super) async fn idle(&self) -> Result<(), RuntimeError> {
         if self.work.restoring() {
             return Err(RuntimeError::RecoveryInProgress);
@@ -347,7 +354,10 @@ impl SessionActor {
                 Arc::make_mut(&mut self.profile).compaction.enabled = enabled;
                 reply(tx, Ok(()))?;
             }
-            Command::SetEffort { effort, tx } => {
+            Command::SetEffort { run, effort, tx } => {
+                if run.is_some_and(|id| self.delegated_turn(id).is_none()) {
+                    return reply(tx, Err(MachineError::NoActiveTurn.into()));
+                }
                 // Requests already prepared retain their effort. The next
                 // request reads the updated profile, even within this turn.
                 let ready =
@@ -413,12 +423,7 @@ impl SessionActor {
                     InputTarget::Fresh => None,
                     InputTarget::Turn(turn) => Some(turn),
                     InputTarget::Run(id) => {
-                        let Some(turn) = self
-                            .owner
-                            .lifecycle
-                            .current()
-                            .filter(|_| self.membership.run() == Some(id))
-                        else {
+                        let Some(turn) = self.delegated_turn(id) else {
                             return reply(tx, Err(MachineError::NoActiveTurn.into()));
                         };
                         Some(turn)

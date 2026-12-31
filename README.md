@@ -749,7 +749,8 @@ Ask Ion to delegate a specific task, such as reviewing the tests while it
 works on a fix. Workers can run in parallel, including in the background.
 Ion waits for their reports before finishing, even in print mode.
 
-Tell the main agent if you want to change direction or stop a worker.
+Tell the main agent if you want to change direction, adjust a worker’s thinking
+effort for future requests or stop it.
 The terminal shows the number of active workers. With [messaging](#messaging),
 a background worker can ask the main agent for a decision. Other workers can
 report blockers in their results. Only the main agent can ask you a question.
@@ -768,7 +769,9 @@ for concurrent edits. Stopping the parent stops its workers but won't undo
 changes. If a report is incomplete, check the files before retrying.
 
 The main agent can list configured routes and thinking levels with
-`subagent(action: "models")`. For a structured report, supply an object
+`subagent(action: "models")`. It can change a live worker’s effort with
+`subagent(action: "update", run: "...", thinking: "high")`. This doesn’t restart
+an in-flight request or change the saved model. For a structured report, supply an object
 JSON Schema of at most 16 KiB. The worker submits its answer with `reply`,
 even when it has no other tools. Repeat the schema on a follow-up.
 

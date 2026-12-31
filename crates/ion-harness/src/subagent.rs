@@ -39,7 +39,14 @@ enum Control {
     Models {},
     Status {},
     Steer { run: String, message: String },
+    Update { run: String, thinking: String },
     Stop { run: String },
+}
+
+fn effort(label: &str) -> Result<ion_ai::Effort, ToolError> {
+    ion_ai::Effort::levels()
+        .find(|e| e.label() == label)
+        .ok_or_else(|| ToolError::InvalidArgs("invalid thinking level".into()))
 }
 
 fn models(ctx: &ToolContext, routes: Option<&dyn SubagentRoutes>) -> ToolOutput {
@@ -108,6 +115,10 @@ impl Control {
                 "run": a.id().to_string(), "session": a.session().0, "stopping": a.stopping(),
                 "label": a.label(), "background": a.background(),
             })).collect()),
+            Self::Update { run, thinking } => {
+                target(&run)?.set_effort(effort(&thinking)?, &ctx.cancel).await.map_err(runtime_error)?;
+                json!({"run":run, "thinking":thinking, "updated":true})
+            }
             Self::Stop { run } => {
                 let agent = target(&run)?;
                 agent.request_stop();
@@ -160,12 +171,7 @@ impl SubagentTool {
         let mut child = ChildSession::new(a.prompt);
         child.fork = a.fork;
         child.label = a.label;
-        if let Some(label) = a.thinking {
-            let level = ion_ai::Effort::levels()
-                .find(|e| e.label() == label)
-                .ok_or_else(|| ToolError::InvalidArgs("invalid thinking level".into()))?;
-            child.effort = Some(level);
-        }
+        child.effort = a.thinking.as_deref().map(effort).transpose()?;
         child.cwd = a.cwd;
         child.resume = a.resume;
         child.routes = self.routes.clone();
@@ -205,15 +211,15 @@ impl Tool for SubagentTool {
     }
 
     fn execution_identity(&self) -> String {
-        "ion-coding:subagent:v6".into()
+        "ion-coding:subagent:v7".into()
     }
 
     fn spec(&self) -> ToolSpec {
         spec(
             "subagent",
-            "Provide prompt to delegate one task. Wait by default; background returns a run ID and delivers the report automatically. A child cannot delegate or ask the human. Stock defaults give workers only read; pass known paths unless file search tools are enabled. New children inherit model and cwd but no history unless fork is true. Use action alone to list configured models and thinking levels (models) or live runs (status). Use stop with run, or steer with run and message.",
+            "Provide prompt to delegate one task. Wait by default; background returns a run ID and delivers the report automatically. A child cannot delegate or ask the human. Stock defaults give workers only read; pass known paths unless file search tools are enabled. New children inherit model and cwd but no history unless fork is true. Use action alone to list configured models and thinking levels (models) or live runs (status). Use stop with run, steer with run and message, or update with run and thinking for future requests only.",
             json!({
-                "action": {"type":"string","enum":["models","status","steer","stop"],"description":"Discovery or control only. Omit when delegating."},
+                "action": {"type":"string","enum":["models","status","steer","update","stop"],"description":"Discovery or control only. Omit when delegating."},
                 "run": {"type":"string","description":"Live run ID, not a saved resume ID."},
                 "message": {"type":"string","description":"Correction for a running agent."},
                 "fork": {"type":"boolean", "default":false, "description":"Copy settled parent history before this turn, not the current request or tool calls. Does not grant tools. Cannot combine with resume."},
@@ -246,7 +252,13 @@ impl Tool for SubagentTool {
             let child = self.child(a, &ctx)?;
             if background {
                 let run = ctx
-                    .delegate(child, output)
+                    .delegate(child, |result, budget| match result {
+                        Ok(out) => output(out, budget),
+                        Err(failure) => ToolOutput {
+                            model_view: child_diagnostic(failure),
+                            ..Default::default()
+                        },
+                    })
                     .await
                     .map_err(runtime_error)?
                     .id();
@@ -282,8 +294,17 @@ fn runtime_error(err: RuntimeError) -> ToolError {
 }
 
 fn child_error(failure: &ion_agent::SavedChildError) -> ToolError {
-    let unknown = failure.uncertain();
-    let mut view = if unknown {
+    let diagnostic = child_diagnostic(failure);
+    if failure.uncertain() {
+        // The child worker already recorded cleanup under the parent lease.
+        ToolError::Unknown(diagnostic)
+    } else {
+        ToolError::Failed(diagnostic)
+    }
+}
+
+fn child_diagnostic(failure: &ion_agent::SavedChildError) -> String {
+    let mut view = if failure.uncertain() {
         json!({"outcome": "unknown", "child_id": failure.child_id, "error": ""})
     } else {
         json!({"outcome": "incomplete", "resume": failure.child_id, "error": ""})
@@ -303,12 +324,7 @@ fn child_error(failure: &ion_agent::SavedChildError) -> ToolError {
     let (prefix, _) = ion_ai::json_prefix(&error, room);
     view["error"] = json!(prefix);
     view["truncated"] = json!(prefix.len() < error.len());
-    if unknown {
-        // The child worker already recorded cleanup under the parent lease.
-        ToolError::Unknown(view.to_string())
-    } else {
-        ToolError::Failed(view.to_string())
-    }
+    view.to_string()
 }
 
 fn command_summary(commands: &[CommandSettlement]) -> Option<Value> {

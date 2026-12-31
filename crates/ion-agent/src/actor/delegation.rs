@@ -1,9 +1,6 @@
 //! The actor owns execution. A foreground call holds its tool lease until the
 //! join; a background call transfers custody at the durable launch boundary.
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use futures_util::future::BoxFuture;
 use ion_session::{CommitPlan, Entry, Event, OccurrenceId, SessionId, ToolStatus, TurnId};
@@ -23,7 +20,6 @@ pub struct Delegation {
     pub(super) id: Uuid,
     pub(super) session: SessionId,
     pub(super) label: Option<Arc<str>>,
-    pub(super) model: Arc<OnceLock<ion_ai::ModelRef>>,
     pub(super) background: bool,
     pub(super) cancel: CancellationToken,
     pub(super) client: watch::Receiver<Option<Arc<SessionClient>>>,
@@ -39,10 +35,6 @@ impl Delegation {
     }
     pub fn label(&self) -> Option<&str> {
         self.label.as_deref()
-    }
-    /// None until the saved child's identity and route have been verified.
-    pub fn model(&self) -> Option<&ion_ai::ModelRef> {
-        self.model.get()
     }
     pub fn background(&self) -> bool {
         self.background
@@ -98,6 +90,19 @@ impl Delegation {
         }
     }
 
+    /// Change only future requests of this assignment. Success does not
+    /// imply that another request will be needed.
+    pub async fn set_effort(
+        &self,
+        effort: ion_ai::Effort,
+        caller: &CancellationToken,
+    ) -> Result<(), RuntimeError> {
+        self.started(caller)
+            .await?
+            .set_effort_for(Some(self.id), Some(effort))
+            .await
+    }
+
     /// Never start another turn when a correction loses the race with completion.
     pub async fn steer(&self, text: String) -> Result<(), RuntimeError> {
         self.steer_guarded(text, &self.cancel).await
@@ -143,7 +148,7 @@ impl Roster {
     }
 }
 
-pub(super) type Render = fn(&ChildOutcome, usize) -> ToolOutput;
+pub(super) type Render = fn(Result<&ChildOutcome, &crate::SavedChildError>, usize) -> ToolOutput;
 type Joined = watch::Sender<super::ResultSlot<ChildOutcome>>;
 
 pub(super) struct Launch {
@@ -175,13 +180,22 @@ fn report(
     let mut preview = None;
     let (status, mut text) = match result {
         Ok(out) => {
-            let output = render(out, LIMIT);
+            let output = render(Ok(out), LIMIT);
             let status = match output.outcome.status() {
                 ToolStatus::Yielded | ToolStatus::StopRequested => ToolStatus::Unknown,
                 status => status,
             };
             preview = output.evidence.preview().map(str::to_owned);
             (status, output.model_view)
+        }
+        Err(RuntimeError::SavedChild(failure)) => {
+            // The renderer chooses the diagnostic, never the certainty of settlement.
+            let status = if failure.uncertain() {
+                ToolStatus::Unknown
+            } else {
+                ToolStatus::Error
+            };
+            (status, render(Err(failure), LIMIT).model_view)
         }
         Err(err) if uncertain(err) => (ToolStatus::Unknown, err.to_string()),
         Err(RuntimeError::Tool(ToolError::Cancelled)) => {

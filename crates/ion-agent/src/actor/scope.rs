@@ -1,5 +1,5 @@
 mod child;
-pub(super) use child::Inheritance;
+pub(super) use child::{Inheritance, PendingAssignment};
 
 use std::{
     path::PathBuf,

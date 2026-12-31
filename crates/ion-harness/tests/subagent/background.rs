@@ -162,6 +162,49 @@ async fn parent_overlaps_child_and_gets_one_report_after_observer_and_waiter_lea
 }
 
 #[tokio::test]
+async fn background_failure_preserves_the_saved_child_diagnostic() {
+    let dir = tempdir().unwrap();
+    let parent = Arc::new(ScriptedProvider::new([
+        delegate(
+            json!({"prompt":"count", "background":true, "model":"other/model",
+            "schema":{"type":"object"}, "tools":["gate"]}),
+        ),
+        say("waiting"),
+        say("integrated"),
+    ]));
+    let child = Arc::new(ScriptedProvider::new([
+        calls(vec![call("effect", "gate", json!({}))]),
+        say("forgot to reply"),
+    ]));
+    let t = Trial::with_providers(parent, child);
+    let s = t
+        .runtime
+        .open_new(dir.path().join("parent.db"))
+        .await
+        .unwrap();
+    let run = t.park(&s, 1).await;
+    let job = s.delegations().pop().unwrap();
+    t.release.add_permits(1);
+    timeout(WAIT, run.wait()).await.unwrap().unwrap();
+    let requests = t.parent.requests();
+    let diagnostic = text_parts(requests.last().unwrap(), Role::User)
+        .into_iter()
+        .find_map(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap();
+    assert_eq!(diagnostic["outcome"], "incomplete");
+    assert_eq!(diagnostic["resume"], job.session().0);
+    assert!(diagnostic["error"].as_str().unwrap().contains("reply"));
+    assert!(s.page(Seq(0), 128).await.unwrap().iter().any(|r| matches!(
+        r.entry,
+        Entry::AgentReport {
+            status: ToolStatus::Error,
+            ..
+        }
+    )));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn saturated_parent_joins_every_admitted_worker_and_reopens_without_relaunch() {
     const LIMIT: u32 = 16;
     let launches = (0..=LIMIT).map(|i| {

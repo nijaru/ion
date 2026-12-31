@@ -266,7 +266,15 @@ impl SessionClient {
     }
 
     pub async fn set_effort(&self, effort: Option<Effort>) -> Result<(), RuntimeError> {
-        self.ask(|tx| Command::SetEffort { effort, tx }).await
+        self.set_effort_for(None, effort).await
+    }
+
+    pub(crate) async fn set_effort_for(
+        &self,
+        run: Option<uuid::Uuid>,
+        effort: Option<Effort>,
+    ) -> Result<(), RuntimeError> {
+        self.ask(|tx| Command::SetEffort { run, effort, tx }).await
     }
 
     /// Waits for manual compaction to finish. Dropping the wait does not cancel the work.

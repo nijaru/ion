@@ -211,6 +211,19 @@ impl Session {
         self.ask(|tx| Command::Reconfigure { change, tx }).await
     }
 
+    /// Only the supervisor holds this session while recovery joins. Replace
+    /// the restricted catalog, including its staging ceiling, as a unit.
+    pub(crate) async fn prepare_assignment(
+        &mut self,
+        profile: Arc<RuntimeProfile>,
+    ) -> Result<(), RuntimeError> {
+        let catalog = crate::CatalogHandle::restricted(profile.tools.clone());
+        self.reconfigure(Reconfigure::Assignment(profile, catalog.clone()))
+            .await?;
+        self.catalog = catalog;
+        Ok(())
+    }
+
     /// Preview bounded public context from the settled working set, excluding private commands.
     pub async fn handoff_excerpt(&self) -> Result<Option<String>, RuntimeError> {
         self.ask(|tx| Command::HandoffExcerpt { tx }).await

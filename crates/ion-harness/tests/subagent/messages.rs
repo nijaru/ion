@@ -62,8 +62,6 @@ async fn message_during_recovery(stop: bool) {
         pause(),
         pause(),
         say("recovered"),
-        pause(),
-        say("fresh done"),
         say("parent done"),
     ]));
     let runtime = rt(script.clone())
@@ -107,12 +105,23 @@ async fn message_during_recovery(stop: bool) {
 
     let run = session.submit(start()).await.unwrap();
     let parent = rx.recv().await.unwrap();
+    let next = Arc::new(ScriptedProvider::new([
+        pause(),
+        calls(vec![call("final", "reply", json!({"done":true}))]),
+    ]));
     let job = parent
         .ctx
         .delegate(
             ChildSession {
                 resume: Some(id),
                 label: Some("fresh job".into()),
+                system_prefix: Some("new assignment only".into()),
+                schema: Some(json!({"type":"object"})),
+                model: Some(ion_agent::ResolvedModel::new(
+                    next.clone(),
+                    model("other", "next"),
+                )),
+                effort: Some(ion_ai::Effort::Low),
                 tools: Some(vec!["hold".into(), "message".into()]),
                 ..ChildSession::new("fresh work")
             },
@@ -158,6 +167,7 @@ async fn message_during_recovery(stop: bool) {
         job.request_stop();
         assert!(note.await.is_err());
         assert!(correction.await.is_err());
+        assert!(next.requests().is_empty());
         assert!(
             !session
                 .page(Seq(0), 64)
@@ -190,6 +200,17 @@ async fn message_during_recovery(stop: bool) {
     steered.unwrap();
     let fresh = rx.recv().await.unwrap();
     assert_eq!(parent.ctx.peers().await.unwrap()[0].run, job.id());
+    let update = ion_harness::SubagentTool::new()
+        .execute(
+            json!({"action":"update", "run":job.id().to_string(), "thinking":"high"}),
+            parent.ctx.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&update.model_view).unwrap()["updated"],
+        true
+    );
     assert!(
         parent
             .ctx
@@ -198,13 +219,45 @@ async fn message_during_recovery(stop: bool) {
             .is_err()
     );
     fresh.done.send(()).unwrap();
-    job.wait().await.unwrap();
+    let result = job.wait().await.unwrap();
+    assert_eq!(result.summary().unwrap().reply, Some(json!({"done":true})));
+    assert!(
+        job.set_effort(ion_ai::Effort::Low, &parent.ctx.cancel)
+            .await
+            .is_err()
+    );
     parent.done.send(()).unwrap();
     run.wait().await.unwrap();
     let requests = script.requests();
+    for request in &requests[1..3] {
+        assert_eq!(request.model, model("script", "test"));
+        assert_eq!(request.effort, None);
+        assert!(!request.tools.iter().any(|tool| tool.name == "reply"));
+        assert!(
+            !request
+                .system
+                .iter()
+                .any(|s| s.contains("new assignment only"))
+        );
+        assert!(!text_parts(request, Role::User).contains(&"fresh work"));
+    }
+    assert_eq!(requests[3].effort, None);
+    let fresh = next.requests();
+    assert_eq!(fresh.len(), 2);
+    assert!(
+        fresh[0]
+            .system
+            .iter()
+            .any(|s| s.contains("new assignment only"))
+    );
+    assert!(fresh[0].tools.iter().any(|tool| tool.name == "reply"));
+    assert_eq!(fresh[0].model, model("other", "next"));
+    assert_eq!(fresh[0].effort, Some(ion_ai::Effort::Low));
+    assert_eq!(fresh[1].model, model("other", "next"));
+    assert_eq!(fresh[1].effort, Some(ion_ai::Effort::High));
     assert!(text_parts(&requests[2], Role::User).contains(&"yes"));
     assert!(!text_parts(&requests[2], Role::User).contains(&"new evidence"));
-    let inputs = text_parts(&requests[4], Role::User);
+    let inputs = text_parts(&fresh[1], Role::User);
     assert!(inputs.contains(&"fresh work"));
     assert!(!inputs.contains(&"stale"));
     assert!(!inputs.contains(&"withdrawn"));

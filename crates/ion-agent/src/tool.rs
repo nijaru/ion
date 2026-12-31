@@ -291,7 +291,7 @@ impl ToolContext {
     pub async fn delegate(
         &self,
         spec: ChildSession,
-        render: fn(&ChildOutcome, usize) -> ToolOutput,
+        render: fn(Result<&ChildOutcome, &crate::SavedChildError>, usize) -> ToolOutput,
     ) -> Result<crate::Delegation, RuntimeError> {
         self.scope
             .as_ref()

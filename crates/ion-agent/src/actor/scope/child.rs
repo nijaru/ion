@@ -11,7 +11,7 @@ use super::{MAX_DEPTH, Scope};
 use crate::actor::delegation::{Delegation, Launch, Render};
 use crate::{
     ChildCompletion, ChildOutcome, ChildSession, CloseReport, Notice, Observer, RuntimeError,
-    RuntimeProfile, SessionClient, ToolError, TurnOutcome,
+    RuntimeProfile, ToolError, TurnOutcome,
     actor::{CloseMode, Progress, SessionActor, Source, join_error},
 };
 use tokio::sync::oneshot;
@@ -85,42 +85,69 @@ fn finish_child(
 pub(in crate::actor) struct Inheritance {
     parent: ion_session::SessionId,
     child: ion_session::SessionId,
-    route: Option<crate::ResolvedModel>,
     routes: Option<Arc<dyn crate::SubagentRoutes>>,
-    effort: Option<ion_ai::Effort>,
-    model: Arc<std::sync::OnceLock<ion_ai::ModelRef>>,
-    cwd: bool,
-    tools: bool,
-    local: crate::ToolCatalog,
+    inherit_cwd: bool,
+    inherit_tools: bool,
+    settings: Settings,
 }
 
-fn select_model(
-    profile: &mut RuntimeProfile,
+#[derive(Default)]
+struct Settings {
     route: Option<crate::ResolvedModel>,
-    previous: Option<&ion_ai::ModelRef>,
     effort: Option<ion_ai::Effort>,
-) -> Result<(), RuntimeError> {
-    if let Some(route) = route {
-        let changed = profile.model != route.model
-            || profile
-                .backend
-                .provider()
-                .is_none_or(|p| p.execution_identity() != route.provider.execution_identity());
-        if changed {
-            // Narrow before authority is frozen, including on saved child resume.
-            profile.tools = profile.tools.for_other_model(&profile.policy)?;
+    prefix: Option<String>,
+    reply: Option<crate::ToolCatalog>,
+}
+
+/// The next assignment is withheld until this exact interrupted execution
+/// joins successfully. Both are resolved from one leased journal snapshot.
+pub(in crate::actor) struct PendingAssignment {
+    interrupted: ion_session::ExecutionId,
+    needs_reply: bool,
+    profile: Arc<RuntimeProfile>,
+}
+
+impl Settings {
+    /// Model-specific replacements apply only to inherited tools, never
+    /// to the assignment's own reply contract.
+    fn bind(
+        self,
+        mut profile: RuntimeProfile,
+        previous: Option<&ion_ai::ModelRef>,
+    ) -> Result<RuntimeProfile, RuntimeError> {
+        if let Some(route) = self.route {
+            let changed = profile.model != route.model
+                || profile
+                    .backend
+                    .provider()
+                    .is_none_or(|p| p.execution_identity() != route.provider.execution_identity());
+            if changed {
+                // Narrow before authority is frozen, including on saved child resume.
+                profile.tools = profile.tools.for_other_model(&profile.policy)?;
+            }
+            // Even a switch back to the parent's model starts at its configured default.
+            if changed || previous.is_some_and(|model| *model != route.model) {
+                profile.effort = route.effort;
+            }
+            profile.backend = crate::ExecutionBackend::Model(route.provider);
+            profile.model = route.model;
+            profile.compaction.context_window = route.context_window;
+            profile.max_output = route.max_output.unwrap_or(profile.max_output);
         }
-        // Even a switch back to the parent's model starts at its configured default.
-        if changed || previous.is_some_and(|model| *model != route.model) {
-            profile.effort = route.effort;
+        profile.effort = self.effort.or(profile.effort);
+        if let Some(prefix) = self.prefix {
+            profile.system.insert(0, prefix);
         }
-        profile.backend = crate::ExecutionBackend::Model(route.provider);
-        profile.model = route.model;
-        profile.compaction.context_window = route.context_window;
-        profile.max_output = route.max_output.unwrap_or(profile.max_output);
+        if let Some(reply) = self.reply {
+            profile.system.push(
+                "Finish by calling reply once with your structured answer. Do not substitute prose."
+                    .into(),
+            );
+            profile.tools = profile.tools.overlay(reply);
+        }
+        profile.validate()?;
+        Ok(profile)
     }
-    profile.effort = effort.or(profile.effort);
-    profile.validate()
 }
 
 impl Inheritance {
@@ -128,7 +155,7 @@ impl Inheritance {
         self,
         mut profile: RuntimeProfile,
         saved: ion_session::sqlite::ReopenState,
-    ) -> Result<RuntimeProfile, RuntimeError> {
+    ) -> Result<(RuntimeProfile, Option<PendingAssignment>), RuntimeError> {
         if saved.head.session != self.child {
             return Err(RuntimeError::InvalidConfig(
                 "child journal session ID does not match resume ID".into(),
@@ -139,45 +166,88 @@ impl Inheritance {
                 "child journal does not belong to this parent session".into(),
             ));
         }
-        let mut route = self.route;
-        if route.is_none()
-            && let Some(model) = &saved.model
-        {
-            let id = format!("{}/{}", model.provider.0, model.model.0);
-            if let Some(routes) = self.routes {
-                let resolved = routes.resolve(&id).map_err(|err| {
-                    RuntimeError::InvalidConfig(format!("cannot resume model {id}: {err}"))
-                })?;
-                if resolved.model != *model || !resolved.provider.available() {
-                    return Err(RuntimeError::InvalidConfig(format!(
-                        "saved model {id} unavailable"
-                    )));
+        let interrupted = ion_session::ExecutionId::current(&saved.head);
+        let mut settings = self.settings;
+        // Reuse an explicit binding for the same model. Recovery still
+        // verifies the exact provider, tools, schema and workspace.
+        let saved_route = match &saved.model {
+            Some(model) if interrupted.is_some() || settings.route.is_none() => {
+                match &settings.route {
+                    Some(route) if route.model == *model => Some(route.clone()),
+                    _ => resolve_saved(self.routes.as_deref(), &profile, model)?,
                 }
-                route = Some(resolved);
-            } else if *model != profile.model || !profile.backend.available() {
-                return Err(RuntimeError::InvalidConfig(format!(
-                    "saved model {id} unavailable"
-                )));
             }
-        }
-        select_model(&mut profile, route, saved.model.as_ref(), self.effort)?;
-        if self.cwd
+            _ => None,
+        };
+        if self.inherit_cwd
             && let Some(cwd) = saved.workspace
         {
             profile = profile.with_child_cwd(cwd.into())?;
         }
-        // Names select current registrations, not historical implementations.
-        // Recovery separately checks the entire unfinished turn's authority.
-        if self.tools {
-            match saved.last_authority {
-                Some(previous) => profile.tools.retain_saved(&previous),
+
+        // Apply saved names to recovery and to implicit follow-ups only.
+        // Neither may widen the grant already selected by the caller.
+        let recovery = if let Some(id) = interrupted {
+            let previous = saved
+                .last_authority
+                .as_ref()
+                .ok_or(ion_session::MachineError::AuthorityMismatch)?;
+            let mut old = profile.clone();
+            old.tools.retain_saved(previous);
+            let reply = settings
+                .reply
+                .clone()
+                .filter(|_| previous.tool("reply").is_some());
+            let needs_reply = reply.is_some();
+            let old = Settings {
+                route: saved_route.clone(),
+                reply,
+                ..Default::default()
+            }
+            .bind(old, None)?;
+            Some((id, needs_reply, old))
+        } else {
+            None
+        };
+        if self.inherit_tools {
+            match &saved.last_authority {
+                Some(previous) => profile.tools.retain_saved(previous),
                 None => profile.tools = Default::default(),
             }
         }
-        profile.tools = profile.tools.overlay(self.local);
-        let _ = self.model.set(profile.model.clone());
-        Ok(profile)
+        settings.route = settings.route.or(saved_route);
+        let assignment = settings.bind(profile, saved.model.as_ref())?;
+        let Some((interrupted, needs_reply, old)) = recovery else {
+            return Ok((assignment, None));
+        };
+        let pending = PendingAssignment {
+            interrupted,
+            needs_reply,
+            profile: Arc::new(assignment),
+        };
+        Ok((old, Some(pending)))
     }
+}
+
+fn resolve_saved(
+    routes: Option<&dyn crate::SubagentRoutes>,
+    profile: &RuntimeProfile,
+    model: &ion_ai::ModelRef,
+) -> Result<Option<crate::ResolvedModel>, RuntimeError> {
+    let id = format!("{}/{}", model.provider.0, model.model.0);
+    if let Some(routes) = routes {
+        let route = routes.resolve(&id).map_err(|err| {
+            RuntimeError::InvalidConfig(format!("cannot resume model {id}: {err}"))
+        })?;
+        if route.model == *model && route.provider.available() {
+            return Ok(Some(route));
+        }
+    } else if *model == profile.model && profile.backend.available() {
+        return Ok(None);
+    }
+    Err(RuntimeError::InvalidConfig(format!(
+        "saved model {id} unavailable"
+    )))
 }
 
 async fn join_child(
@@ -233,20 +303,23 @@ async fn late_child_stop_keeps_the_completed_receipt() {
     session.close().await.unwrap();
 }
 
-async fn recover_child(
-    child: &SessionClient,
-    cancel: CancellationToken,
-    structured: bool,
-) -> Result<Option<crate::TurnSummary>, RuntimeError> {
-    if let Some(proof) = child.recovery().await? {
+impl PendingAssignment {
+    async fn recover(
+        self,
+        child: &mut crate::Session,
+        cancel: CancellationToken,
+    ) -> Result<Option<crate::TurnSummary>, RuntimeError> {
         let run = child
-            .resume(proof, cancel.clone())
+            .resume(self.interrupted, cancel.clone())
             .await?
             .ok_or(ion_session::MachineError::NoActiveTurn)?;
         let end = join_child(run, &cancel).await?;
         let reason = match &end.outcome {
             // Even a recovered terminal reply belongs to the previous prompt.
-            TurnOutcome::Completed if !structured || end.reply.is_some() => return Ok(None),
+            TurnOutcome::Completed if !self.needs_reply || end.reply.is_some() => {
+                child.prepare_assignment(self.profile).await?;
+                return Ok(None);
+            }
             TurnOutcome::Completed => "missing structured reply",
             TurnOutcome::Failed(err) => err,
             TurnOutcome::Stopped => "stopped",
@@ -260,9 +333,8 @@ async fn recover_child(
                 ..end
             }));
         }
-        return Err(ToolError::Failed(message).into());
+        Err(ToolError::Failed(message).into())
     }
-    Ok(None)
 }
 
 #[test]
@@ -363,7 +435,7 @@ fn forward_progress(mut observer: Observer, progress: Progress) -> tokio::task::
 }
 
 fn reply_tool(
-    profile: &mut RuntimeProfile,
+    profile: &RuntimeProfile,
     schema: serde_json::Value,
 ) -> Result<crate::ToolCatalog, RuntimeError> {
     if schema.get("type").and_then(|v| v.as_str()) != Some("object")
@@ -377,9 +449,6 @@ fn reply_tool(
     if profile.tools.spec("reply").is_some() {
         return Err(ToolError::InvalidArgs("reply conflicts with a selected tool".into()).into());
     }
-    profile.system.push(
-        "Finish by calling reply once with your structured answer. Do not substitute prose.".into(),
-    );
     let tool = crate::fn_tool(
         ion_ai::ToolSpec {
             name: "reply".into(),
@@ -460,32 +529,29 @@ impl Scope {
             profile.tools = profile.tools.subset(tools)?;
         }
         let structured = spec.schema.is_some();
-        let local = match spec.schema {
-            Some(schema) => reply_tool(&mut profile, schema)?,
-            None => Default::default(),
+        let reply = spec
+            .schema
+            .map(|schema| reply_tool(&profile, schema))
+            .transpose()?;
+        let settings = Settings {
+            route: spec.model,
+            effort: spec.effort,
+            prefix: spec.system_prefix,
+            reply,
         };
-        let model = Arc::new(std::sync::OnceLock::new());
         let inheritance = if create {
-            profile.tools = profile.tools.overlay(local);
-            select_model(&mut profile, spec.model, None, spec.effort)?;
-            let _ = model.set(profile.model.clone());
+            profile = settings.bind(profile, None)?;
             None
         } else {
             Some(Inheritance {
                 parent: self.session.clone(),
                 child: session.clone(),
-                route: spec.model,
                 routes: spec.routes,
-                effort: spec.effort,
-                model: model.clone(),
-                cwd: spec.cwd.is_none(),
-                tools: inherit_tools,
-                local,
+                settings,
+                inherit_cwd: spec.cwd.is_none(),
+                inherit_tools,
             })
         };
-        if let Some(prefix) = spec.system_prefix {
-            profile.system.insert(0, prefix);
-        }
         let source = children_dir
             .as_ref()
             .map(|dir| {
@@ -540,7 +606,6 @@ impl Scope {
             id: Uuid::now_v7(),
             session: session.clone(),
             label: spec.label.map(Arc::from),
-            model,
             background: render.is_some(),
             cancel: signal.clone(),
             client,
@@ -566,7 +631,7 @@ impl Scope {
             };
             // The delegation may stop the run, but the supervisor still owns
             // admission, the settlement receipt and explicit session shutdown.
-            let child = SessionActor::open_scoped(
+            let (mut child, assignment) = SessionActor::open_scoped(
                 Arc::new(profile),
                 source,
                 Some(session),
@@ -581,8 +646,8 @@ impl Scope {
             let journal = child.history_path().map(PathBuf::from);
             let forward = progress.map(|p| forward_progress(child.observe(), p));
             let result = async {
-                if !create
-                    && let Some(end) = recover_child(&child, signal.clone(), structured).await?
+                if let Some(assignment) = assignment
+                    && let Some(end) = assignment.recover(&mut child, signal.clone()).await?
                 {
                     return Ok(end);
                 }

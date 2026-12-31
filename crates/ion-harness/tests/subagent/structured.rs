@@ -186,6 +186,22 @@ async fn structured_recovery_distinguishes_old_evidence_from_a_new_answer() {
             .unwrap();
         drop(child);
         drop(source);
+
+        // The old write grant is not a capability. A narrower follow-up
+        // must leave the interrupted turn untouched, even with a valid reply.
+        let denied = Arc::new(ScriptedProvider::new([
+            delegate(json!({"prompt":"no writes", "resume":id, "schema":schema(), "tools":[]})),
+            say("refused"),
+        ]));
+        let s = runtime(denied.clone()).open_existing(&db).await.unwrap();
+        s.prompt("resume without write").await.unwrap();
+        assert_eq!(results(&s).await.last().unwrap().0, ToolStatus::Error);
+        assert_eq!(denied.requests().len(), 2);
+        s.close().await.unwrap();
+        let unchanged = SqliteJournal::open_existing(children.join(format!("{id}.db"))).unwrap();
+        assert_eq!(unchanged.all_records().unwrap().len(), cut);
+        drop(unchanged);
+
         let mut responses = vec![delegate(
             json!({"prompt":"second", "resume":id, "schema":schema(), "tools":["write"]}),
         )];
