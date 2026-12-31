@@ -163,7 +163,7 @@ mod tests {
             reserve_tokens: 0,
         };
         let mut out = ProjectedContext {
-            estimated_bytes: 1749,
+            estimated_bytes: ion_session::context::bytes_for_tokens(499),
             ..Default::default()
         };
         let hint = Hint::default();
