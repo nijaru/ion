@@ -76,7 +76,7 @@ impl Tool for EditTool {
         });
         spec(
             "edit",
-            "Each old_text must match once in the original file. Line endings are normalized. If no exact match exists, retries tolerate trailing whitespace, Unicode spaces, curly quotes and dash variants. Edits cannot overlap. Returns a diff. Files are validated together but replaced individually; check earlier files after a late failure.",
+            "Each old_text must match once in the original file. Line endings are normalized. If no exact match exists, retries tolerate trailing whitespace, Unicode spaces, curly quotes and dash variants. Edits cannot overlap. Returns a diff. Files are validated together but replaced individually; check earlier files after a late failure. Other hard links retain the original contents.",
             properties,
             &["path", "edits"],
         )

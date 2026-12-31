@@ -11,6 +11,31 @@ fn ctx(cwd: &Path) -> ToolContext {
     ToolContext::new(cwd.to_owned(), CancellationToken::new(), 4096)
 }
 
+#[tokio::test]
+async fn atomic_publication_leaves_other_hard_links_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let alias = cwd.join("alias");
+    fs::write(&alias, "before").unwrap();
+    for (tool, args) in [
+        (
+            &WriteTool::default() as &dyn Tool,
+            json!({"path":"file","content":"after"}),
+        ),
+        (
+            &EditTool::default(),
+            json!({"path":"file","edits":[{"old_text":"before","new_text":"after"}]}),
+        ),
+    ] {
+        let file = cwd.join("file");
+        fs::hard_link(&alias, &file).unwrap();
+        tool.execute(args, ctx(cwd)).await.unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "after");
+        assert_eq!(fs::read_to_string(&alias).unwrap(), "before");
+        fs::remove_file(file).unwrap();
+    }
+}
+
 #[test]
 fn normalized_paths_and_read_fallbacks() {
     let dir = tempfile::tempdir().unwrap();

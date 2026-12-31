@@ -43,7 +43,7 @@ impl Tool for WriteTool {
     fn spec(&self) -> ToolSpec {
         spec(
             "write",
-            "Atomically create or overwrite a UTF-8 text file (creating parent directories as needed). Optional base_digest guards against concurrent edits.",
+            "Atomically create or overwrite a UTF-8 text file (creating parent directories as needed). Other hard links retain the original contents. Optional base_digest guards against concurrent edits.",
             json!({
                 "path": {"type": "string"},
                 "content": {"type": "string"},
