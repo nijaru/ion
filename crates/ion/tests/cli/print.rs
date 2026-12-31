@@ -188,10 +188,25 @@ async fn reopening_on_another_route_does_not_export_the_previous_models_reasonin
         ])
         .await,
     );
+    let args = ["--session", "replay.db", "-p", "held"];
+    let denied = tokio::select! {
+        out = cli.run(&args) => out,
+        _ = peer.accept() => panic!("history sent to replacement endpoint"),
+    };
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("destination changed"));
     let (_, req) = capture(
         &cli,
         &peer,
-        &["--session", "replay.db", "-p", "new endpoint"],
+        &[
+            "--session",
+            "replay.db",
+            "--allow-destination-change",
+            "--model",
+            "local/a",
+            "-p",
+            "new endpoint",
+        ],
         "",
     )
     .await;
@@ -208,6 +223,67 @@ async fn reopening_on_another_route_does_not_export_the_previous_models_reasonin
 
     let history = success(cli.run(&["inspect", "replay.db", "--json"]).await);
     assert!(history.contains("private-replay-sentinel"));
+}
+
+#[tokio::test]
+async fn resume_refuses_a_replaced_compaction_recipient_before_any_request() {
+    let cli = Cli::new();
+    let primary = listen().await;
+    let summary = listen().await;
+    let other = listen().await;
+    let configure = |addr| format!("http://{addr}/v1");
+    for (id, sock) in [("main", &primary), ("summary", &summary)] {
+        success(
+            cli.run(&[
+                "use",
+                "local",
+                id,
+                "--wire",
+                "chat",
+                "--endpoint",
+                &configure(sock.local_addr().unwrap()),
+            ])
+            .await,
+        );
+    }
+    let args = [
+        "--session",
+        "bound.db",
+        "--model",
+        "local/main",
+        "--compaction-model",
+        "local/summary",
+        "-p",
+        "message",
+    ];
+    capture(&cli, &primary, &args, "").await;
+    success(
+        cli.run(&[
+            "use",
+            "local",
+            "summary",
+            "--wire",
+            "chat",
+            "--endpoint",
+            &configure(other.local_addr().unwrap()),
+        ])
+        .await,
+    );
+    let out = tokio::select! {
+        out = cli.run(&args) => out,
+        _ = primary.accept() => panic!("changed summarizer should stop launch"),
+        _ = other.accept() => panic!("replacement received history"),
+    };
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("destination changed"));
+    // Removing the separate recipient can only narrow disclosure.
+    capture(
+        &cli,
+        &primary,
+        &["--session", "bound.db", "-p", "same primary"],
+        "",
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -30,9 +30,22 @@ impl SessionActor {
                     ));
                 }
                 backend.validate(&model, effort, &self.profile.policy)?;
+                // Reapplying the same model (e.g. changing speed) is not
+                // consent to move the conversation to a different server.
+                if model == self.profile.model
+                    && self.profile.backend.available()
+                    && backend.available()
+                    && backend.destination() != self.profile.backend.destination()
+                    && self.head().await?.rev.0 != 0
+                {
+                    return Err(RuntimeError::InvalidConfig(
+                        "Model destination changed; restore the connection or start /new".into(),
+                    ));
+                }
                 let same_peer = backend.peer_id() == self.profile.backend.peer_id()
                     && model.provider == self.profile.model.provider;
                 let entry = ion_session::Entry::ModelSelected {
+                    destination: Some(backend.destinations(&self.profile.compaction)),
                     model: model.clone(),
                     peer_id: backend.peer_id().map(str::to_owned),
                 };
@@ -116,6 +129,18 @@ impl SessionActor {
                 self.require_idle_root("profile reload requires an idle root session")
                     .await?;
                 profile.validate()?;
+                if self.profile.backend.available()
+                    && profile.backend.available()
+                    && !self
+                        .profile
+                        .backend
+                        .destinations(&self.profile.compaction)
+                        .permits(&profile.backend.destinations(&profile.compaction))
+                {
+                    return Err(RuntimeError::InvalidConfig(
+                        "Model destination changed; restore the connection or start /new".into(),
+                    ));
+                }
                 if profile.backend.peer_id() != self.profile.backend.peer_id()
                     || profile.model != self.profile.model
                     || profile.cwd != self.profile.cwd

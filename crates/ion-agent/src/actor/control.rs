@@ -285,6 +285,7 @@ impl SessionActor {
             }
             Command::BeginConversation { excerpt, tx } => {
                 let selection = ion_session::Entry::ModelSelected {
+                    destination: Some(self.profile.backend.destinations(&self.profile.compaction)),
                     model: self.profile.model.clone(),
                     peer_id: self.profile.backend.peer_id().map(str::to_owned),
                 };

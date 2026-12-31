@@ -52,6 +52,45 @@ async fn temporary_custom_launch_survives_reload_but_not_connection_replacement(
 }
 
 #[tokio::test]
+async fn replacement_endpoint_cannot_take_over_a_displayed_model_or_reload() {
+    let old = listen().await;
+    let new = listen().await;
+    let cli = Cli::new();
+    let configure = |addr| save(&cli, vec![route("first", addr), route("second", addr)]);
+    configure(old.local_addr().unwrap());
+    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen"]));
+    tty.ready().await;
+    tty.send("/model\r").await;
+    tty.until_visible("second").await;
+    // Finish the catalog GET separately from the inference POST below.
+    let (mut probe, _) = old.accept().await.unwrap();
+    let mut header = [0; 4];
+    tokio::io::AsyncReadExt::read_exact(&mut probe, &mut header)
+        .await
+        .unwrap();
+    assert_eq!(&header, b"GET ");
+    drop(probe);
+    tty.until_visible("Could not refresh local").await;
+    tty.send("second").await;
+    tty.until_visible("Model (1/1)").await;
+    configure(new.local_addr().unwrap());
+    tty.send("\r").await;
+    tty.until_visible("connection changed on disk").await;
+    tty.send("/reload\r").await;
+    tty.until_visible("Model destination changed").await;
+    tty.send("still here\r").await;
+    let (mut conn, req) = tokio::select! {
+        req = request(&old) => req,
+        _ = new.accept() => panic!("replacement endpoint received a request"),
+    };
+    assert_eq!(req["model"], "first");
+    say(&mut conn, "original recipient").await;
+    tty.until_idle("original recipient").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn reload_applies_new_prices_only_to_subsequent_usage() {
     let sock = listen().await;
     let cli = Cli::new();
@@ -2007,6 +2046,23 @@ async fn missing_child_provider_never_delegates_to_a_matching_proxy_id() {
         req["messages"]
             .to_string()
             .contains("unknown route retired/child")
+    );
+    super::agents::calls(
+        &mut conn,
+        &[(
+            "unknown",
+            "subagent",
+            json!({
+                "prompt":"test","model":"openai/not-saved"
+            }),
+        )],
+    )
+    .await;
+    let (mut conn, req) = request(&sock).await;
+    assert!(
+        req["messages"]
+            .to_string()
+            .contains("unknown route openai/not-saved")
     );
     say(&mut conn, "delegation declined").await;
     tty.until("delegation declined").await;

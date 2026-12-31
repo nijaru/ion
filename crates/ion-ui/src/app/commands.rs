@@ -224,7 +224,7 @@ impl Command {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Choice {
     Agents,
-    Agent(String),
+    Agent(String, Option<String>),
     ConfigureAgent(String, crate::AgentChange),
     Continue,
     StartEmpty,
@@ -524,7 +524,7 @@ impl TuiApp {
                 Action::Think(level.or(meta.effective_default()))
             }
             Kind::Agent if args.is_empty() => Action::Agents,
-            Kind::Agent => Action::Agent(args),
+            Kind::Agent => Action::Agent(args, None),
             Kind::Providers => Action::Providers(None),
             Kind::Login if args.is_empty() => Action::ShowLogin,
             Kind::Login => Action::Login {

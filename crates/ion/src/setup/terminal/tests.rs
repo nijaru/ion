@@ -15,6 +15,7 @@ use ion_harness::routes::model_ref;
 
 fn native(id: &str) -> ion_ui::Destination {
     ion_ui::Destination {
+        connection: None,
         id: id.into(),
         owner: None,
         options: Default::default(),
@@ -1057,13 +1058,15 @@ async fn terminal_host_lists_local_routes_and_reopens_saved_context() {
     let (mut setup, _) =
         Setup::load(home, &cli, super::super::startup::Mode::Terminal, None).unwrap();
     Arc::make_mut(&mut setup.cfg).ui.group_tools = false;
-    setup.backend =
-        ion_agent::ExecutionBackend::Model(Arc::new(ScriptedProvider::new([Response {
+    setup.backend = ion_agent::ExecutionBackend::Model(Arc::new(
+        ScriptedProvider::new([Response {
             parts: vec![ContentPart::Text("done".into())],
             stop: StopReason::EndTurn,
             usage: None,
             response_id: None,
-        }])));
+        }])
+        .at(setup.backend.provider().unwrap()),
+    ));
     let routes = setup.routes(false);
     let listed = routes.list();
     assert_eq!(listed.len(), 2);

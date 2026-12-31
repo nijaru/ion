@@ -99,7 +99,7 @@ pub enum Action {
         options: ModelOptions,
     },
     Agents,
-    Agent(String),
+    Agent(String, Option<String>),
     ConfigureAgent(String, AgentChange),
     Providers(Option<String>),
     AddProvider,
@@ -190,6 +190,7 @@ struct UiState {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExpectedOwner {
     Native,
+    Connection([u8; 32]),
     Peer(Option<String>),
 }
 
@@ -202,18 +203,22 @@ impl ExpectedOwner {
         id: &str,
         agents: &std::collections::BTreeSet<String>,
         owners: &std::collections::BTreeMap<String, String>,
+        facts: &model_list::Facts,
     ) -> Self {
         match id.split_once('/') {
             Some((provider, _)) if agents.contains(provider) => {
                 Self::Peer(owners.get(provider).cloned())
             }
-            _ => Self::Native,
+            _ => facts
+                .get(id)
+                .and_then(|f| f.connection)
+                .map_or(Self::Native, Self::Connection),
         }
     }
 
     fn matches(&self, owner: Option<&str>) -> bool {
         match self {
-            Self::Native => owner.is_none(),
+            Self::Native | Self::Connection(_) => owner.is_none(),
             Self::Peer(None) => owner.is_some(),
             Self::Peer(Some(id)) => owner == Some(id.as_str()),
         }

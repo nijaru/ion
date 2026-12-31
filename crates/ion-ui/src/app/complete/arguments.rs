@@ -137,7 +137,7 @@ impl TuiApp {
             let rows = std::iter::once("ion".to_owned())
                 .chain(catalog.agents)
                 .map(|id| PickerRow {
-                    id: Item::Agent(id.clone()),
+                    id: Item::Agent(id.clone(), None),
                     label: id,
                     available: true,
                 })

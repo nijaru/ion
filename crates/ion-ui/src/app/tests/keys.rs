@@ -765,8 +765,9 @@ fn image_keys_own_the_draft_until_removal_and_require_visible_review() {
 fn handoff_requires_a_choice_after_the_opening_enter() {
     let mut app = TuiApp::new(80, 24);
     feed(&mut app, b"/agent lab\r");
-    assert_eq!(app.next_action(), Some(Action::Agent("lab".into())));
+    assert_eq!(app.next_action(), Some(Action::Agent("lab".into(), None)));
     let target = crate::Destination {
+        connection: None,
         id: "lab/one".into(),
         owner: Some("peer".into()),
         options: Default::default(),

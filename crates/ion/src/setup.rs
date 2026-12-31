@@ -124,7 +124,13 @@ impl Setup {
         mode: startup::Mode,
         saved: Option<&ReopenIdentity>,
     ) -> Result<(Self, Option<String>)> {
-        LaunchPolicy::load(home, cli)?.resolve(mode, saved)
+        LaunchPolicy::load(home, cli)?.resolve(
+            mode,
+            saved,
+            cli.model
+                .as_deref()
+                .filter(|_| cli.allow_destination_change),
+        )
     }
 }
 
@@ -164,6 +170,7 @@ impl LaunchPolicy {
         self,
         mode: startup::Mode,
         saved: Option<&ReopenIdentity>,
+        explicit: Option<&str>,
     ) -> Result<(Setup, Option<String>)> {
         let Self {
             home,
@@ -195,6 +202,9 @@ impl LaunchPolicy {
             prepare::Request::Launch(mode),
         )?;
         let mut setup = resolved.session(mcp_cfg, Default::default())?;
+        if mode != startup::Mode::SettleOperator {
+            setup.verify_resume(saved, explicit)?;
+        }
         if let Some(route) = inferred {
             if memory {
                 setup.temporary_model = true;
@@ -215,7 +225,7 @@ pub async fn acp(cli: Cli) -> Result<SessionFactory> {
         let limit = cli.cwd.as_deref().map(Path::canonicalize).transpose()?;
         let dir = (!policy.memory).then(|| policy.home.sessions());
         Ok(acp_factory(dir, limit, move |saved| {
-            policy.clone().resolve(startup::Mode::Headless, saved.as_ref()).map(|(setup, _)| setup)
+            policy.clone().resolve(startup::Mode::Headless, saved.as_ref(), None).map(|(setup, _)| setup)
         }))
     }).await?
 }

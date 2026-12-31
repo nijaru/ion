@@ -182,12 +182,13 @@ impl RuntimeProfile {
     pub(crate) fn authority_with(&self, tools: &ToolCatalog) -> Authority {
         use sha2::{Digest, Sha256};
 
+        let (execution, primary) = self.backend.identities();
         let mut scope = serde_json::json!([
             "ion execution scope v2",
             self.cwd.as_os_str().as_encoded_bytes(),
             match &self.backend {
-                ExecutionBackend::Model(p) => serde_json::json!(p.execution_identity()),
-                ExecutionBackend::Agent(p) => serde_json::json!({"external_agent":p.peer_id()}),
+                ExecutionBackend::Model(_) => serde_json::json!(execution),
+                ExecutionBackend::Agent(_) => serde_json::json!({"external_agent":execution}),
             },
             self.hooks.identities(),
             // A host can keep a review inbox ready for later backend switches.
@@ -205,16 +206,20 @@ impl RuntimeProfile {
         {
             scope.push(serde_json::json!({"peer_group":group.name()}));
         }
+        let mut summary = None;
         if let Some(route) = &self.compaction.summarizer
             && let Some(scope) = scope.as_array_mut()
         {
-            scope.push(serde_json::json!([
-                route.provider.execution_identity(),
-                route.model
-            ]));
+            let backend = ExecutionBackend::Model(route.provider.clone());
+            let (id, recipient) = backend.identities();
+            scope.push(serde_json::json!([id, route.model]));
+            if self.backend.provider().is_some() && route.provider.available() {
+                summary = Some(recipient);
+            }
         }
-        let auth =
-            tools.scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into());
+        let auth = tools
+            .scoped_authority(self.model.clone(), Sha256::digest(scope.to_string()).into())
+            .with_destination(ion_session::Destinations { primary, summary });
         match self.cwd.to_str() {
             Some(cwd) => auth.with_cwd(cwd),
             None => auth,

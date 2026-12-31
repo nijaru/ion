@@ -642,6 +642,131 @@ async fn empty_agent_switch_is_direct_and_agent_ion_ignores_a_pinned_peer() {
 }
 
 #[tokio::test]
+async fn cold_resume_refuses_a_replacement_peer_before_launch() {
+    let peer = Peer::new();
+    let flags = ["--session", "owned.db", "--model", "lab/one", "-p", "first"];
+    success(run(&mut peer.cmd(&flags)).await);
+    let home = IonHome::new(peer.0.home());
+    let before = fs::read(home.path().join("wire")).unwrap();
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.acp[0].command.push("replacement".into());
+        Ok(())
+    })
+    .unwrap();
+    for args in [&flags[..], &["--session", "owned.db", "-p", "next"]] {
+        let out = run(&mut peer.cmd(args)).await;
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("destination changed"));
+        assert_eq!(fs::read(home.path().join("wire")).unwrap(), before);
+    }
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.acp[0].command.pop();
+        Ok(())
+    })
+    .unwrap();
+    success(run(&mut peer.cmd(&["--session", "owned.db", "-p", "next"])).await);
+    assert_eq!(peer.messages("session/load").len(), 1);
+}
+
+#[tokio::test]
+async fn continue_and_rpc_reject_native_peer_role_changes_before_dispatch() {
+    for start_native in [true, false] {
+        let peer = Peer::new();
+        let sock = listen().await;
+        let mut native = route("one", sock.local_addr().unwrap());
+        native.provider = "lab".into();
+        let home = IonHome::new(peer.0.home());
+        let configured = home.load().unwrap();
+        let set_role = |is_native| {
+            home.update_config::<_, ConfigError>(|cfg| {
+                *cfg = if is_native {
+                    Config::default()
+                } else {
+                    configured.clone()
+                };
+                if is_native {
+                    cfg.select_route(native.clone());
+                }
+                Ok(())
+            })
+            .unwrap();
+        };
+        set_role(start_native);
+        let mut launch = peer.cmd(&["--model", "lab/one", "-p", "prior"]);
+        if start_native {
+            let (out, ()) = tokio::join!(run(&mut launch), async {
+                let (mut conn, _) = request(&sock).await;
+                say(&mut conn, "done").await;
+            });
+            success(out);
+        } else {
+            success(run(&mut launch).await);
+        }
+        let db = fs::read_dir(home.sessions())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|s| s == "db"))
+            .unwrap();
+        let before = fs::read(home.path().join("wire")).ok();
+        let rev = ion_session::SqliteHistory::open(&db)
+            .unwrap()
+            .rev()
+            .unwrap();
+        set_role(!start_native);
+        for args in [
+            &["-c", "-p", "next"][..],
+            &["rpc", "--session", db.to_str().unwrap()],
+        ] {
+            let mut cmd = peer.cmd(args);
+            let out = tokio::select! {
+                out = run(&mut cmd) => out,
+                _ = sock.accept() => panic!("sent to the replacement native provider"),
+            };
+            assert!(!out.status.success());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("destination changed"),
+                "{out:?}"
+            );
+            assert_eq!(fs::read(home.path().join("wire")).ok(), before);
+            assert_eq!(
+                ion_session::SqliteHistory::open(&db)
+                    .unwrap()
+                    .rev()
+                    .unwrap(),
+                rev
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn agent_menu_rejects_a_command_replaced_after_display() {
+    let peer = Peer::new();
+    let home = IonHome::new(peer.0.home());
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.acp.retain(|p| p.id == "lab");
+        cfg.select_route(route("native", "127.0.0.1:1"));
+        Ok(())
+    })
+    .unwrap();
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
+    tty.ready().await;
+    tty.send("/agent\r").await;
+    tty.until_visible("lab · ACP").await;
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.acp[0].command.push("replacement".into());
+        Ok(())
+    })
+    .unwrap();
+    tty.send("\x1b[B\r").await;
+    tty.until_visible("Agent command changed").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert!(!home.path().join("wire").exists());
+}
+
+#[tokio::test]
 async fn agent_with_a_changed_command_requires_handoff_even_with_the_same_name() {
     let peer = Peer::new();
     let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--agent", "lab", "--model", "one"]));

@@ -189,6 +189,34 @@ impl Options {
     }
 }
 
+impl Setup {
+    /// A saved name locates configuration, but doesn't authorize transferring
+    /// history to a replacement recipient. Only a fresh, qualified CLI choice
+    /// can authorize that move; never reuse launch flags during navigation.
+    pub(super) fn verify_resume(
+        &self,
+        saved: Option<&ion_session::sqlite::ReopenIdentity>,
+        explicit: Option<&str>,
+    ) -> Result<()> {
+        let Some(saved) = saved else { return Ok(()) };
+        let next = self.backend.destinations(&self.opts.compaction);
+        if saved.model.is_none()
+            // Offline history remains readable. Activation rechecks the saved
+            // destination before installing a usable client.
+            || (self.backend.provider().is_some_and(|p| !p.available()) && next.summary.is_none())
+            || saved.destination.as_ref().is_some_and(|d| d.permits(&next))
+            || (saved.cut != ion_session::sqlite::ReopenCut::Model
+                && explicit == Some(route_id(&self.model).as_str()))
+        {
+            return Ok(());
+        }
+        Err(input(format!(
+            "Saved destination changed or is unverified. Restore its configuration or start a new session. To share this history with the current destination, reopen with --session PATH --allow-destination-change --model {}",
+            route_id(&self.model)
+        )).into())
+    }
+}
+
 impl Resolved {
     pub(super) fn owner(&self) -> Option<&str> {
         match &self.backend {

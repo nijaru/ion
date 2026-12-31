@@ -522,6 +522,14 @@ async fn acp_resolves_the_model_per_session_not_at_handshake() {
         db.commit(CommitPlan::new(
             &db.head().unwrap(),
             vec![Entry::ModelSelected {
+                destination: Some({
+                    let home = ion_harness::config::IonHome::new(cli.home());
+                    let route = home.load().unwrap().active().unwrap();
+                    ion_agent::ExecutionBackend::Model(
+                        ion_harness::routes::bind(&home, &route).unwrap().0,
+                    )
+                    .destinations(&Default::default())
+                }),
                 model,
                 peer_id: None,
             }],
@@ -537,6 +545,23 @@ async fn acp_resolves_the_model_per_session_not_at_handshake() {
         "params":{"cwd":cli.path(), "sessionId":id, "mcpServers":[]}}))
         .await;
     assert!(loaded["result"].is_object(), "{loaded}");
+    acp.finish().await;
+
+    // A new connection sees the replacement configuration, but session/load
+    // must not accept the old journal under that new recipient.
+    cli.use_local("http://127.0.0.1:2/v1").await;
+    let mut acp = connect().await;
+    let denied = acp
+        .request(json!({"jsonrpc":"2.0","id":4,"method":"session/load",
+        "params":{"cwd":cli.path(),"sessionId":id,"mcpServers":[]}}))
+        .await;
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("destination changed"),
+        "{denied}"
+    );
     acp.finish().await;
 }
 

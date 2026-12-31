@@ -14,6 +14,23 @@ pub struct ToolFingerprint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Destinations {
+    pub primary: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<[u8; 32]>,
+}
+
+impl Destinations {
+    /// Removing a separate summarizer does not add a recipient.
+    pub fn permits(&self, next: &Self) -> bool {
+        self.primary == next.primary
+            && next
+                .summary
+                .is_none_or(|s| s == self.primary || Some(s) == self.summary)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authority {
     model: ModelRef,
     tools: Vec<ToolFingerprint>,
@@ -21,6 +38,9 @@ pub struct Authority {
     scope: [u8; 32],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
+    /// Recipient only, independent of tools and other recovery constraints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<Destinations>,
 }
 
 impl Authority {
@@ -31,6 +51,7 @@ impl Authority {
             tools,
             scope,
             cwd: None,
+            destination: None,
         }
     }
 
@@ -40,6 +61,15 @@ impl Authority {
 
     pub fn tools(&self) -> &[ToolFingerprint] {
         &self.tools
+    }
+
+    pub fn with_destination(mut self, destination: Destinations) -> Self {
+        self.destination = Some(destination);
+        self
+    }
+
+    pub fn destination(&self) -> Option<Destinations> {
+        self.destination.clone()
     }
 
     pub fn with_cwd(mut self, cwd: &str) -> Self {

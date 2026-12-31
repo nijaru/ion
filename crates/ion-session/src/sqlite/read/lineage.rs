@@ -59,11 +59,13 @@ impl SqliteHistory {
             )));
         }
         let (workspace, _) = last_binding(&tx, turn, through)?;
+        let (model, destination) = last_model(&tx, through)?;
         Ok(ReopenIdentity {
             session,
             rev: through,
             workspace,
-            model: last_model(&tx, through)?,
+            model,
+            destination,
             // A fork never owns the parent's external conversation.
             agent: None,
             cut: ReopenCut::Idle,

@@ -5,7 +5,7 @@ mod tools;
 use ion_ai::{ImageData, Message, Response, Role, WireError};
 use serde_json::Value;
 
-pub use authority::{Authority, ToolFingerprint};
+pub use authority::{Authority, Destinations, ToolFingerprint};
 
 use crate::journal::{AdmissionKind, input_hash};
 use crate::{

@@ -213,6 +213,22 @@ impl Host<'_> {
         let setup = resolved
             .session(definitions.clone(), self.setup.worktrees.clone())
             .map_err(|err| err.to_string())?;
+        if !settings.model_available
+            && let ion_agent::ExecutionBackend::Model(active) = &setup.backend
+        {
+            super::verify_activation(
+                session,
+                Some(active),
+                setup
+                    .opts
+                    .compaction
+                    .summarizer
+                    .as_ref()
+                    .map(|r| &r.provider),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
         let next = self.scope.borrow().prepare(
             (*setup.cfg).clone(),
             setup.search.clone(),

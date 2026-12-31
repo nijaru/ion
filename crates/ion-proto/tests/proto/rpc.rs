@@ -506,10 +506,10 @@ async fn file_entries_are_byte_bounded_and_resync_after_lag() {
     let mut count = 0;
     while after < rev {
         client
-            .send(json!({"id":"p", "cmd":"entries", "after":after, "limit":37, "max_bytes":850}))
+            .send(json!({"id":"p", "cmd":"entries", "after":after, "limit":37, "max_bytes":1024}))
             .await;
         let (mut msg, n) = client.find(|m| m["id"] == "p").await;
-        assert!(n <= 850, "serialized reply size {n}");
+        assert!(n <= 1024, "serialized reply size {n}");
         if msg["type"] == "error" {
             assert_eq!(msg["code"], "entry_too_large");
             assert_eq!(msg["blocked_seq"], after.0 + 1);

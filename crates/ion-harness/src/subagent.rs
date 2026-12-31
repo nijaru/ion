@@ -193,6 +193,13 @@ impl SubagentTool {
             let routes = self.routes.as_ref().ok_or_else(|| {
                 ToolError::InvalidArgs(format!("no model route resolver for {route:?}"))
             })?;
+            // The operator can name a built-in for compaction. A model may
+            // delegate only to destinations advertised by this tool.
+            if !routes.list().iter().any(|entry| entry.id == route) {
+                return Err(ToolError::InvalidArgs(format!(
+                    "unknown route {route}; choose a configured model"
+                )));
+            }
             child.model = Some(routes.resolve(&route).map_err(|err| {
                 ToolError::InvalidArgs(format!("could not resolve model route {route:?}: {err}"))
             })?);

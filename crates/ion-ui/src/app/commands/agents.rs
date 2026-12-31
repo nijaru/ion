@@ -70,10 +70,12 @@ impl Handoff {
 
 impl TuiApp {
     pub(in crate::app) async fn agents(&mut self, host: &impl TuiHost) -> Result<(), String> {
-        let peers = host.models().await?.agents;
-        let mut rows = vec![row(Choice::Agent("ion".into()), "Ion · built-in")];
+        let catalog = host.models().await?;
+        let peers = catalog.agents;
+        let choice = |id: &str| Choice::Agent(id.into(), catalog.agent_owners.get(id).cloned());
+        let mut rows = vec![row(choice("ion"), "Ion · built-in")];
         for id in &peers {
-            rows.push(row(Choice::Agent(id.clone()), format!("{id} · ACP")));
+            rows.push(row(choice(id), format!("{id} · ACP")));
         }
         if !peers.contains(ANTIGRAVITY) && host.antigravity_available() {
             rows.push(row(
@@ -82,13 +84,13 @@ impl TuiApp {
             ));
         }
         let active = self.session.snapshot.peer().unwrap_or("ion");
-        self.push_menu(MenuScreen::Agents, rows, Some(Choice::Agent(active.into())));
+        self.push_menu(MenuScreen::Agents, rows, Some(choice(active)));
         Ok(())
     }
 
-    pub(super) fn manage_agent(&mut self, id: String) {
+    pub(super) fn manage_agent(&mut self, id: String, owner: Option<String>) {
         let rows = vec![
-            row(Choice::Agent(id.clone()), "Switch agent"),
+            row(Choice::Agent(id.clone(), owner), "Switch agent"),
             row(Choice::Browse(id.clone()), "Browse models"),
             row(
                 Choice::ConfigureAgent(id.clone(), AgentChange::Refresh),
@@ -117,6 +119,7 @@ impl TuiApp {
             }
             AgentErrorKind::SessionNotFound | AgentErrorKind::ResumeUnsupported => {
                 let target = Destination {
+                    connection: None,
                     id: format!("{peer}/{}", settings.model.model.0),
                     owner: settings.peer_id.clone(),
                     options: crate::ModelOptions {

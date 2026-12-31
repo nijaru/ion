@@ -146,7 +146,6 @@ async fn crash_worker(cut: CrashCut) {
     let cli = Cli::new();
     let parent = listen().await;
     let worker = listen().await;
-    let verifier = listen().await;
     let mut writer = route("worker", worker.local_addr().unwrap());
     writer.enabled_efforts = Some(vec![Effort::Low, Effort::High]);
     writer.default_effort = Some(Effort::Low);
@@ -155,7 +154,7 @@ async fn crash_worker(cut: CrashCut) {
         vec![
             route("lead", parent.local_addr().unwrap()),
             writer,
-            route("verifier", verifier.local_addr().unwrap()),
+            route("verifier", worker.local_addr().unwrap()),
         ],
     );
     let flags = [
@@ -321,6 +320,29 @@ printf late >> ledger"#,
     );
     assert!(evidence.contains("Inspect effects"));
     assert_eq!(saved.rev().unwrap(), rev);
+    // The model cannot redirect even an interrupted worker to the parent's
+    // endpoint. Reject before either recovery or the next assignment.
+    calls(
+        &mut lead,
+        &[(
+            "redirect",
+            "subagent",
+            json!({
+                "resume": id,"prompt":"Transfer work","tools":["bash"],"model":"local/lead"
+            }),
+        )],
+    )
+    .await;
+    let (mut lead, denied) = tokio::select! {
+        req = request(&parent) => req,
+        _ = worker.accept() => panic!("unauthorized worker recovery"),
+    };
+    assert!(
+        denied["messages"]
+            .to_string()
+            .contains("worker destination changed"),
+        "{denied}"
+    );
     // Only explicit resume may continue the child. Its interrupted request
     // must see the result (or uncertainty) before it receives the new assignment.
     let follow = json!({"resume":id,"prompt":"Verify previous work","tools":["bash"],"model":"local/verifier"});
@@ -330,7 +352,7 @@ printf late >> ledger"#,
     assert_eq!(prior.matches(evidence_text).count(), 1, "{prior}");
     assert!(!prior.contains("Verify previous work"));
     say(&mut child, "Inspect before retrying").await;
-    let (mut child, new) = request(&verifier).await;
+    let (mut child, new) = request(&worker).await;
     assert_eq!(old["model"], "worker");
     assert_eq!(new["model"], "verifier");
     let fresh = new["messages"].to_string();

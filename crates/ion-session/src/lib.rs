@@ -33,8 +33,8 @@ pub use journal::{
     validate_tool_batch,
 };
 pub use machine::{
-    AppliedStep, Authority, Committed, DispatchedCall, Effect, Event, ExecutionId, MachineError,
-    RejectedCall, Step, ToolFingerprint, TurnMachine,
+    AppliedStep, Authority, Committed, Destinations, DispatchedCall, Effect, Event, ExecutionId,
+    MachineError, RejectedCall, Step, ToolFingerprint, TurnMachine,
 };
 #[cfg(feature = "sqlite")]
 pub use sqlite::{SqliteHistory, SqliteJournal};

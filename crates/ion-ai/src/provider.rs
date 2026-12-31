@@ -79,6 +79,14 @@ pub trait ModelProvider: Send + Sync {
         None
     }
 
+    /// Recipient of public conversation history. Execution-only settings
+    /// such as priority may change without moving data to a different party.
+    /// Return (execution, recipient) together so admission samples identity once.
+    fn routing_identities(&self) -> (&str, &str) {
+        let id = self.execution_identity();
+        (id, id)
+    }
+
     fn execution_identity(&self) -> &str {
         std::any::type_name::<Self>()
     }
@@ -115,6 +123,10 @@ impl<P: ModelProvider + ?Sized> ModelProvider for Arc<P> {
 
     fn replay_scope(&self) -> Option<crate::ReplayScope> {
         (**self).replay_scope()
+    }
+
+    fn routing_identities(&self) -> (&str, &str) {
+        (**self).routing_identities()
     }
 
     fn execution_identity(&self) -> &str {
@@ -285,6 +297,7 @@ impl ModelProvider for HttpProvider {
 
 #[derive(Default)]
 pub struct ScriptedProvider {
+    identity: Option<String>,
     script: Mutex<Script>,
 }
 
@@ -297,6 +310,7 @@ struct Script {
 impl ScriptedProvider {
     pub fn new(responses: impl IntoIterator<Item = Response>) -> Self {
         Self {
+            identity: None,
             script: Mutex::new(Script {
                 streams: responses
                     .into_iter()
@@ -311,6 +325,7 @@ impl ScriptedProvider {
 
     pub fn from_streams(streams: impl IntoIterator<Item = Result<EventStream, WireError>>) -> Self {
         Self {
+            identity: None,
             script: Mutex::new(Script {
                 streams: streams.into_iter().collect(),
                 requests: Vec::new(),
@@ -328,6 +343,12 @@ impl ScriptedProvider {
         )
     }
 
+    /// Simulate responses at a specific destination in journal/reopen tests.
+    pub fn at(mut self, provider: &dyn ModelProvider) -> Self {
+        self.identity = Some(provider.execution_identity().to_owned());
+        self
+    }
+
     pub fn requests(&self) -> Vec<Arc<Request>> {
         self.script
             .lock()
@@ -338,6 +359,12 @@ impl ScriptedProvider {
 }
 
 impl ModelProvider for ScriptedProvider {
+    fn execution_identity(&self) -> &str {
+        self.identity
+            .as_deref()
+            .unwrap_or(std::any::type_name::<Self>())
+    }
+
     fn stream(&self, req: Arc<Request>) -> StreamFuture<'_> {
         let mut s = self.script.lock().unwrap_or_else(|err| err.into_inner());
         s.requests.push(req);

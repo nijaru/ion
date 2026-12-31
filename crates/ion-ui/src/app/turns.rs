@@ -49,7 +49,7 @@ impl Action {
         matches!(
             self,
             Self::Navigate(_)
-                | Self::Agent(_)
+                | Self::Agent(..)
                 | Self::FindModel(_)
                 | Self::Model { .. }
                 | Self::CycleModel { .. }

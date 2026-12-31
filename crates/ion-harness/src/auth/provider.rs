@@ -115,6 +115,10 @@ impl ModelProvider for CodexProvider {
         self.client.replay_scope(Some(&self.account_id))
     }
 
+    fn routing_identities(&self) -> (&str, &str) {
+        (&self.identity, self.identity.trim_end_matches(":priority"))
+    }
+
     fn execution_identity(&self) -> &str {
         &self.identity
     }

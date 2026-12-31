@@ -206,6 +206,8 @@ pub enum Entry {
     ModelSelected {
         model: ion_ai::ModelRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<crate::Destinations>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         peer_id: Option<String>,
     },
     /// A single-use dispatch intent. A crash beyond this cut is ambiguous.

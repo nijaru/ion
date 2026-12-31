@@ -75,6 +75,15 @@ Stop waits for the prompt reply. A disconnect or recovery with an outstanding
 intent records `AgentInterrupted` and fails the turn with unknown effects,
 even if stop was requested. No model retry policy applies.
 
+The CLI checks recipient fingerprints before opening saved context, including
+RPC, ACP load and fork cuts. A model turn's authority and an idle model selection
+record the primary destination and any separate native summarizer. A fork
+inherits those fingerprints but not the parent's remote session. Missing
+fingerprints do not grant access. Recipient checks are distinct from the
+stronger interrupted-turn authority check. SDK hosts binding their own runtime
+must check the saved destinations before sharing history; a matching journal
+revision alone doesn't establish recipient identity.
+
 The terminal compares execution identities, not model labels. When changing
 owners with public history, `Session::handoff_excerpt` reads the settled
 context index (never private operator turns). After confirmation, a fresh

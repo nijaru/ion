@@ -5,7 +5,7 @@ impl Menu {
     pub(super) fn enter_label(&self) -> Option<&'static str> {
         let id = &self.picker.selected()?.id;
         Some(match id {
-            Choice::Agent(_) => "switch",
+            Choice::Agent(..) => "switch",
             Choice::Pick(pick) => pick.enter_label(),
             Choice::Session(_) if Some(id) == self.active.as_ref() => "return",
             Choice::Session(_) => "resume",

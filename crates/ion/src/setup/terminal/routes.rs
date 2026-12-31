@@ -190,6 +190,12 @@ impl Host<'_> {
         let (p, m) = id.split_once('/').ok_or("Expected provider/model")?;
         let mut persist = save != ModelSave::Temporary;
         let (selection, fast, env) = if let Some(route) = self.route_in(&cfg, p, m) {
+            if target
+                .connection
+                .is_some_and(|key| key != super::models::connection(&route))
+            {
+                return Err("Model connection changed on disk; reopen /model".into());
+            }
             self.scope.borrow().observe(&cfg, Some(&route));
             let binding =
                 ModelBinding::resolve(&self.setup.home, &route, fast, Credentials::Current)

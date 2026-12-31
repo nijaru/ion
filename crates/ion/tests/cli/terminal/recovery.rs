@@ -19,13 +19,20 @@ pub(super) async fn lost_operator(
         provider: ProviderId("local".into()),
         model: ModelId("a".into()),
     };
+    let mut route = home
+        .load()
+        .unwrap()
+        .route("local", "a")
+        .unwrap_or_else(|| route("a", "127.0.0.1:1"));
+    route.api_key_env = None;
     let rt = Runtime::builder(
         ScriptedProvider::new([Response {
             parts: vec![],
             stop: StopReason::EndTurn,
             usage: None,
             response_id: None,
-        }]),
+        }])
+        .at(ion_harness::routes::bind(home, &route).unwrap().0.as_ref()),
         model.clone(),
     )
     .cwd(cli.path())
@@ -108,7 +115,11 @@ async fn nested_failures_survive_compaction_inspection_and_terminal_reopen() {
             ),
             response(ContentPart::Text("finished".into()), StopReason::EndTurn),
             response(ContentPart::Text("summary".into()), StopReason::EndTurn),
-        ]),
+        ])
+        .at(ion_harness::routes::bind(&home, &route("a", "127.0.0.1:1"))
+            .unwrap()
+            .0
+            .as_ref()),
         ModelRef {
             provider: ProviderId("local".into()),
             model: ModelId("a".into()),

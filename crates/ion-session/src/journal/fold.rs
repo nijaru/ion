@@ -152,7 +152,7 @@ pub(crate) fn apply_entry(
                 return Err(transition("invalid initial handoff"));
             }
         }
-        Entry::ModelSelected { model, peer_id } => {
+        Entry::ModelSelected { model, peer_id, .. } => {
             if head.agent.as_ref().is_some_and(|b| {
                 b.provider != model.provider || Some(&b.peer_id) != peer_id.as_ref()
             }) {

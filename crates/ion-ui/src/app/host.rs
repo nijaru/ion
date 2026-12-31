@@ -26,6 +26,8 @@ pub enum ProviderAccess {
 
 #[derive(Default, Clone)]
 pub struct ModelFacts {
+    /// Native connection at the time the model was displayed.
+    pub connection: Option<[u8; 32]>,
     /// Launch policy that prevents using this route.
     pub restriction: Option<&'static str>,
     /// Discovery found the ID but cannot determine which connection to use.
@@ -108,6 +110,7 @@ pub struct ModelOptions {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Destination {
+    pub connection: Option<[u8; 32]>,
     pub id: String,
     pub owner: Option<String>,
     pub options: ModelOptions,
@@ -346,7 +349,7 @@ pub trait TuiHost: Sized {
         Err("Agent configuration unavailable".into())
     }
 
-    fn agent_model(&self, _id: &str) -> Result<String, String> {
+    fn agent_model(&self, _id: &str) -> Result<(String, crate::ExpectedOwner), String> {
         Err("Agent unavailable".into())
     }
 

@@ -46,6 +46,36 @@ pub struct Host<'a> {
     discovered: Arc<Mutex<discover::Cache>>,
 }
 
+async fn verify_activation(
+    session: &ion_agent::Session,
+    active: Option<&std::sync::Arc<dyn ion_ai::ModelProvider>>,
+    summary: Option<&std::sync::Arc<dyn ion_ai::ModelProvider>>,
+) -> Result<(), ion_agent::RuntimeError> {
+    if session.history_path().is_none() {
+        return Ok(());
+    }
+    let recipient = |p: &std::sync::Arc<dyn ion_ai::ModelProvider>| {
+        p.available()
+            .then(|| ion_agent::ExecutionBackend::Model(p.clone()).destination())
+    };
+    let active = active.and_then(recipient);
+    let summary = summary.and_then(recipient);
+    if active.is_some() || summary.is_some() {
+        let saved = session.reopen_state().await?;
+        if saved.model.is_some()
+            && !saved.destination.is_some_and(|d| {
+                active.is_none_or(|id| id == d.primary)
+                    && summary.is_none_or(|id| id == d.primary || Some(id) == d.summary)
+            })
+        {
+            return Err(ion_agent::RuntimeError::InvalidConfig(
+                "Saved destination changed or is unverified; choose /model explicitly".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn prefs(cfg: &super::Config) -> UiPrefs {
     UiPrefs::from_settings(cfg.ui, &cfg.compaction)
 }
@@ -233,7 +263,7 @@ impl TuiHost for Host<'_> {
             .map_err(|err| err.to_string())
     }
 
-    fn agent_model(&self, id: &str) -> Result<String, String> {
+    fn agent_model(&self, id: &str) -> Result<(String, ion_ui::ExpectedOwner), String> {
         let cfg = self.load_config().map_err(|err| err.to_string())?;
         let setup = super::startup::launch(
             &self.setup.home,
@@ -245,7 +275,16 @@ impl TuiHost for Host<'_> {
             &self.setup.opts,
         )
         .map_err(|e| e.to_string())?;
-        Ok(super::reopen::route_id(&setup.model))
+        let owner = match &setup.source {
+            super::prepare::Source::Agent(peer) => ion_ui::ExpectedOwner::Peer(Some(
+                super::peer::identity(peer).map_err(|e| e.to_string())?,
+            )),
+            super::prepare::Source::Native(_, Some(route)) => {
+                ion_ui::ExpectedOwner::Connection(models::connection(route))
+            }
+            _ => ion_ui::ExpectedOwner::Native,
+        };
+        Ok((super::reopen::route_id(&setup.model), owner))
     }
 
     fn model_owner(&self, id: &str) -> Result<Option<String>, String> {

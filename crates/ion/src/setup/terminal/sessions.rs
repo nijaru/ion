@@ -166,6 +166,7 @@ impl Host<'_> {
         let inferred = selected.inferred(&cfg);
         let resolved = self.prepare(&selected, cfg, request)?;
         let setup = self.session_setup(resolved)?;
+        setup.verify_resume(target.saved(), None)?;
         if explicit.is_some()
             && !matches!(target, Target::Memory)
             && let Some(route) = inferred

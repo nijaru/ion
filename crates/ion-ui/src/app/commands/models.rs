@@ -569,7 +569,13 @@ impl TuiApp {
         // an already displayed provider between native and peer execution
         // or replace the peer command. Keep the old choices until reopened.
         let models = &browser.models;
-        if (models.agents != snapshot.agents || models.agent_owners != snapshot.agent_owners)
+        if models.facts.iter().any(|(id, old)| {
+            old.connection.is_some()
+                && snapshot
+                    .facts
+                    .get(id)
+                    .is_some_and(|new| old.connection != new.connection)
+        }) || (models.agents != snapshot.agents || models.agent_owners != snapshot.agent_owners)
             && menu.all_rows.iter().filter_map(provider_id).any(|p| {
                 models.agents.contains(p) != snapshot.agents.contains(p)
                     || models.agent_owners.get(p) != snapshot.agent_owners.get(p)
@@ -647,6 +653,7 @@ impl Menu {
                     id,
                     &browser.models.agents,
                     &browser.models.agent_owners,
+                    &browser.models.facts,
                 )
             }
             _ => crate::ExpectedOwner::Native,

@@ -42,6 +42,7 @@ impl Setup {
             .filter(|(id, _)| seen.insert(id.clone()))
             .map(|(id, route)| {
                 let info = facts.entry(id.clone()).or_default();
+                info.connection = Some(connection(&route));
                 info.controls = Some(self.opts.meta(cfg, Some(&route)));
                 // Inferred custom controls are available on Right. Don't force
                 // an extra confirmation for an otherwise unconfigured route.
@@ -115,6 +116,7 @@ impl Setup {
                     continue;
                 }
                 let route = p.route(entry.id);
+                info.connection = Some(connection(&route));
                 info.controls = Some(self.opts.meta(cfg, Some(&route)));
                 info.context = Some(entry.context_window);
                 let target = if ready { &mut rows } else { &mut offline };
@@ -143,6 +145,11 @@ impl Setup {
             default_model: config.default_model,
         }
     }
+}
+
+pub(super) fn connection(route: &Route) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(serde_json::json!(route.connection()).to_string()).into()
 }
 
 pub(super) fn route_key(route: &Route) -> String {

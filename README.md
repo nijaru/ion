@@ -297,8 +297,9 @@ compaction context window with its source, without credentials.
 CLI flags override saved route defaults, which override global settings in
 `$ION_HOME/config.json` (by default, `~/.ion/config.json`). Ion loads workspace
 instructions, skills, prompt templates and MCP definitions but doesn't merge project settings.
-While idle, `/reload` rereads
-configuration and those resources without changing the model or working directory.
+While idle, `/reload` rereads configuration and those resources without changing
+the model or working directory. If the active recipient changes, restore the
+previous connection or start a new conversation.
 
 ### Antigravity and other ACP agents
 
@@ -595,8 +596,24 @@ thinking level from the conversation you leave. A fork or clone on the same
 model keeps the current level, including the provider default, unless a model
 suffix supplies a level.
 
-If the endpoint changes, Ion keeps the public conversation and tool results but
-omits the previous endpoint's private reasoning and native response metadata.
+**Changing recipients.** A saved name alone doesn't authorize sending history
+to a different endpoint, account identity, ACP command or separate summarizer.
+If the destination changed or an older journal lacks that information, restore
+the original configuration or start a new conversation. Use `ion inspect` for
+offline review. To deliberately share a **settled** journal, check the current
+model and compaction configuration, then specify the journal and exact model:
+
+```sh
+ion --session PATH --model provider/model --allow-destination-change
+```
+
+This permits the current model and configured summarizer to receive public
+history, including tool results. It doesn't authorize resuming an interrupted
+turn under different authority. The option is not inherited by later picker
+actions or available to protocol clients or workers. An endpoint change omits
+the previous endpoint's private reasoning and native response metadata.
+Ion compares configured identities, not the executable contents, DNS results,
+or individual API key values. Use a distinct connection for a different account.
 History can still display records without endpoint information in a supported journal.
 
 **Development builds.** Saved formats can change before release. This checkout
@@ -788,6 +805,8 @@ every invocation, including resumes. Use separate worktrees
 for concurrent edits. Stopping the parent stops its workers but won't undo
 changes. If a report is incomplete, check the files before retrying.
 
+Workers can only select configured routes. Resume can't transfer worker
+history to another recipient; use a fresh worker for a different destination.
 The main agent can list configured routes and thinking levels with
 `subagent(action: "models")`. It can change a live worker’s effort with
 `subagent(action: "update", run: "...", thinking: "high")`. This doesn’t restart

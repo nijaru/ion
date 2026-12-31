@@ -574,7 +574,14 @@ async fn tty_continuity_and_settings_use_the_saved_config() {
                 stop: StopReason::EndTurn,
                 usage: None,
                 response_id: None,
-            }]),
+            }])
+            .at(ion_harness::routes::bind(
+                &IonHome::new(cli.home()),
+                &IonHome::new(cli.home()).load().unwrap().active().unwrap(),
+            )
+            .unwrap()
+            .0
+            .as_ref()),
             ModelRef {
                 provider: ProviderId("local".into()),
                 model: ModelId("test".into()),
@@ -1054,13 +1061,20 @@ async fn seeded(
     reply: &str,
     clock: impl Clock + 'static,
 ) -> PathBuf {
+    let home = IonHome::new(dir.parent().unwrap().to_path_buf());
+    let saved = home
+        .load()
+        .unwrap()
+        .route("local", "test")
+        .unwrap_or_else(|| route("test", "127.0.0.1:1"));
     let rt = Runtime::builder(
         ScriptedProvider::new([Response {
             parts: vec![ContentPart::Text(reply.into())],
             stop: StopReason::EndTurn,
             usage: None,
             response_id: None,
-        }]),
+        }])
+        .at(ion_harness::routes::bind(&home, &saved).unwrap().0.as_ref()),
         ModelRef {
             provider: ProviderId("local".into()),
             model: ModelId("test".into()),

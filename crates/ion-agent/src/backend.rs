@@ -14,6 +14,41 @@ pub enum ExecutionBackend {
 }
 
 impl ExecutionBackend {
+    /// Admission uses the same identity sample for recovery and disclosure.
+    pub(crate) fn identities(&self) -> (&str, [u8; 32]) {
+        use sha2::{Digest, Sha256};
+        let (kind, (execution, recipient)) = match self {
+            Self::Model(p) => ("native", p.routing_identities()),
+            Self::Agent(p) => {
+                let id = p.peer_id();
+                ("agent", (id, id))
+            }
+        };
+        let digest = Sha256::new()
+            .chain_update(b"ion destination v1:")
+            .chain_update(kind)
+            .chain_update(b":")
+            .chain_update(recipient)
+            .finalize();
+        (execution, digest.into())
+    }
+
+    /// A journal may retain this fingerprint, never raw endpoint or account data.
+    pub fn destination(&self) -> [u8; 32] {
+        self.identities().1
+    }
+
+    pub fn destinations(&self, policy: &crate::CompactionPolicy) -> ion_session::Destinations {
+        ion_session::Destinations {
+            primary: self.destination(),
+            summary: self
+                .provider()
+                .and(policy.summarizer.as_ref())
+                .filter(|route| route.provider.available())
+                .map(|route| Self::Model(route.provider.clone()).destination()),
+        }
+    }
+
     pub fn provider(&self) -> Option<&dyn ModelProvider> {
         match self {
             Self::Model(p) => Some(p.as_ref()),

@@ -172,6 +172,24 @@ impl Inheritance {
         {
             settings.route = resolve_saved(self.routes.as_deref(), &profile, model)?;
         }
+        // A worker can select a configured model, but cannot authorize sending
+        // an existing child's history to a replacement connection.
+        if saved.model.is_some() {
+            let destination = match &settings.route {
+                Some(route) => crate::ExecutionBackend::Model(route.provider.clone()),
+                None => profile.backend.clone(),
+            }
+            .destinations(&profile.compaction);
+            if !saved
+                .destination
+                .as_ref()
+                .is_some_and(|old| old.permits(&destination))
+            {
+                return Err(RuntimeError::InvalidConfig(
+                    "Saved worker destination changed or is unknown; start a fresh worker".into(),
+                ));
+            }
+        }
         if self.inherit_cwd
             && let Some(cwd) = saved.workspace
         {

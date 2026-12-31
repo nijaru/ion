@@ -48,6 +48,7 @@ pub struct ReopenState {
     pub head: JournalHead,
     pub workspace: Option<String>,
     pub model: Option<ion_ai::ModelRef>,
+    pub destination: Option<crate::Destinations>,
     /// Last turn's execution scope, even after settlement clears active custody.
     pub last_authority: Option<crate::Authority>,
     pub delegation: Option<DelegationOrigin>,
@@ -61,6 +62,7 @@ pub struct ReopenIdentity {
     pub rev: Seq,
     pub workspace: Option<String>,
     pub model: Option<ion_ai::ModelRef>,
+    pub destination: Option<crate::Destinations>,
     pub agent: Option<Arc<crate::AgentBinding>>,
     pub cut: ReopenCut,
     pub delegation: Option<DelegationOrigin>,
@@ -80,6 +82,7 @@ impl ReopenState {
             rev: self.head.rev,
             workspace: self.workspace.clone(),
             model: self.model.clone(),
+            destination: self.destination.clone(),
             agent: self.head.agent.clone(),
             cut: match self.head.active.as_deref() {
                 None => ReopenCut::Idle,
@@ -471,12 +474,15 @@ pub(super) fn reopen_state(
             head,
             workspace: None,
             model: None,
+            destination: None,
             last_authority: None,
             delegation,
         });
     }
-    let model = match head.active.as_deref() {
-        Some(a) if !a.is_operator() => a.authority().map(|a| a.model().clone()),
+    let (model, destination) = match head.active.as_deref() {
+        Some(a) if !a.is_operator() => a
+            .authority()
+            .map_or((None, None), |a| (Some(a.model().clone()), a.destination())),
         _ => last_model(db, head.rev)?,
     };
     let (workspace, last_authority) =
@@ -485,6 +491,7 @@ pub(super) fn reopen_state(
         head,
         workspace,
         model,
+        destination,
         last_authority,
         delegation,
     })
@@ -517,7 +524,9 @@ fn root_workspace(db: &Connection) -> Result<Option<String>, JournalError> {
 }
 
 // Standalone shell turns do not select a model.
-fn last_model(db: &Connection, through: Seq) -> Result<Option<ion_ai::ModelRef>, JournalError> {
+type SavedModel = (Option<ion_ai::ModelRef>, Option<crate::Destinations>);
+
+fn last_model(db: &Connection, through: Seq) -> Result<SavedModel, JournalError> {
     match latest(
         db,
         "SELECT body FROM entries WHERE seq <= ?1 AND (kind = 'model_selected' OR
@@ -526,11 +535,11 @@ fn last_model(db: &Connection, through: Seq) -> Result<Option<ion_ai::ModelRef>,
          ORDER BY seq DESC LIMIT 1",
         [int(through.0)?],
     )? {
-        Some(Entry::ModelSelected { model, .. }) => Ok(Some(model)),
+        Some(Entry::ModelSelected { model, destination, .. }) => Ok((Some(model), destination)),
         Some(Entry::AuthorityUpdated { authority, .. } | Entry::TurnResumed { authority, .. }) => {
-            Ok(Some(authority.model().clone()))
+            Ok((Some(authority.model().clone()), authority.destination()))
         }
-        None => Ok(None),
+        None => Ok((None, None)),
         Some(_) => Err(storage("model record has the wrong kind")),
     }
 }
@@ -703,7 +712,7 @@ fn last_agent(
         .map_err(sqlite)?;
     let mut rows = stmt.query([turn]).map_err(sqlite)?;
     while let Some(row) = rows.next().map_err(sqlite)? {
-        if !matches!(record(row)?.entry, Entry::ModelSelected { model, peer_id: Some(id) } if model.provider == binding.provider && id == binding.peer_id)
+        if !matches!(record(row)?.entry, Entry::ModelSelected { model, peer_id: Some(id), .. } if model.provider == binding.provider && id == binding.peer_id)
         {
             return Ok(None);
         }

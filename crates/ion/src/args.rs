@@ -79,6 +79,9 @@ pub struct Cli {
     /// Choose a model by provider/model, ID or substring. --thinking overrides :effort.
     #[arg(id = "route_override", long = "model", value_name = "MODEL")]
     pub model: Option<String>,
+    /// Share a settled journal with a changed destination. Requires --session and exact --model.
+    #[arg(long, requires_all = ["session", "route_override"])]
+    pub allow_destination_change: bool,
     /// Start the terminal in fullscreen mode.
     #[arg(help_heading = "Terminal", long, conflicts_with = "inline")]
     pub fullscreen: bool,
@@ -120,8 +123,10 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
             }
             // Keep conflicting options registered for cross-boundary diagnostics.
             let acp = name == "acp";
-            let hidden = matches!(id, "continue_session" | "resume" | "recover_turn")
-                || acp && matches!(id, "session" | "worktree" | "worktree_dir" | "json");
+            let hidden = matches!(
+                id,
+                "continue_session" | "resume" | "recover_turn" | "allow_destination_change"
+            ) || acp && matches!(id, "session" | "worktree" | "worktree_dir" | "json");
             sub = sub.arg(arg.clone().global(true).hide(hidden));
             if acp {
                 sub = sub.mut_subcommands(|connect| {
@@ -136,6 +141,11 @@ fn scope_options(cmd: clap::Command) -> clap::Command {
 impl Cli {
     pub fn validate(&self, headless: bool) -> Result<(), clap::Error> {
         let conflict = |msg| Cli::command().error(ErrorKind::ArgumentConflict, msg);
+        if self.allow_destination_change && (self.cmd.is_some() || self.recover_turn) {
+            return Err(conflict(
+                "--allow-destination-change requires a normal terminal or print launch",
+            ));
+        }
         if self.review_bash && (headless || self.cmd.is_some()) {
             return Err(conflict(
                 "--review-bash requires an interactive terminal session",
@@ -674,6 +684,7 @@ mod tests {
             "--continue",
             "--resume",
             "--recover-turn",
+            "--allow-destination-change",
             "--models",
             "--fullscreen",
             "--review-bash",

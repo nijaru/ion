@@ -576,6 +576,7 @@ fn one_row_handoff_counts_choices_without_selecting_the_first() {
     let mut app = TuiApp::new(80, 5);
     app.offer_handoff(
         crate::Destination {
+            connection: None,
             id: "lab/one".into(),
             owner: Some("peer".into()),
             options: Default::default(),

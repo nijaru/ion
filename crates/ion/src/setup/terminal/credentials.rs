@@ -92,6 +92,12 @@ impl Host<'_> {
                 active = Some(route);
             }
         }
+        super::verify_activation(
+            session,
+            active.as_ref().map(|(p, _)| p),
+            summarizer.as_ref().map(|(p, _)| p),
+        )
+        .await?;
         let mut models = self.scope.borrow().current().web.models().clone();
         if models.refresh(provider, search, credentials) {
             let (settings, web, update) = {
@@ -118,6 +124,7 @@ impl Host<'_> {
                 .switch_route(
                     session,
                     &ion_ui::Destination {
+                        connection: None,
                         id: id.clone(),
                         owner: None,
                         options: ModelOptions {

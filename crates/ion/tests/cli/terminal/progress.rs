@@ -1991,7 +1991,13 @@ async fn interrupted_repair_reopens_on_responses_with_paired_results() {
     tty.send("/quit\r").await;
     tty.done().await;
 
-    let mut tty = Pty::open(&mut cli.cmd(["--session", "repair.db", "--model", "local/next"]));
+    let mut tty = Pty::open(&mut cli.cmd([
+        "--session",
+        "repair.db",
+        "--allow-destination-change",
+        "--model",
+        "local/next",
+    ]));
     tty.reply_cursor().await;
     tty.until_visible("skipped").await;
     // Reopened history must point to the recorded edit, not a fresh worktree diff.

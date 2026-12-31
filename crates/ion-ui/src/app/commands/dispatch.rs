@@ -69,7 +69,7 @@ impl Menu {
             (_, BACK | CANCEL) | (ModelProvider, SCOPE | PROVIDER) => Binding::Close,
 
             (Handoff(_), Key::Tab | Key::PageUp | Key::PageDown) => Binding::Preview(key),
-            (Agents, Key::Right) if matches!(choice, Some(Choice::Agent(id)) if id != "ion") => {
+            (Agents, Key::Right) if matches!(choice, Some(Choice::Agent(id, _)) if id != "ion") => {
                 Confirm(Select(Selection::Options))
             }
             (Settings, THINKING) => Binding::ToggleThinking,
@@ -437,8 +437,10 @@ impl TuiApp {
                 self.session.actions.push_back(Action::Agents);
                 return;
             }
-            Choice::Agent(id) if select == Selection::Options => return self.manage_agent(id),
-            Choice::Agent(id) => Action::Agent(id),
+            Choice::Agent(id, owner) if select == Selection::Options => {
+                return self.manage_agent(id, owner);
+            }
+            Choice::Agent(id, owner) => Action::Agent(id, owner),
             Choice::ConfigureAgent(id, change) => Action::ConfigureAgent(id, change),
             Choice::Continue | Choice::StartEmpty => {
                 let MenuScreen::Handoff(h) = &menu.screen else {

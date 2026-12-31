@@ -176,7 +176,11 @@ async fn save_prefs(
     Ok(())
 }
 
-async fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<String, String> {
+async fn cycle(
+    app: &TuiApp,
+    host: &impl TuiHost,
+    backward: bool,
+) -> Result<(String, crate::ExpectedOwner), String> {
     let catalog = host.models().await?;
     let owner = |provider: &str| catalog.agents.get(provider);
     let active_owner = app.session.snapshot.peer();
@@ -209,7 +213,10 @@ async fn cycle(app: &TuiApp, host: &impl TuiHost, backward: bool) -> Result<Stri
         (None, true) => n - 1,
         (None, false) => 0,
     };
-    Ok(rows[i].id.clone())
+    let id = rows[i].id.clone();
+    let expected =
+        crate::ExpectedOwner::catalog(&id, &catalog.agents, &catalog.agent_owners, &catalog.facts);
+    Ok((id, expected))
 }
 
 async fn apply(
@@ -224,9 +231,21 @@ async fn apply(
         ..Default::default()
     };
     match action {
-        Action::Agent(agent) => {
-            let id = host.agent_model(&agent)?;
-            select_model(session, host, app, id, remember, None, Some(&agent)).await?;
+        Action::Agent(agent, displayed) => {
+            let (id, expected) = host.agent_model(&agent)?;
+            if displayed.is_some() && expected != crate::ExpectedOwner::Peer(displayed) {
+                return Err("Agent command changed on disk; reopen /agent".into());
+            }
+            select_model(
+                session,
+                host,
+                app,
+                id,
+                remember,
+                Some(expected),
+                Some(&agent),
+            )
+            .await?;
         }
         Action::FindModel(query) => {
             let catalog = app.model_routes(host.models().await?);
@@ -239,8 +258,12 @@ async fn apply(
                     effort: crate::EffortChoice::from_override(found.effort),
                     ..remember
                 };
-                let owner =
-                    crate::ExpectedOwner::catalog(&row.id, &catalog.agents, &catalog.agent_owners);
+                let owner = crate::ExpectedOwner::catalog(
+                    &row.id,
+                    &catalog.agents,
+                    &catalog.agent_owners,
+                    &catalog.facts,
+                );
                 select_model(
                     session,
                     host,
@@ -259,8 +282,17 @@ async fn apply(
             }
         }
         Action::CycleModel { backward } => {
-            let id = cycle(app, host, backward).await?;
-            select_model(session, host, app, id, ModelOptions::default(), None, None).await?;
+            let (id, expected) = cycle(app, host, backward).await?;
+            select_model(
+                session,
+                host,
+                app,
+                id,
+                ModelOptions::default(),
+                Some(expected),
+                None,
+            )
+            .await?;
         }
         Action::Model { id, owner, options } => {
             select_model(session, host, app, id, options, Some(owner), None).await?;
@@ -530,10 +562,22 @@ async fn select_model(
     } else {
         host.model_owner(&id)?
     };
-    if expected.is_some_and(|expected| !expected.matches(owner.as_deref())) {
+    if expected
+        .as_ref()
+        .is_some_and(|expected| !expected.matches(owner.as_deref()))
+    {
         return Err("Model ownership changed on disk; reopen /model".into());
     }
-    let target = crate::Destination { id, owner, options };
+    let connection = match expected {
+        Some(crate::ExpectedOwner::Connection(key)) => Some(key),
+        _ => None,
+    };
+    let target = crate::Destination {
+        id,
+        owner,
+        options,
+        connection,
+    };
     if active == target.owner {
         if let Some(agent) = agent {
             app.ui.status = Some(format!("Already using {agent}"));

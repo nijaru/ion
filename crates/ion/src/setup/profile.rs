@@ -30,7 +30,7 @@ pub(super) struct Options {
     review_bash: bool,
     no_instructions: bool,
     pub(super) warn_instructions: bool,
-    compaction: CompactionPolicy,
+    pub(super) compaction: CompactionPolicy,
 }
 
 impl Options {
