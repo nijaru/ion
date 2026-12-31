@@ -437,11 +437,13 @@ impl TuiApp {
                 self.session.actions.push_back(Action::Agents);
                 return;
             }
-            Choice::Agent(id, owner) if select == Selection::Options => {
+            Choice::Agent(id, Some(owner)) if select == Selection::Options => {
                 return self.manage_agent(id, owner);
             }
-            Choice::Agent(id, owner) => Action::Agent(id, owner),
-            Choice::ConfigureAgent(id, change) => Action::ConfigureAgent(id, change),
+            Choice::Agent(id, owner) => Action::Agent(id, owner.map(|p| p.owner)),
+            Choice::ConfigureAgent(id, change, expected) => {
+                Action::ConfigureAgent(id, change, expected)
+            }
             Choice::Continue | Choice::StartEmpty => {
                 let MenuScreen::Handoff(h) = &menu.screen else {
                     return;

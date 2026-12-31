@@ -69,17 +69,22 @@ impl Handoff {
 }
 
 impl TuiApp {
-    pub(in crate::app) async fn agents(&mut self, host: &impl TuiHost) -> Result<(), String> {
-        let catalog = host.models().await?;
-        let peers = catalog.agents;
-        let choice = |id: &str| Choice::Agent(id.into(), catalog.agent_owners.get(id).cloned());
+    pub(in crate::app) fn agents(&mut self, host: &impl TuiHost) -> Result<(), String> {
+        let peers = host.agent_options()?;
+        let choice = |id: &str| Choice::Agent(id.into(), peers.get(id).cloned());
         let mut rows = vec![row(choice("ion"), "Ion · built-in")];
-        for id in &peers {
+        for id in peers.keys() {
             rows.push(row(choice(id), format!("{id} · ACP")));
         }
-        if !peers.contains(ANTIGRAVITY) && host.antigravity_available() {
+        if !peers.contains_key(ANTIGRAVITY)
+            && let Some(expected) = host.antigravity_candidate()
+        {
             rows.push(row(
-                Choice::ConfigureAgent(ANTIGRAVITY.into(), AgentChange::EnableAntigravity),
+                Choice::ConfigureAgent(
+                    ANTIGRAVITY.into(),
+                    AgentChange::EnableAntigravity,
+                    expected,
+                ),
                 "Antigravity (Set up)",
             ));
         }
@@ -88,16 +93,17 @@ impl TuiApp {
         Ok(())
     }
 
-    pub(super) fn manage_agent(&mut self, id: String, owner: Option<String>) {
+    pub(super) fn manage_agent(&mut self, id: String, peer: crate::AgentOption) {
+        let expected = peer.configuration;
         let rows = vec![
-            row(Choice::Agent(id.clone(), owner), "Switch agent"),
+            row(Choice::Agent(id.clone(), Some(peer)), "Switch agent"),
             row(Choice::Browse(id.clone()), "Browse models"),
             row(
-                Choice::ConfigureAgent(id.clone(), AgentChange::Refresh),
+                Choice::ConfigureAgent(id.clone(), AgentChange::Refresh, expected),
                 "Refresh models",
             ),
             row(
-                Choice::ConfigureAgent(id.clone(), AgentChange::Disable),
+                Choice::ConfigureAgent(id.clone(), AgentChange::Disable, expected),
                 "Disable agent",
             ),
         ];

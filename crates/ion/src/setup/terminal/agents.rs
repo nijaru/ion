@@ -6,8 +6,18 @@ use crate::{
 use ion_harness::config::{ANTIGRAVITY, AcpProvider};
 use ion_ui::AgentChange;
 
+pub(super) fn configuration(peer: &AcpProvider) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(serde_json::json!(peer).to_string()).into()
+}
+
 impl Host<'_> {
-    pub(super) async fn edit_agent(&self, id: &str, change: AgentChange) -> Result<()> {
+    pub(super) async fn edit_agent(
+        &self,
+        id: &str,
+        change: AgentChange,
+        expected: [u8; 32],
+    ) -> Result<()> {
         let cfg = self.load_config()?;
         let before = peer::provider(&cfg, id);
         let selected = match change {
@@ -22,6 +32,9 @@ impl Host<'_> {
                 .clone()
                 .ok_or_else(|| input("Agent is no longer configured"))?,
         };
+        if configuration(&selected) != expected {
+            return Err(input("Agent configuration changed; reopen /agent").into());
+        }
         if change != AgentChange::Disable {
             if let Some(reason) = self.setup.opts.peer_restriction(&selected) {
                 return Err(input(reason).into());
@@ -34,6 +47,11 @@ impl Host<'_> {
                 .map_err(input)?;
         }
         if change == AgentChange::Refresh {
+            // The cache is keyed by the complete peer. Don't report that a
+            // replacement was refreshed when only the old command completed.
+            if peer::provider(&self.load_config()?, id) != before {
+                return Err(input("Agent configuration changed; reopen /agent").into());
+            }
             return Ok(());
         }
         self.setup.home.update_config(|cfg| -> Result<()> {

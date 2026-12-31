@@ -343,7 +343,10 @@ levels after selecting the model. If the peer rejects one, the terminal resets
 to the peer default for the next prompt without resending the failed prompt.
 `/model` (`Ctrl+L`) shows cached choices
 when disconnected and live choices when connected. Opening it never starts
-an agent. `Ctrl+P` stays within the current agent or cycles native models.
+an agent. Refreshing models in `/agent` updates the cached listing, not the
+connected session’s choices. If the agent or its listing command changes
+while the menu is open, reopen `/agent` before refreshing or disabling it.
+`Ctrl+P` stays within the current agent or cycles native models.
 
 Ion groups variants such as `gemini-4-neon-high` under `antigravity/gemini-4-neon`.
 If the peer has no default for that family, choose a level explicitly with `→`

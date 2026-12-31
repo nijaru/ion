@@ -116,6 +116,14 @@ pub struct Destination {
     pub options: ModelOptions,
 }
 
+/// Switching binds the session command. Management also binds the separate
+/// discovery command, which must not invalidate ongoing conversations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentOption {
+    pub owner: String,
+    pub configuration: [u8; 32],
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentChange {
     EnableAntigravity,
@@ -341,11 +349,20 @@ pub trait TuiHost: Sized {
         Ok(())
     }
 
-    fn antigravity_available(&self) -> bool {
-        false
+    fn agent_options(&self) -> Result<std::collections::BTreeMap<String, AgentOption>, String> {
+        Ok(Default::default())
     }
 
-    async fn configure_agent(&self, _id: &str, _change: AgentChange) -> Result<(), String> {
+    fn antigravity_candidate(&self) -> Option<[u8; 32]> {
+        None
+    }
+
+    async fn configure_agent(
+        &self,
+        _id: &str,
+        _change: AgentChange,
+        _expected: [u8; 32],
+    ) -> Result<(), String> {
         Err("Agent configuration unavailable".into())
     }
 

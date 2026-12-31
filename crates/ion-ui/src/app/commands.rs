@@ -224,8 +224,8 @@ impl Command {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Choice {
     Agents,
-    Agent(String, Option<String>),
-    ConfigureAgent(String, crate::AgentChange),
+    Agent(String, Option<crate::AgentOption>),
+    ConfigureAgent(String, crate::AgentChange, [u8; 32]),
     Continue,
     StartEmpty,
     History,

@@ -741,6 +741,81 @@ async fn continue_and_rpc_reject_native_peer_role_changes_before_dispatch() {
 }
 
 #[tokio::test]
+async fn agent_management_rejects_a_replaced_listing_command() {
+    for keys in ["\x1b[B\x1b[B\r", "\x1b[F\r"] {
+        let peer = Peer::new();
+        let home = IonHome::new(peer.0.home());
+        home.update_config::<_, ConfigError>(|cfg| {
+            cfg.acp.retain(|p| p.id == "lab");
+            cfg.select_route(route("native", "127.0.0.1:1"));
+            Ok(())
+        })
+        .unwrap();
+        let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
+        tty.ready().await;
+        tty.send("/agent\r").await;
+        tty.until_visible("lab · ACP").await;
+        tty.send("\x1b[B\x1b[C").await;
+        tty.until_visible("Refresh models").await;
+        let marker = home.path().join("replacement");
+        home.update_config::<_, ConfigError>(|cfg| {
+            cfg.acp[0].models_command = Some(vec![
+                "python3".into(),
+                "-c".into(),
+                "import pathlib,sys; pathlib.Path(sys.argv[1]).touch()".into(),
+                marker.display().to_string(),
+            ]);
+            Ok(())
+        })
+        .unwrap();
+        let expected = home.load().unwrap().acp;
+        tty.send(keys).await;
+        tty.until_visible("Agent configuration changed").await;
+        assert!(!marker.exists());
+        assert_eq!(home.load().unwrap().acp, expected);
+        tty.send("/quit\r").await;
+        tty.done().await;
+    }
+}
+
+#[tokio::test]
+async fn refresh_reports_a_peer_replaced_while_listing() {
+    let peer = Peer::new();
+    let home = IonHome::new(peer.0.home());
+    let gate = listen().await;
+    let port = gate.local_addr().unwrap().port();
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.acp.retain(|p| p.id == "lab");
+        cfg.select_route(route("native", "127.0.0.1:1"));
+        cfg.acp[0].models_command = Some(vec!["python3".into(), "-c".into(),
+            format!("import socket; s=socket.create_connection(('127.0.0.1',{port})); s.recv(1); print('old\\tOld listing')")]);
+        Ok(())
+    }).unwrap();
+    let mut tty = Pty::open(&mut peer.cmd(&["--fullscreen", "--no-session"]));
+    tty.ready().await;
+    tty.send("/agent\r").await;
+    tty.until_visible("lab · ACP").await;
+    tty.send("\x1b[B\x1b[C").await;
+    tty.until_visible("Refresh models").await;
+    tty.send("\x1b[B\x1b[B\r").await;
+    let (listing, _) = tokio::time::timeout(std::time::Duration::from_secs(5), gate.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.acp[0].models_command = None;
+        Ok(())
+    })
+    .unwrap();
+    drop(listing);
+    tty.until_visible("Agent configuration changed").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    let models = success(run(&mut peer.cmd(&["models", "--json"])).await);
+    assert!(!models.contains("lab/old"));
+}
+
+#[tokio::test]
 async fn agent_menu_rejects_a_command_replaced_after_display() {
     let peer = Peer::new();
     let home = IonHome::new(peer.0.home());

@@ -974,6 +974,18 @@ async fn browsing_agent_models_preserves_management_and_opens_providers_on_ctrl_
             catalog.agents.insert("lab".into());
             Ok(catalog)
         }
+        fn agent_options(
+            &self,
+        ) -> Result<std::collections::BTreeMap<String, crate::AgentOption>, String> {
+            Ok([(
+                "lab".into(),
+                crate::AgentOption {
+                    owner: "peer".into(),
+                    configuration: [0; 32],
+                },
+            )]
+            .into())
+        }
         fn providers(&self) -> Result<Vec<crate::ProviderInfo>, String> {
             Ok(vec![crate::ProviderInfo {
                 id: "native".into(),
@@ -989,13 +1001,13 @@ async fn browsing_agent_models_preserves_management_and_opens_providers_on_ctrl_
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.key(Key::Enter);
     assert_eq!(app.next_action(), Some(crate::Action::Agents));
-    app.agents(&Host).await.unwrap();
+    app.agents(&Host).unwrap();
     app.key(Key::Escape);
     let providers = app.session.menu.as_ref().unwrap();
     assert_eq!(providers.query, "external");
     assert_eq!(providers.available_choice(), Some(&Choice::Agents));
     app.key(Key::Ctrl('c'));
-    app.agents(&Host).await.unwrap();
+    app.agents(&Host).unwrap();
     app.key(Key::Down);
     app.render(std::time::Instant::now(), &mut out).unwrap();
     app.key(Key::Right);

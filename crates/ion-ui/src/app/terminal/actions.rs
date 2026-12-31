@@ -297,16 +297,16 @@ async fn apply(
         Action::Model { id, owner, options } => {
             select_model(session, host, app, id, options, Some(owner), None).await?;
         }
-        Action::Agents => app.agents(host).await?,
-        Action::ConfigureAgent(id, change) => {
+        Action::Agents => app.agents(host)?,
+        Action::ConfigureAgent(id, change, expected) => {
             use crate::AgentChange::*;
             if change == Disable && app.session.snapshot.peer() == Some(id.as_str()) {
                 return Err(
                     "Switch away from the active peer with /agent ion before disabling it".into(),
                 );
             }
-            host.configure_agent(&id, change).await?;
-            app.agents(host).await?;
+            host.configure_agent(&id, change, expected).await?;
+            app.agents(host)?;
             let message = match change {
                 EnableAntigravity => "Antigravity enabled · choose a model with Ctrl+L".into(),
                 Refresh => format!("Refreshed {id} models"),

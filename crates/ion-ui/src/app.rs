@@ -40,10 +40,10 @@ mod usage;
 
 use controls::Surface;
 pub use host::{
-    AgentChange, CredentialChange, Destination, EffortChoice, ForkTarget, ModelCatalog, ModelFacts,
-    ModelMeta, ModelOptions, ModelPricing, ModelSave, ProfileChange, ProviderAccess, ProviderInfo,
-    SessionRows, SkillCommand, StatusOptions, Task, ToolSetting, TreeSource, TreeTarget, TuiHost,
-    UiPrefs,
+    AgentChange, AgentOption, CredentialChange, Destination, EffortChoice, ForkTarget,
+    ModelCatalog, ModelFacts, ModelMeta, ModelOptions, ModelPricing, ModelSave, ProfileChange,
+    ProviderAccess, ProviderInfo, SessionRows, SkillCommand, StatusOptions, Task, ToolSetting,
+    TreeSource, TreeTarget, TuiHost, UiPrefs,
 };
 #[cfg(windows)]
 pub use terminal::{ConsoleInput, ConsoleOutput};
@@ -100,7 +100,7 @@ pub enum Action {
     },
     Agents,
     Agent(String, Option<String>),
-    ConfigureAgent(String, AgentChange),
+    ConfigureAgent(String, AgentChange, [u8; 32]),
     Providers(Option<String>),
     AddProvider,
     ShowLogin,

@@ -253,12 +253,37 @@ impl TuiHost for Host<'_> {
         discover::refresh(&self.setup.home, &self.discovered, provider).await
     }
 
-    fn antigravity_available(&self) -> bool {
-        ion_harness::config::AcpProvider::detect_antigravity().is_some()
+    fn agent_options(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, ion_ui::AgentOption>, String> {
+        // /agent needs no model metadata, credentials or discovery caches.
+        self.load_config()
+            .map_err(|e| e.to_string())?
+            .acp
+            .into_iter()
+            .map(|p| {
+                let option = ion_ui::AgentOption {
+                    owner: super::peer::identity(&p).map_err(|e| e.to_string())?,
+                    configuration: agents::configuration(&p),
+                };
+                Ok((p.id, option))
+            })
+            .collect()
     }
 
-    async fn configure_agent(&self, id: &str, change: ion_ui::AgentChange) -> Result<(), String> {
-        self.edit_agent(id, change)
+    fn antigravity_candidate(&self) -> Option<[u8; 32]> {
+        ion_harness::config::AcpProvider::detect_antigravity()
+            .as_ref()
+            .map(agents::configuration)
+    }
+
+    async fn configure_agent(
+        &self,
+        id: &str,
+        change: ion_ui::AgentChange,
+        expected: [u8; 32],
+    ) -> Result<(), String> {
+        self.edit_agent(id, change, expected)
             .await
             .map_err(|err| err.to_string())
     }
