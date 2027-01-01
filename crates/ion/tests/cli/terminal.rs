@@ -105,6 +105,33 @@ async fn wide_tmux_draft_has_room_to_reflow_before_the_resize_event() {
 }
 
 #[tokio::test]
+async fn tmux_scrolls_long_drafts_without_truncating_the_request() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut cmd = cli.cmd(["--no-session", "--inline"]);
+    cmd.env("TMUX", "fixture");
+    let mut tty = Pty::sized(&mut cmd, None, 120, 24);
+    tty.ready().await;
+    let draft = format!("first\n{}last", format!("{}\n", "q".repeat(90)).repeat(3));
+    tty.send(&draft).await;
+    tty.until_visible("last").await;
+    let frame = tty.parser.screen().contents();
+    assert!(frame.contains('↑') && !frame.contains("first"), "{frame}");
+    tty.send("\r").await;
+    let (mut conn, _) = timeout(WAIT, sock.accept()).await.unwrap().unwrap();
+    let req = read_request(&mut conn).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        draft
+    );
+    respond(&mut conn, &done("received")).await;
+    tty.until_visible("received").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn word_cut_crosses_a_trailing_hebrew_apostrophe() {
     let sock = listen().await;
     let cli = Cli::new();

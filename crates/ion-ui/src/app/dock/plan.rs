@@ -95,11 +95,7 @@ impl TuiApp {
 
     fn measure_dock(&self, rows: usize, compact: bool) -> (BottomDock, Vec<Row>, Option<u16>) {
         let (w, h) = self.ui.size;
-        // tmux can scroll the draft into history before SIGWINCH. Padding
-        // cannot protect it if the dock itself reflows beyond the pane.
-        // Keep at least half the height for input on very wide, short panes.
-        let reflow = self.ui.reflow_width.filter(|_| self.inline());
-        let footer_width = reflow.map_or(w, |width| w.min(width.saturating_mul(h / 2)));
+        let draft_width = self.ui.draft_width();
         let w = content_width(w);
         // The same feedback needs a row on a short desktop pane as on a phone.
         let notices = u16::from(self.session.warning.is_some())
@@ -137,7 +133,7 @@ impl TuiApp {
             Some(menu) => shortcuts::rows(menu, w, h, self.session.snapshot.meta),
             None if room == 0 => Vec::new(),
             None => self.session.snapshot.lines(
-                content_width(footer_width),
+                content_width(draft_width),
                 available,
                 &self.session.usage,
                 self.ui.status_options,
@@ -150,13 +146,19 @@ impl TuiApp {
         if let Some(prompt) = decision {
             footer_rows.insert(0, Row::plain(clip(&prompt.preview(), w), BOLD));
         }
-        // Drop both rules when the chrome would leave no editable row,
-        // including while idle (no provisional output to trigger fit_reflow).
-        let compact = compact
-            || reflow.is_some_and(|width| {
-                (2 + footer_rows.len()) * usize::from(self.ui.size.0.div_ceil(width))
-                    >= usize::from(h)
-            });
+        let rows = rows.min(usize::from((h * 3 / 10).max(5)));
+        // tmux can reflow erased trailing cells (e.g. a former rule)
+        // before SIGWINCH. Painted text widths alone undercount the rows
+        // that can push unsent input into history. Drop rules first, then
+        // scroll the draft window around the caret, never the draft itself.
+        let (rows, compact) = match self.ui.reflow_width {
+            Some(cols) if self.inline() && self.ui.size.0 > cols => {
+                let slots = usize::from(h / draft_width.div_ceil(cols));
+                let room = slots.saturating_sub(footer_rows.len() + usize::from(image));
+                (rows.min(room.max(1)), compact || rows + 2 > room)
+            }
+            _ => (rows, compact),
+        };
         let image = image.then(|| h - footer_rows.len() as u16 - 1);
         let space = Space {
             width: w,
@@ -326,10 +328,11 @@ impl Space {
         let notices = notices + activity;
         let keep = reserve + u16::from(tail && body > required + activity);
         let draft = body.saturating_sub(keep + notices + selected);
-        let max = (h.saturating_mul(3) / 10)
-            .max(5)
-            .min(if draft > 2 { draft - rule } else { draft })
-            .max(1);
+        let max = if draft > 2 {
+            draft - rule
+        } else {
+            draft.max(1)
+        };
         let n = rows.min(usize::from(max)) as u16;
         let room = body - n;
         // Removing the rules and gap buys reflow room, not more completions.

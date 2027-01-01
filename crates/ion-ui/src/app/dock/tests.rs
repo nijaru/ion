@@ -2141,6 +2141,30 @@ fn composer_slice_marks_overflow_and_keeps_the_cursor_visible() {
 }
 
 #[test]
+fn tmux_reflow_counts_wrapped_input_and_keeps_the_caret_visible() {
+    for (w, h, lines, len) in [(120, 24, 3, 90), (90, 20, 4, 50), (220, 10, 1, 140)] {
+        let mut app = TuiApp::new(w, h);
+        app.ui.reflow_width = Some(22);
+        app.ui.wrap_draft();
+        app.ui.composer.insert(&format!(
+            "{}caret",
+            format!("{}\n", "q".repeat(len)).repeat(lines)
+        ));
+        let layout = app.dock_layout();
+        let frame = app.frame(&layout);
+        assert!(
+            frame.reflow_rows(layout.live.end..h, 22) <= usize::from(h),
+            "{w}x{h}"
+        );
+        assert!(row(&frame, frame.cursor().unwrap().1).contains("caret"));
+        assert_eq!(layout.input_len(), if w == 220 { 1 } else { 3 });
+        app.set_mode(Mode::Fullscreen);
+        assert_eq!(app.ui.composer.wrap_width(), w - 2);
+        assert_eq!(app.dock_layout().input_len(), lines + 1);
+    }
+}
+
+#[test]
 fn wide_inline_chrome_cannot_push_the_draft_into_tmux_history() {
     let mut app = TuiApp::new(220, 20);
     app.ui.reflow_width = Some(22);

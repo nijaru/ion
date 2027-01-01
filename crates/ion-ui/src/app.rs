@@ -321,8 +321,20 @@ impl UiState {
         ui
     }
 
+    // Leave room for both the caret row and footer after tmux reflows
+    // a wide, short pane. Allow a trailing blank below the footer.
+    fn draft_width(&self) -> u16 {
+        let (w, h) = self.size;
+        match self.reflow_width {
+            Some(cols) if self.mode == Mode::Inline => {
+                w.min(cols.saturating_mul((h.saturating_sub(1) / 2).max(1)))
+            }
+            _ => w,
+        }
+    }
+
     fn wrap_draft(&mut self) {
-        let w = self.size.0;
+        let w = self.draft_width();
         // Leave one cell for the caret even after a full row or wide glyph.
         self.composer
             .set_wrap_width(w.saturating_sub(crate::display::margin(w) + 1).max(1));
@@ -424,6 +436,7 @@ impl TuiApp {
                 self.session.live_dirty = true;
             }
             self.ui.mode = mode;
+            self.ui.wrap_draft();
             self.session.scheduler.immediate();
         }
     }

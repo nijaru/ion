@@ -130,6 +130,7 @@ fn open(mode: Mode) -> io::Result<(Shutdown, Terminal, ShadowDiff<impl Write>, T
     let out = if std::env::var_os("TMUX").is_some_and(|s| !s.is_empty()) {
         let width = 22;
         app.ui.reflow_width = Some(width);
+        app.ui.wrap_draft();
         out.with_reflow(width)
     } else {
         out
