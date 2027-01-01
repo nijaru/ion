@@ -5,7 +5,6 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use ion_session::{Seq, SessionId, SqliteHistory, WallMs};
@@ -98,11 +97,7 @@ impl Catalog {
         }
     }
 
-    pub(in crate::setup) fn read(
-        &mut self,
-        path: &Path,
-        busy_timeout: Duration,
-    ) -> io::Result<Option<Summary>> {
+    pub(in crate::setup) fn read(&mut self, path: &Path) -> io::Result<Option<Summary>> {
         let key = path.file_name().and_then(|name| name.to_str());
         let before = key.and_then(|_| Stamp::read(path));
         let cached = key.and_then(|key| self.rows.get_mut(key));
@@ -119,9 +114,7 @@ impl Catalog {
         {
             self.reads += 1;
         }
-        let Some(listing) =
-            SqliteHistory::discover(path, busy_timeout).map_err(io::Error::other)?
-        else {
+        let Some(listing) = SqliteHistory::discover(path).map_err(io::Error::other)? else {
             let generated = path
                 .file_stem()
                 .and_then(|s| s.to_str())

@@ -586,7 +586,9 @@ the writer closes. Use `ion inspect` for a read-only snapshot.
 On Unix, discovery caches validated journal headers, not prompts or names.
 The catalog is disposable. Ion checks changed files and nonempty WALs through
 SQLite and rechecks the selected session before use. If the latest known
-session is incompatible, `-c` reports it instead of opening an older one.
+session is incompatible, a journal header cannot be verified, or multiple
+sessions tie for latest activity, `-c` refuses to guess. Use `-r` to choose
+a session or pass `--session PATH`.
 
 The picker shows the 50 most recent sessions first. Choose **Load more sessions…** or type to search names, IDs, paths and conversation text. Ion checks user and assistant messages in the background only while filtering. All terms must match the same session. Use quotes for a phrase, as in `parser "missing comma"`.
 `Tab` switches between this folder and all folders. `Ctrl+N` filters to named sessions.

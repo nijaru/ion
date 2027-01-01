@@ -244,6 +244,61 @@ fn continue_does_not_skip_an_incompatible_newest_root() {
 }
 
 #[test]
+fn continue_never_breaks_a_latest_activity_tie_by_filename() {
+    let (_temp, home) = home();
+    let dir = home.sessions();
+    let original = dir.join("original.db");
+    named(&original, "first", home.path());
+    for name in ["a.db", "z.db"] {
+        let copy = dir.join(name);
+        fs::copy(&original, &copy).unwrap();
+        for path in [&original, &copy] {
+            fs::File::open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH)
+                .unwrap();
+        }
+        let err = latest(&dir, home.path()).unwrap_err().to_string();
+        assert!(
+            err.contains("same activity") && err.contains("--session"),
+            "{err}"
+        );
+        assert_eq!(
+            list(&dir, None, &CancellationToken::new()).unwrap().len(),
+            2
+        );
+        fs::remove_file(copy).unwrap();
+        assert_eq!(latest(&dir, home.path()).unwrap().unwrap().path, original);
+    }
+}
+
+#[test]
+fn busy_header_with_an_old_mtime_cannot_redirect_continue() {
+    let (_temp, home) = home();
+    let dir = home.sessions();
+    let older = dir.join("older.db");
+    let newer = dir.join("newer.db");
+    for (path, id, activity) in [(&older, "older", 2000), (&newer, "newer", 3000)] {
+        named(path, id, home.path());
+        Connection::open(path)
+            .unwrap()
+            .execute("UPDATE meta SET last_activity_ms=?1", [activity])
+            .unwrap();
+    }
+    fs::File::open(&newer)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    let lock = Connection::open(&newer).unwrap();
+    lock.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+        .unwrap();
+    let err = latest(&dir, home.path()).unwrap_err().to_string();
+    assert!(err.contains("newer.db"), "{err}");
+    drop(lock);
+    assert_eq!(latest(&dir, home.path()).unwrap().unwrap().path, newer);
+}
+
+#[test]
 fn incompatible_root_tied_for_latest_blocks_continue_in_either_filename_order() {
     let (_temp, home) = home();
     let dir = home.sessions();
@@ -309,8 +364,12 @@ fn uncached_discovery_failure_blocks_continue_but_not_explicit_selection() {
             .unwrap()
             .set_modified(UNIX_EPOCH)
             .unwrap();
-        assert_eq!(latest(&dir, home.path()).unwrap().unwrap().path, older);
+        assert!(
+            latest(&dir, home.path()).is_err(),
+            "mtime cannot prove activity"
+        );
         fs::remove_file(path).unwrap();
+        assert_eq!(latest(&dir, home.path()).unwrap().unwrap().path, older);
     }
 }
 
@@ -320,7 +379,12 @@ fn known_unreadable_latest_does_not_fall_through_on_repeat_scans() {
     let (_temp, home) = home();
     let dir = home.sessions();
     let path = dir.join("z.db");
-    named(&dir.join("a.db"), "older", home.path());
+    let older = dir.join("a.db");
+    named(&older, "older", home.path());
+    fs::File::open(older)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
     named(&path, "newer", home.path());
     assert_eq!(latest(&dir, home.path()).unwrap().unwrap().path, path);
     fs::write(&path, b"unreadable").unwrap();
@@ -344,13 +408,7 @@ fn delayed_cache_publication_cannot_hide_a_missed_write() {
     let path = dir.join("same.db");
     named(&path, "first", home.path());
     let mut delayed = Catalog::load(&dir);
-    assert!(
-        delayed
-            .read(&path, Duration::ZERO)
-            .unwrap()
-            .unwrap()
-            .visible
-    );
+    assert!(delayed.read(&path).unwrap().unwrap().visible);
     let mtime = fs::metadata(&path).unwrap().modified().unwrap();
     SqliteJournal::open_existing(&path)
         .unwrap()
@@ -375,7 +433,7 @@ fn warm_scan_opens_only_changed_headers_and_recovers_from_damage() {
     let scan = || {
         let mut catalog = Catalog::load(&dir);
         for path in &paths {
-            assert!(catalog.read(path, Duration::ZERO).unwrap().unwrap().visible);
+            assert!(catalog.read(path).unwrap().unwrap().visible);
         }
         let reads = catalog.reads;
         catalog.finish();

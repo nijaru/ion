@@ -21,17 +21,13 @@ pub(super) struct Listed {
 
 struct Candidate {
     path: PathBuf,
-    summary: io::Result<Summary>,
+    summary: Summary,
     modified: SystemTime,
 }
 
 impl Candidate {
-    fn unavailable(&self) -> bool {
-        !self.summary.as_ref().is_ok_and(|s| s.rev.is_ok())
-    }
-
     fn target(self) -> io::Result<SessionTarget> {
-        let summary = self.summary?;
+        let summary = self.summary;
         let rev = summary.rev.map_err(|err| {
             io::Error::other(format!(
                 "Cannot continue {}: {err}; use --session PATH to choose another journal",
@@ -48,19 +44,21 @@ impl Candidate {
     }
 }
 
-// Rank before rejecting an unavailable journal. Skipping it could send the
-// user's next prompt to a different conversation without their knowledge.
+// Rank recognizable but incompatible journals before rejecting them. A
+// filename orders picker rows, but cannot break an activity tie for -c.
 pub(super) fn latest(dir: &Path, cwd: &Path) -> io::Result<Option<SessionTarget>> {
-    candidates(
-        dir,
-        Some(cwd),
-        &CancellationToken::new(),
-        Duration::from_secs(5),
-    )?
-    .into_iter()
-    .next()
-    .map(Candidate::target)
-    .transpose()
+    let mut rows = candidates(dir, Some(cwd), Scan::Continue)?.into_iter();
+    let Some(first) = rows.next() else {
+        return Ok(None);
+    };
+    let modified = first.modified;
+    let target = first.target()?;
+    if rows.next().is_some_and(|other| other.modified == modified) {
+        return Err(io::Error::other(
+            "Cannot continue: multiple latest sessions have the same activity time; choose with -r or --session PATH",
+        ));
+    }
+    Ok(Some(target))
 }
 
 pub(super) fn list(
@@ -69,7 +67,7 @@ pub(super) fn list(
     cancel: &CancellationToken,
 ) -> io::Result<std::vec::IntoIter<Listed>> {
     let mut rows = Vec::new();
-    for row in candidates(dir, cwd, cancel, Duration::ZERO)? {
+    for row in candidates(dir, cwd, Scan::Picker(cancel))? {
         let modified = row.modified;
         if let Ok(target) = row.target() {
             rows.push(Listed {
@@ -82,12 +80,18 @@ pub(super) fn list(
     Ok(rows.into_iter())
 }
 
-fn candidates(
-    dir: &Path,
-    cwd: Option<&Path>,
-    cancel: &CancellationToken,
-    busy_timeout: Duration,
-) -> io::Result<Vec<Candidate>> {
+enum Scan<'a> {
+    Continue,
+    Picker(&'a CancellationToken),
+}
+
+impl Scan<'_> {
+    fn cancelled(&self) -> bool {
+        matches!(self, Self::Picker(cancel) if cancel.is_cancelled())
+    }
+}
+
+fn candidates(dir: &Path, cwd: Option<&Path>, scan: Scan<'_>) -> io::Result<Vec<Candidate>> {
     let cwd = cwd.map(Path::canonicalize).transpose()?;
     let dir = match dir.canonicalize() {
         Ok(dir) => dir,
@@ -99,7 +103,7 @@ fn candidates(
     let mut folders = HashMap::new();
     let mut rows = Vec::new();
     for file in files {
-        if cancel.is_cancelled() {
+        if scan.cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let file = file?;
@@ -107,16 +111,21 @@ fn candidates(
         if path.extension().is_none_or(|ext| ext != "db") || !file.file_type()?.is_file() {
             continue;
         }
-        let summary = match catalog.read(&path, busy_timeout) {
+        let summary = match catalog.read(&path) {
             Ok(None) => continue,
             Ok(Some(summary)) if summary.delegated || !summary.visible => continue,
-            Ok(Some(summary)) => Ok(summary),
-            Err(err) => Err(io::Error::other(format!(
-                "Cannot continue: could not verify {}: {err}; use --session PATH to choose a journal",
-                path.display()
-            ))),
+            Ok(Some(summary)) => summary,
+            // A picker can omit an unreadable row. Automatic continuation
+            // cannot infer its workspace or turn clock from file timestamps.
+            Err(_) if matches!(scan, Scan::Picker(_)) => continue,
+            Err(err) => {
+                return Err(io::Error::other(format!(
+                    "Cannot continue: could not verify {}: {err}; use --session PATH to choose a journal",
+                    path.display()
+                )));
+            }
         };
-        if let (Some(cwd), Ok(summary)) = (&cwd, &summary) {
+        if let Some(cwd) = &cwd {
             let Some(saved) = &summary.workspace else {
                 continue;
             };
@@ -128,15 +137,13 @@ fn candidates(
             }
         }
         let modified = match summary
-            .as_ref()
-            .ok()
-            .and_then(|s| s.activity)
+            .activity
             .and_then(|t| UNIX_EPOCH.checked_add(Duration::from_millis(t.0)))
         {
             Some(time) => time,
             None => {
-                // Unreadable and named empty journals have no usable turn
-                // clock. A write may only be in the WAL; ignore empty WALs.
+                // Named empty journals have no turn clock. A write may
+                // only be in the WAL; ignore empty WALs.
                 let db = file.metadata()?.modified()?;
                 match fs::symlink_metadata(path.with_extension("db-wal")) {
                     Ok(wal) if wal.is_file() && wal.len() != 0 => db.max(wal.modified()?),
@@ -150,13 +157,17 @@ fn candidates(
             modified,
         });
     }
-    if cancel.is_cancelled() {
+    if scan.cancelled() {
         return Err(io::ErrorKind::Interrupted.into());
     }
     catalog.finish();
     // An unverified entry tied for newest must block automatic selection.
     rows.sort_unstable_by(|a, b| {
-        (b.modified, b.unavailable(), &b.path).cmp(&(a.modified, a.unavailable(), &a.path))
+        (b.modified, b.summary.rev.is_err(), &b.path).cmp(&(
+            a.modified,
+            a.summary.rev.is_err(),
+            &a.path,
+        ))
     });
     Ok(rows)
 }

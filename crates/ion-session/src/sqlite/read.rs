@@ -261,17 +261,13 @@ impl SqliteHistory {
     /// Read visibility and ordering at one cut. Recognizable but incompatible
     /// journals can block automatic continuation without yielding a history.
     /// `None` means no recognizable journal, not a failed or busy read.
-    /// Use a zero busy timeout for best-effort interactive listings.
-    pub fn discover(
-        path: &Path,
-        busy_timeout: Duration,
-    ) -> Result<Option<SessionListing>, JournalError> {
-        let history = Self::connect(path, None, busy_timeout)?;
+    /// Like other directory probes, never wait on a busy journal.
+    pub fn discover(path: &Path) -> Result<Option<SessionListing>, JournalError> {
+        let history = Self::connect(path, None, Duration::ZERO)?;
         let tx = history.snapshot()?;
         let (meta, format) = match raw_meta(&tx) {
             Ok(meta) => meta,
-            // A lock says nothing about the schema. Don't wait a second
-            // time trying to classify it as an unrecognized database.
+            // A lock says nothing about the schema.
             Err(err @ JournalError::Busy(_)) => return Err(err),
             Err(err) => {
                 // Classify on this same SQLite snapshot. Opening another file
