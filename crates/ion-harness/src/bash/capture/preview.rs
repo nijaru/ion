@@ -6,6 +6,13 @@ use ion_session::transcript::OutputText;
 
 const LINES: usize = 2000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Coverage {
+    Complete,
+    Partial,
+    Capped,
+}
+
 pub(super) struct Preview {
     stdout: Pending,
     stderr: Pending,
@@ -207,8 +214,9 @@ impl Preview {
         label: &str,
         error: bool,
         spill: Option<&str>,
-        complete: bool,
+        coverage: Coverage,
     ) -> (String, bool) {
+        let complete = coverage == Coverage::Complete;
         let label = &label[..label.floor_char_boundary(cap)];
         let room = cap - label.len();
         let mut out = label.to_owned();
@@ -290,8 +298,9 @@ impl Preview {
                 note = format!("[{location}");
                 used_path = true;
                 n = room - note.len();
-                // A partial artifact may end before the promoted evidence.
-                if complete
+                // Missing EOF does not invalidate offsets into flushed bytes.
+                // A storage cap can leave the diagnostic outside the file.
+                if coverage != Coverage::Capped
                     && focused
                     && !ids.is_empty()
                     && let Some(first) = self.focus.rows.first()
@@ -529,7 +538,7 @@ mod tests {
         p.push(b"\\detail\x1b]8;;\x07\x1b[0m\n", true);
         p.end();
         assert_eq!(
-            p.render(2048, "", false, None, true).0,
+            p.render(2048, "", false, None, Coverage::Complete).0,
             "other stream\nerrordetail\n"
         );
     }
@@ -546,12 +555,12 @@ mod tests {
         p.end();
         assert!(p.truncated(4096, true));
         assert!(!p.truncated(4096, false));
-        let (view, kept) = p.render(4096, "", true, Some("log"), true);
+        let (view, kept) = p.render(4096, "", true, Some("log"), Coverage::Complete);
         assert!(kept && view.contains("offset=2 limit=12"));
         assert!(view.contains("error[E0308]: mismatch\n --> src/界.rs:4:2"));
         assert!(!view.contains("not context"));
         for cap in 0..256 {
-            let (view, _) = p.render(cap, "failed\n", true, Some("log"), false);
+            let (view, _) = p.render(cap, "failed\n", true, Some("log"), Coverage::Capped);
             assert!(view.len() <= cap && !view.contains('�'));
             assert!(!view.contains("Full output") && !view.contains("offset="));
         }
@@ -566,10 +575,10 @@ mod tests {
         p.push(b"ValueError: invalid input\n", true);
         p.push(&b"cleanup\n".repeat(100), true);
         p.end();
-        let view = p.render(4096, "", true, Some("log"), true).0;
+        let view = p.render(4096, "", true, Some("log"), Coverage::Complete).0;
         assert!(view.contains("actual.py") && !view.contains("other.py"));
         assert!(view.contains("offset=23 limit=12"));
-        let tiny = p.render(64, "", true, None, true).0;
+        let tiny = p.render(64, "", true, None, Coverage::Complete).0;
         assert!(
             tiny.contains("ValueError: invalid input") && tiny.len() <= 64,
             "{tiny}"
@@ -582,7 +591,7 @@ mod tests {
         p.push(&b"noise\n".repeat(1000), false);
         p.push(b"error: cannot find crate\n", true);
         p.end();
-        let (view, _) = p.render(4096, "", true, Some("log"), true);
+        let (view, _) = p.render(4096, "", true, Some("log"), Coverage::Complete);
         assert!(view.ends_with("error: cannot find crate\n"));
         assert!(!view.contains("noise"));
     }
@@ -597,17 +606,21 @@ mod tests {
             p.push(b"\x1b[32mchecked 100%\x1b[0m\r", stderr);
             p.push(b"\n", stderr);
             p.end();
-            let view = p.render(2048, "", false, Some("log"), true).0;
+            let view = p.render(2048, "", false, Some("log"), Coverage::Complete).0;
             assert!(view.ends_with("checked 100%\r\n"));
             assert_eq!(view.contains("50%"), stderr);
             assert!(
-                p.render(2048, "", true, Some("log"), true)
+                p.render(2048, "", true, Some("log"), Coverage::Complete)
                     .0
                     .contains("50%")
             );
-            assert!(p.render(2048, "", false, None, true).0.contains("50%"));
             assert!(
-                p.render(2048, "", false, Some("log"), false)
+                p.render(2048, "", false, None, Coverage::Complete)
+                    .0
+                    .contains("50%")
+            );
+            assert!(
+                p.render(2048, "", false, Some("log"), Coverage::Capped)
                     .0
                     .contains("50%")
             );
@@ -627,7 +640,7 @@ mod tests {
         assert!(last.len() <= 512 && last.ends_with('界'));
         p.end();
         assert!(
-            p.render(2048, "", false, None, true)
+            p.render(2048, "", false, None, Coverage::Complete)
                 .0
                 .contains("0%\r50%\r100%")
         );

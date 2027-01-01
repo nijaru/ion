@@ -5,7 +5,7 @@ use tokio::{fs::File, io::AsyncWriteExt};
 use ion_agent::{ToolCapture, ToolError, capture_limit, spawn_blocking};
 use tempfile::TempPath;
 
-use preview::Preview;
+use preview::{Coverage, Preview};
 
 pub(super) struct Capture {
     file: File,
@@ -59,7 +59,14 @@ impl Capture {
     ) -> Result<(String, ToolCapture, bool, String), ToolError> {
         self.file.flush().await?;
         self.preview.end();
-        let complete = complete && self.seen <= self.limit;
+        let coverage = if self.seen > self.limit {
+            Coverage::Capped
+        } else if complete {
+            Coverage::Complete
+        } else {
+            Coverage::Partial
+        };
+        let complete = coverage == Coverage::Complete;
         let cap = self.preview.budget(self.cap, is_error);
         // Decide the preview size before testing for overflow. Otherwise a
         // successful command just below the capture threshold can cost more
@@ -70,15 +77,16 @@ impl Capture {
             cap
         };
         let room = cap.saturating_sub(label.len());
-        let spill =
-            self.seen > self.limit || self.seen > room || self.preview.truncated(room, is_error);
+        let spill = coverage == Coverage::Capped
+            || self.seen > room
+            || self.preview.truncated(room, is_error);
         let path = self.path.to_string_lossy();
         let (view, kept) = self.preview.render(
             cap,
             label,
             is_error,
             spill.then_some(path.as_ref()),
-            complete,
+            coverage,
         );
         let file = self.file.into_std().await;
         let mut capture = ToolCapture::new(file, self.seen.min(self.limit), complete);
@@ -105,6 +113,22 @@ impl Capture {
             },
         ))
     }
+}
+
+#[tokio::test]
+async fn storage_cut_before_diagnostic_never_offers_a_read_offset() -> Result<(), ToolError> {
+    for drained in [false, true] {
+        let mut capture = Capture::new(4096).await?;
+        capture.limit = b"building\n".len();
+        capture
+            .push(b"building\nerror[E0308]: mismatch\n", true)
+            .await?;
+        let (view, log, ..) = capture.finish(drained, true, "", true).await?;
+        assert!(!log.complete && log.bytes == b"building\n".len());
+        assert!(view.contains("Partial output:") && view.contains("mismatch"));
+        assert!(!view.contains("offset="), "{view}");
+    }
+    Ok(())
 }
 
 #[tokio::test]

@@ -693,7 +693,7 @@ r, w = os.pipe()
 if os.fork() == 0:
     os.setsid()
     os.close(r)
-    os.write(1, b"detached output\n")
+    os.write(1, b"building\nerror[E0308]: detached output\n")
     os.write(w, b"1")
     os.close(w)
     poll = select.poll()
@@ -703,6 +703,7 @@ if os.fork() == 0:
 os.close(w)
 os.read(r, 1)
 PY
+awk 'BEGIN {for(i=0;i<100;i++) print "cleanup", i}'
 printf 'leader exit\n'
 exit 7
 "#;
@@ -719,6 +720,17 @@ exit 7
         out.model_view
     );
     assert!(out.model_view.contains("leader exit"));
-    assert!(out.model_view.contains("detached output"));
+    let path = spill(&out.model_view).unwrap();
+    let raw = std::fs::read_to_string(path).unwrap();
+    std::fs::remove_file(path).unwrap();
     assert!(!out.capture.unwrap().complete);
+    assert!(out.model_view.contains("Partial output:"));
+    assert!(out.model_view.contains("detached output"));
+    assert_eq!(raw.lines().nth(1), Some("error[E0308]: detached output"));
+    assert!(raw.ends_with("leader exit\n"));
+    assert!(
+        out.model_view.contains("[read offset=2 limit=12]"),
+        "{}",
+        out.model_view
+    );
 }
