@@ -89,13 +89,11 @@ impl Composer {
         let w = self.layout.width.max(1);
         let rows = &mut self.layout.rows;
         if let (Some(last), Some((prefix, suffix))) = (rows.last(), self.layout.unchanged.take()) {
-            // Only hard breaks isolate wrapping. Include both sides of a
-            // deleted newline and any newly inserted lines in the reflow.
-            let start = text[..prefix].rfind('\n').map_or(0, |i| i + 1);
+            let first = reflow_start(text, rows, prefix, w);
+            let start = rows[first].start;
             let tail = text.len() - suffix;
             let end = text[tail..].find('\n').map_or(text.len(), |i| tail + i);
             let old_end = last.end - (text.len() - end);
-            let first = rows.partition_point(|r| r.start < start);
             let after = rows.partition_point(|r| r.start <= old_end);
             for r in &mut rows[after..] {
                 *r = r.start - old_end + end..r.end - old_end + end;
@@ -177,6 +175,29 @@ impl Composer {
         }
         self.caret = self.projection.original(at, to > from);
     }
+}
+
+fn reflow_start(text: &str, rows: &[Range<usize>], prefix: usize, w: u16) -> usize {
+    // The last cluster before the edit can absorb new bytes. Skip its row
+    // when proving that earlier rows overflow before reaching the edit.
+    let before = rows.partition_point(|r| r.start < prefix);
+    if text[..prefix].ends_with('\n') {
+        return before;
+    }
+    let mut first = before.saturating_sub(1);
+    let mut cells = 0;
+    while first > 0 && rows[first - 1].end == rows[first].start {
+        first -= 1;
+        // A soft break can backtrack from the first overflowing cluster.
+        // Count a lower bound independent of tab stops, not just one row.
+        for (_, g) in graphemes(&text[rows[first].clone()]) {
+            cells += if g == "\t" { 1 } else { glyph(g, w, 0).1 };
+            if cells > usize::from(w) {
+                return first;
+            }
+        }
+    }
+    first
 }
 
 fn wrap_lines(

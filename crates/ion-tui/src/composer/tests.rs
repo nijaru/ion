@@ -606,6 +606,23 @@ fn edited_rows_match_full_wrap_across_hard_breaks() {
 }
 
 #[test]
+fn soft_reflow_matches_fresh_wrap_across_lookahead_and_cluster_changes() {
+    let draft = "start\nabc defgh ijkl   mno\t中\u{200b}👩‍💻e\u{301} 🇳🇿 xy ".repeat(3);
+    for w in [1, 2, 5, 8, 13] {
+        for (at, ch) in draft.char_indices() {
+            for insert in ["", " ", "\u{301}", "\n", "\u{200d}💻"] {
+                let mut c = Composer::default();
+                c.set_wrap_width(w);
+                c.insert(&draft);
+                c.layout();
+                c.replace(at..at + ch.len_utf8(), insert);
+                assert_fresh_layout(&mut c);
+            }
+        }
+    }
+}
+
+#[test]
 fn pending_reflow_handles_batched_edits_resize_and_paste_labels() {
     let mut c = Composer::default();
     c.set_wrap_width(6);
