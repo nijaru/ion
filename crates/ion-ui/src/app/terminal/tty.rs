@@ -54,7 +54,7 @@ impl Terminal {
         guard.enable()?;
         // SAFETY: The owned File stays open and is never replaced during registration.
         #[expect(unsafe_code, reason = "AsyncFd requires a stable descriptor")]
-        let fd = unsafe { AsyncFd::register(fd) }?;
+        let fd = unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }?;
         let mut tty = Self {
             fd,
             resize: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?,
@@ -228,14 +228,13 @@ impl Terminal {
         self.size
     }
 
-    pub async fn ready(&mut self, reading: bool, writing: bool) -> io::Result<()> {
+    pub async fn ready(&mut self) -> io::Result<()> {
         // SIGWINCH wakes idle views promptly. Still sample size on each read:
         // terminals without a controlling process group may not deliver it.
         tokio::select! {
             _ = self.resize.recv() => {}
             // Keep readiness until a bounded input batch reaches WouldBlock.
-            guard = self.fd.readable(), if reading => guard?.retain_ready(),
-            ready = writable(&self.fd), if writing => ready?,
+            guard = self.fd.readable() => guard?.retain_ready(),
         }
         Ok(())
     }
@@ -294,7 +293,14 @@ impl Terminal {
         if self.input_pending() {
             return Ok(true);
         }
-        ready_now(self.fd.get_ref(), PollFlags::IN)
+        match poll(
+            &mut [PollFd::new(self.fd.get_ref(), PollFlags::IN)],
+            Some(&Timespec::default()),
+        ) {
+            Ok(n) => Ok(n != 0),
+            Err(rustix::io::Errno::INTR) => Ok(true),
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub fn stalled_paste(&self, now: Instant) -> bool {
@@ -310,27 +316,6 @@ impl Terminal {
         events.extend(self.decoder.finish());
         false
     }
-}
-
-fn ready_now(fd: &File, flags: PollFlags) -> io::Result<bool> {
-    match poll(&mut [PollFd::new(fd, flags)], Some(&Timespec::default())) {
-        Ok(n) => Ok(n != 0),
-        Err(rustix::io::Errno::INTR) => Ok(true),
-        Err(err) => Err(err.into()),
-    }
-}
-
-async fn writable(fd: &AsyncFd<File>) -> io::Result<()> {
-    // The renderer writes through a duplicate, so Tokio's cached edge can
-    // predate a blocked write. Clear it only if the tty is still full.
-    fd.async_io(Interest::WRITABLE, |file| {
-        if ready_now(file, PollFlags::OUT)? {
-            Ok(())
-        } else {
-            Err(io::ErrorKind::WouldBlock.into())
-        }
-    })
-    .await
 }
 
 fn drain_release(mut fd: &File) {
@@ -401,35 +386,6 @@ fn write(mut fd: &File, mut buf: &[u8], timeout: Duration) -> io::Result<()> {
 }
 
 #[cfg(test)]
-#[tokio::test]
-async fn cached_writable_edge_does_not_spin_while_output_is_blocked() {
-    use std::os::unix::{io::OwnedFd, net::UnixStream};
-
-    let (writer, mut reader) = UnixStream::pair().unwrap();
-    writer.set_nonblocking(true).unwrap();
-    reader.set_nonblocking(true).unwrap();
-    let file = File::from(OwnedFd::from(writer));
-    // SAFETY: The registered file isn't replaced or closed during the test.
-    #[expect(unsafe_code, reason = "AsyncFd requires a stable descriptor")]
-    let fd = unsafe { AsyncFd::register(file) }.unwrap();
-    writable(&fd).await.unwrap();
-    let mut output = fd.get_ref().try_clone().unwrap();
-    let mut buf = [0; 8192];
-    while output.write(&buf).is_ok() {}
-    let ready = writable(&fd);
-    tokio::pin!(ready);
-    tokio::select! {
-        biased;
-        _ = &mut ready => panic!("stale readiness after filling the socket"),
-        () = std::future::ready(()) => {}
-    }
-    while reader.read(&mut buf).is_ok() {}
-    tokio::time::timeout(Duration::from_secs(2), ready)
-        .await
-        .unwrap()
-        .unwrap();
-}
-
 #[test]
 fn input_tracks_paste_across_reads() {
     let mut decoder = Decoder::default();
