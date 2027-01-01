@@ -1,29 +1,21 @@
 use std::{
     collections::VecDeque,
     fs::Metadata,
-    io,
-    path::Path,
     sync::{Arc, Mutex},
 };
 
 const ENTRIES: usize = 64;
 
-#[cfg(unix)]
-type Stamp = (u64, u64, u64, i64, i64, i64, i64);
-#[cfg(not(unix))]
-type Stamp = (u64, u64, std::time::SystemTime);
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FileStamp(Stamp);
+pub(super) struct FileStamp(u64, u64, u64, i64, i64, i64, i64);
 
 impl FileStamp {
-    pub(super) fn new(path: &Path, meta: &Metadata) -> io::Result<Self> {
+    pub(super) fn new(meta: &Metadata) -> Option<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
 
-            let _ = path;
-            Ok(Self((
+            Some(Self(
                 meta.dev(),
                 meta.ino(),
                 meta.len(),
@@ -31,15 +23,14 @@ impl FileStamp {
                 meta.mtime_nsec(),
                 meta.ctime(),
                 meta.ctime_nsec(),
-            )))
+            ))
         }
         #[cfg(not(unix))]
         {
-            use std::hash::{DefaultHasher, Hash, Hasher};
-
-            let mut hash = DefaultHasher::new();
-            path.hash(&mut hash);
-            Ok(Self((hash.finish(), meta.len(), meta.modified()?)))
+            // Path, length and modification time can all survive a file
+            // replacement. Without a stronger identity, verify every page.
+            let _ = meta;
+            None
         }
     }
 }

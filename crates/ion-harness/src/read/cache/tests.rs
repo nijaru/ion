@@ -10,6 +10,45 @@ use super::*;
 use crate::ReadTool;
 
 #[tokio::test]
+async fn paged_reread_after_a_rejected_edit_refreshes_the_digest_even_with_same_mtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    let ctx = ToolContext::new(dir.path().into(), CancellationToken::new(), 4096);
+    let reader = ReadTool::default();
+    let editor = crate::EditTool::default();
+    let page = json!({"path":"file","limit":1});
+    let edit = |digest: &str| {
+        json!({"path":"file","base_digest":digest,
+        "edits":[{"old_text":"bravo","new_text":"fixed"}]})
+    };
+    fs::write(&path, "alpha\n").unwrap();
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    let first = reader.execute(page.clone(), ctx.clone()).await.unwrap();
+    let old = format!("{:x}", Sha256::digest(b"alpha\n"));
+    assert!(first.model_view.contains(&old));
+
+    let replacement = dir.path().join("replacement");
+    fs::write(&replacement, "bravo\n").unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(stamp))
+        .unwrap();
+    fs::rename(replacement, &path).unwrap();
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), stamp);
+    let err = editor.execute(edit(&old), ctx.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("base digest mismatch"));
+    let second = reader.execute(page, ctx.clone()).await.unwrap();
+    let fresh = format!("{:x}", Sha256::digest(b"bravo\n"));
+    assert!(second.model_view.contains("bravo"));
+    assert!(second.model_view.contains(&fresh), "{}", second.model_view);
+    editor.execute(edit(&fresh), ctx).await.unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "fixed\n");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn pages_reuse_verified_digest_and_cache_evicts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pages");
@@ -18,7 +57,7 @@ async fn pages_reuse_verified_digest_and_cache_evicts() {
     let src = "first\nsecond\nthird\n".repeat(20_000);
     fs::write(&path, &src).unwrap();
     let opened = fs::metadata(&path).unwrap();
-    let stamp = FileStamp::new(&path, &opened).unwrap();
+    let stamp = FileStamp::new(&opened).unwrap();
     let hash = Sha256::digest(&src);
     for (offset, line) in [
         (1, "first"),

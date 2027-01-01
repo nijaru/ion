@@ -126,14 +126,14 @@ fn read(
         err => err,
     })?;
     let opened = f.metadata()?;
-    let stamp = FileStamp::new(&path, &opened)?;
+    let stamp = FileStamp::new(&opened);
     if let Some(out) = image::read(&mut f, opened.len(), &a.path, &ctx.cancel)? {
         unchanged(&f, &opened, &path)?;
         return Ok(out);
     }
     let mut hash = Sha256::new();
     let paged = a.offset.is_some() || a.byte_offset.is_some() || a.limit.is_some();
-    let cached = paged.then(|| cache.get(stamp)).flatten();
+    let cached = stamp.filter(|_| paged).and_then(|key| cache.get(key));
     let mut utf8 = utf8::Utf8::default();
     let (mut at, mut line) = cached
         .as_ref()
@@ -146,7 +146,7 @@ fn read(
                 return false;
             }
             hash.update(chunk);
-            if at >= blocks.last().map_or(0, |&(pos, _)| pos) + 64 * 1024 {
+            if stamp.is_some() && at >= blocks.last().map_or(0, |&(pos, _)| pos) + 64 * 1024 {
                 blocks.push((at, line));
             }
         }
@@ -173,7 +173,9 @@ fn read(
                 line - usize::from(last == Some(b'\n'))
             },
         };
-        cache.insert(stamp, stats.clone());
+        if let Some(key) = stamp {
+            cache.insert(key, stats.clone());
+        }
         stats
     });
     let total = stats.lines;
