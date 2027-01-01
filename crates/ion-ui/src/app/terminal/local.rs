@@ -340,6 +340,7 @@ async fn interact<W: Write, H: TuiHost>(
             app.phase().working(),
             app.session.decision.as_ref().map(|request| request.kind()),
         )?;
+        let before = out.inline_mark();
         match app.render_with_cursor(now, out, || tty.recover_cursor()) {
             Ok(_) => {}
             Err(TuiError::Io(err)) if tty::disconnected(&err) => return Ok(None),
@@ -368,14 +369,22 @@ async fn interact<W: Write, H: TuiHost>(
         } else {
             Duration::from_millis(8)
         };
+        // Yield after a bounded batch, but don't charge a poll interval for
+        // runnable work. A stalled publication must wait for writable output.
+        let more = !out.has_pending_output()
+            && (app.search_ready()
+                || (app.session.publication.is_some() && out.inline_mark() != before));
+        // A full input batch can leave the fd readable during admission.
+        // Suppress only that wakeup, not resize or output readiness.
         #[cfg(unix)]
-        let input = tty.ready();
+        let input = tty.ready(
+            (!sending && !app.holds_draft()) || events.is_empty(),
+            out.has_pending_output(),
+        );
         #[cfg(windows)]
         let input = std::future::pending::<io::Result<()>>();
         tokio::select! {
-            // Buffered edits wait for the admission receipt. A full input batch
-            // leaves the descriptor readable, so don't spin on readiness.
-            ready = input, if (!sending && !app.holds_draft()) || events.is_empty() => ready?,
+            ready = input => ready?,
             res = signal.recv(false) => return Err(TuiError::Signal(res?)),
             command = optional(registration.as_mut()) => {
                 registration = None;
@@ -453,10 +462,7 @@ async fn interact<W: Write, H: TuiHost>(
             result = discovery.wait(app, host, session, picking), if !confirming => result?,
             _ = optional(changes.as_mut().map(|rx| rx.changed())), if !confirming => app.refresh_decision(host.inbox()),
             loaded = readers.wait() => loaded.apply(app),
-            // Yield between bounded Find batches, but don't charge a terminal
-            // poll interval for work already in memory. A blocked paint must
-            // still wait for the normal output retry.
-            _ = tokio::task::yield_now(), if !out.has_pending_output() && app.search_ready() => {}
+            _ = tokio::task::yield_now(), if more => {}
             _ = tokio::time::sleep_until((now + tick).into()) => {}
         }
     }

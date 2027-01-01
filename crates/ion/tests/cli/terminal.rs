@@ -231,6 +231,32 @@ async fn stalled_paste_can_be_discarded_without_executing_or_clearing_the_draft(
 }
 
 #[tokio::test]
+async fn inline_publication_resumes_after_backpressure_with_the_next_draft_intact() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
+    tty.ready().await;
+    let text = "large input 界 ".repeat(4096);
+    tty.send(&format!("\x1b[200~{text}\x1b[201~\r")).await;
+    // Withhold reads while the prompt exceeds both the publication budget
+    // and the PTY queue. Admission must not depend on draining the display.
+    let (mut conn, req) = sessions::request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        text
+    );
+    tty.send("next draft").await;
+    sessions::say(&mut conn, "published answer").await;
+    tty.until_frame("reply and draft", |frame| {
+        frame.contains("published answer") && frame.contains("next draft")
+    })
+    .await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn paste_spanning_reads_keeps_the_following_keystrokes() {
     let sock = listen().await;
     let cli = Cli::new();

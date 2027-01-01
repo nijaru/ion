@@ -453,6 +453,32 @@ fn staged_selection_keeps_the_draft_and_commits_only_on_final_confirmation() {
 }
 
 #[test]
+fn enter_while_loading_does_not_select_a_model_that_arrives_later() {
+    let mut app = TuiApp::new(80, 24);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.start_models("");
+    let token = app.models_request().unwrap();
+    let mut keys = "alpha"
+        .chars()
+        .map(Key::Char)
+        .chain([Key::Enter])
+        .map(crate::TermEvent::Key)
+        .collect();
+    assert!(!app.pump_input(&mut keys, &out).unwrap());
+    assert!(keys.is_empty());
+    let rows = vec![row("local/alpha"), row("other/alpha")];
+    app.model_rows(&(), token, Ok(rows.into()), None);
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    assert!(!app.pump_input(&mut keys, &out).unwrap());
+    assert_eq!(app.next_action(), None);
+    assert_eq!(app.session.menu.as_ref().unwrap().query, "alpha");
+    app.key(Key::Enter);
+    assert!(
+        matches!(app.next_action(), Some(crate::Action::Model { id, .. }) if id == "local/alpha")
+    );
+}
+
+#[test]
 fn confirmation_preserves_effort_but_refresh_can_reveal_a_literal_id() {
     for literal in [false, true] {
         let mut app = TuiApp::new(80, 24);

@@ -1665,7 +1665,11 @@ async fn fast_completions_and_model_search_preserve_intent() {
         model_row(s, "alpha", "local") && model_row(s, "alpha", "other")
     })
     .await;
-    tty.send("\x03\x0calpha\r").await;
+    tty.send("\x03\x0c").await;
+    // Only the reopened, unfiltered picker includes beta. Enter before its
+    // catalog arrives cannot authorize a future model selection.
+    tty.until_model_row("beta", "local").await;
+    tty.send("alpha\r").await;
     tty.until_visible("Model: local/alpha").await;
     tty.send("@src/").await;
     tty.until_visible("src/two.rs").await;
