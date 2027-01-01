@@ -120,17 +120,6 @@ pub fn workspace_files(cwd: &Path, query: &str, cancel: &CancellationToken) -> F
     snapshot(cwd, query, cancel, 2_000, 64_000)
 }
 
-// Keep the strongest basename matches when a broad query fills the result budget.
-fn rank(path: &str, query: &str) -> Option<(bool, bool, usize)> {
-    let lower = path.trim_end_matches('/').to_lowercase();
-    let mut chars = lower.chars();
-    if !query.chars().all(|c| chars.any(|p| p == c)) {
-        return None;
-    }
-    let name = lower.rsplit('/').next()?;
-    Some((!name.starts_with(query), !lower.contains(query), path.len()))
-}
-
 fn snapshot(
     cwd: &Path,
     query: &str,
@@ -138,8 +127,7 @@ fn snapshot(
     limit: usize,
     budget: usize,
 ) -> FileMatches {
-    let query = query.strip_prefix("./").unwrap_or(query);
-    let (base, leaf) = query.split_at(query.rfind('/').map_or(0, |i| i + 1));
+    let (base, leaf) = crate::completion::file_query(query);
     if limit == 0 || query.chars().any(char::is_control) || cancel.is_cancelled() {
         return FileMatches::default();
     }
@@ -161,7 +149,6 @@ fn snapshot(
             }
         }
     }
-    let leaf = leaf.to_lowercase();
     let mut mode = Walk::Completion {
         remaining: budget,
         limited: false,
@@ -177,7 +164,7 @@ fn snapshot(
             if dir {
                 path.push('/');
             }
-            if let Some(score) = rank(&path, &leaf) {
+            if let Some(score) = crate::completion::file_score(&path, &leaf) {
                 let hit = (score, path);
                 if heap.len() < limit {
                     heap.push(hit);
@@ -466,6 +453,12 @@ fn query_aware_completion_finds_best_matches_beyond_two_thousand_files() -> io::
         workspace_files(root, "unique", &cancel).paths,
         ["zz/unique.rs"]
     );
+    // A short prefix elsewhere must not evict the exact stem before
+    // the editor has a chance to rank the bounded snapshot.
+    fs::write(root.join("unique1"), "")?;
+    fs::write(root.join("unique2"), "")?;
+    let exact = snapshot(root, "unique", &cancel, 2, 3000).paths;
+    assert!(exact.contains(&"zz/unique.rs".into()), "{exact:?}");
     let best = snapshot(root, "item.txt", &cancel, 2, 3000).paths;
     assert_eq!(best.len(), 2);
     assert!(best.contains(&"item.txt".into()), "{best:?}");

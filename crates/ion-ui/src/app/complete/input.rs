@@ -50,14 +50,14 @@ impl Complete {
                 if i != self.selected {
                     self.invalidate_paint();
                     self.selected = i;
-                    self.args.moved = true;
+                    self.navigated = true;
                 }
                 self.window
                     .reveal(self.selected, self.choices.len(), visible);
             }
             COMPLETE | SEND | QUEUE => match self.choices[self.selected] {
                 Choice::Argument(i) => {
-                    if key == SEND && !self.args.moved {
+                    if key == SEND && !self.navigated {
                         return false;
                     }
                     let Some(Token::Argument(command, _)) = self.token else {

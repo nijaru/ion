@@ -715,9 +715,9 @@ fn file_completion_still_owns_enter_when_the_popup_cannot_fit() {
 #[test]
 fn file_ranking_prefers_basename_path_substring_then_subsequence() {
     let paths = ["src/Run.rs", "run/tool.rs", "a/prerun.txt", "r/u/n.rs"];
-    let scores = paths.map(|path| score(path, "run").unwrap());
+    let scores = paths.map(|path| file_score(path, "run").unwrap());
     assert!(scores.windows(2).all(|w| w[0] < w[1]));
-    assert_eq!(score("src/lib.rs", "run"), None);
+    assert_eq!(file_score("src/lib.rs", "run"), None);
 }
 
 #[test]
@@ -840,6 +840,26 @@ fn file_completion_replaces_the_full_mid_draft_token() {
     feed(&mut app, b"\x1f");
     assert_eq!(app.ui.composer.text(), "see @RUxyz tail");
     assert_eq!(app.ui.composer.caret(), 7);
+}
+
+#[test]
+fn refreshed_exact_file_displaces_a_cached_default_but_requires_a_new_paint() {
+    let mut app = file_app();
+    let mut out = ShadowDiff::new(Vec::new());
+    feed(&mut app, b"@");
+    let (id, ..) = app.file_scan().unwrap();
+    app.files_loaded(id, vec!["hand0000".into()]);
+    feed(&mut app, b"han");
+    let (id, ..) = app.file_scan().unwrap();
+    paint(&mut app, &mut out);
+    assert_eq!(app.session.complete.selected_file(), Some("hand0000"));
+    app.files_loaded(id, vec!["hand0000".into(), "nested/han.rs".into()]);
+    assert_eq!(app.session.complete.selected_file(), Some("nested/han.rs"));
+    feed(&mut app, b"\t");
+    assert_eq!(app.ui.composer.text(), "@han");
+    paint(&mut app, &mut out);
+    feed(&mut app, b"\t");
+    assert_eq!(app.ui.composer.text(), "nested/han.rs ");
 }
 
 #[test]
@@ -1611,6 +1631,6 @@ fn tab_prefers_a_shallow_filename_to_a_shorter_nested_prefix() {
     paint(&mut app, &mut ShadowDiff::new(Vec::new()));
     feed(&mut app, b"\t");
     assert_eq!(app.ui.composer.text(), "handoff.md ");
-    assert!(score("a/b/han.rs", "han") < score("handle.rs", "han"));
-    assert!(score("a/b/handoff.md", "hdf") < score("h/d/f.rs", "hdf"));
+    assert!(file_score("a/b/han.rs", "han") < file_score("handle.rs", "han"));
+    assert!(file_score("a/b/handoff.md", "hdf") < file_score("h/d/f.rs", "hdf"));
 }

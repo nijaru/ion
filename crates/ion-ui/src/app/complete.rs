@@ -1,4 +1,5 @@
 use crate::app::keys::{BACK, COMPLETE, QUEUE, SEND};
+use ion_harness::completion::{file_query, file_score, gap};
 use std::{
     borrow::Cow,
     io::Write,
@@ -175,6 +176,7 @@ pub(super) struct Complete {
     dismissed: bool,
     choices: Vec<Choice>,
     selected: usize,
+    navigated: bool,
     window: Window,
     choice: ion_tui::screen::Presentation<Painted>,
 }
@@ -417,6 +419,10 @@ impl Complete {
     }
 
     fn rebuild(&mut self, selected: Option<&str>) {
+        // Only explicit navigation pins a path. A cached default must
+        // yield to a stronger match when the current scan arrives.
+        let pinned = selected.filter(|_| self.navigated);
+        self.navigated = false;
         self.selected = 0;
         self.choices = match &self.token {
             Some(Token::Skill(name)) => ranked_names(
@@ -441,9 +447,7 @@ impl Complete {
                     ),
             ),
             Some(Token::File { query, .. }) => {
-                let query = query.strip_prefix("./").unwrap_or(query);
-                let (base, leaf) = query.split_at(query.rfind('/').map_or(0, |i| i + 1));
-                let leaf = leaf.to_lowercase();
+                let (base, leaf) = file_query(query);
                 let mut hits: Vec<_> = self
                     .paths()
                     .iter()
@@ -453,12 +457,11 @@ impl Complete {
                         if relative.is_empty() {
                             return None;
                         }
-                        Some((score(relative, &leaf)?, path, i))
+                        Some((file_score(relative, &leaf)?, path, i))
                     })
                     .collect();
                 hits.sort_unstable();
-                let position =
-                    selected.and_then(|path| hits.iter().position(|&(_, p, _)| p == path));
+                let position = pinned.and_then(|path| hits.iter().position(|&(_, p, _)| p == path));
                 let choices = hits.into_iter().map(|(_, _, i)| Choice::File(i)).collect();
                 self.selected = position.unwrap_or(0);
                 choices
@@ -656,45 +659,6 @@ fn ranked_names<'a>(query: &str, names: impl Iterator<Item = (&'a str, Choice)>)
         .collect();
     hits.sort_by_key(|&(rank, _)| rank);
     hits.into_iter().map(|(_, choice)| choice).collect()
-}
-
-fn gap(text: &str, query: &str) -> Option<usize> {
-    let mut chars = text.chars();
-    query
-        .chars()
-        .try_fold(0, |n, c| Some(n + chars.position(|p| p == c)?))
-}
-
-fn score(path: &str, query: &str) -> Option<(u8, usize, usize)> {
-    let len = path.len();
-    let path = path.trim_end_matches('/').to_lowercase();
-    let depth = path.matches('/').count();
-    if query.is_empty() {
-        return Some((0, depth, len));
-    }
-    let base = path.rsplit('/').next()?;
-    if base == query {
-        return Some((0, depth, len));
-    }
-    if base.rsplit_once('.').is_some_and(|(stem, _)| stem == query) {
-        return Some((1, depth, len));
-    }
-    if base.starts_with(query) {
-        return Some((2, depth, len));
-    }
-    if path.starts_with(query) {
-        return Some((3, depth, len));
-    }
-    if let Some(at) = base.find(query) {
-        return Some((4, depth, at));
-    }
-    if let Some(at) = path.find(query) {
-        return Some((5, depth, at));
-    }
-    if let Some(n) = gap(base, query) {
-        return Some((6, n, depth));
-    }
-    Some((7, gap(&path, query)?, depth))
 }
 
 #[cfg(test)]

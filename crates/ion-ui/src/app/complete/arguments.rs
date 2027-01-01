@@ -12,13 +12,11 @@ pub(super) struct Arguments {
     command: Option<&'static str>,
     rows: Vec<PickerRow<Item>>,
     pub matches: Vec<String>,
-    pub moved: bool,
     pub models: Models,
 }
 
 impl Arguments {
     pub(super) fn filter(&mut self, command: &str, query: &str) -> Vec<Choice> {
-        self.moved = false;
         self.matches.clear();
         if self.command != Some(command) {
             return Vec::new();
