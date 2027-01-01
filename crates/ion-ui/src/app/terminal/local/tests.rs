@@ -1369,13 +1369,23 @@ async fn refused_input_survives_only_its_own_journal_round_trip() {
     app.ui.composer.insert("new draft");
     completed(&mut app, action, Err(RuntimeError::AdmissionCancelled)).unwrap();
     assert_eq!(app.ui.composer.text(), "new draft");
-    app.switch_draft(old.history_binding(), &next, false);
+    app.switch_draft(
+        crate::app::DraftOwner::capture(&old).await.unwrap(),
+        &next,
+        false,
+    )
+    .await;
     app.reset_session();
     assert_eq!(app.ui.composer.text(), "");
     assert_eq!(app.ui.composer.history().count(), 0);
     app.resize(42, 16);
     let width = app.composer().wrap_width();
-    app.switch_draft(next.history_binding(), &old, false);
+    app.switch_draft(
+        crate::app::DraftOwner::capture(&next).await.unwrap(),
+        &old,
+        false,
+    )
+    .await;
     app.reset_session();
     assert_eq!(app.composer().wrap_width(), width);
     assert_eq!(app.ui.composer.text(), "new draft");

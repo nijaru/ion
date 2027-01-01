@@ -1,3 +1,4 @@
+use crate::app::DraftOwner;
 use crate::{FrameScheduler, Key, Navigation, Task, TermEvent, TuiApp, TuiError, TuiHost};
 use ion_agent::Session;
 use std::collections::VecDeque;
@@ -81,30 +82,84 @@ fn failed_switch_keeps_rejected_paste_protection() {
     }
 }
 
+impl DraftOwner {
+    pub(super) async fn capture(session: &Session) -> Result<Option<Self>, String> {
+        let Some(binding) = session.history_binding() else {
+            return Ok(None);
+        };
+        let saved = session
+            .reopen_state()
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(Some(Self {
+            binding,
+            rev: saved.head.rev,
+            digest: saved.digest,
+        }))
+    }
+}
+
 impl TuiApp {
-    pub(super) fn switch_draft(
+    pub(super) async fn switch_draft(
         &mut self,
-        current: Option<ion_session::sqlite::HistoryBinding>,
+        current: Option<DraftOwner>,
         next: &Session,
         keep_commands: bool,
     ) {
         self.save_switch_draft();
         let mut editor = std::mem::take(&mut self.ui.composer);
-        if let Some(binding) = current {
+        if let Some(owner) = current {
             // A blank editor can still own cut text. Park it with the journal,
             // but reload persistent workspace recall from its own store.
             if editor.park_history(keep_commands) {
-                self.ui.drafts.insert(binding, editor);
+                self.ui.drafts.insert(owner, editor);
             }
             if let Some(status) = &mut self.ui.status {
                 status.push_str(" in previous session");
             }
         }
-        if let Some(binding) = next.history_binding()
-            && let Some(draft) = self.ui.drafts.remove(&binding)
-        {
-            self.ui.composer = draft;
+        let Some(binding) = next.history_binding() else {
+            return;
+        };
+        let mut candidates: Vec<_> = self
+            .ui
+            .drafts
+            .keys()
+            .filter(|owner| owner.binding == binding)
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
+            return;
         }
+        // A backup restored in place can share the path, inode and ID.
+        // Keep divergent editors parked, including when verification fails.
+        candidates.sort_unstable_by_key(|owner| std::cmp::Reverse(owner.rev));
+        let matched = tokio::task::spawn_blocking(move || {
+            let history = binding.open()?;
+            for owner in candidates {
+                if history.contains_prefix(owner.rev, owner.digest)? {
+                    return Ok(Some(owner));
+                }
+            }
+            Ok::<_, ion_session::JournalError>(None)
+        })
+        .await;
+        let reason = match matched {
+            Ok(Ok(Some(owner))) => {
+                if let Some(draft) = self.ui.drafts.remove(&owner) {
+                    self.ui.composer = draft;
+                }
+                return;
+            }
+            Ok(Ok(None)) => "History changed",
+            _ => "Could not verify history",
+        };
+        let status = self.ui.status.get_or_insert_default();
+        if !status.is_empty() {
+            status.push_str(" · ");
+        }
+        status.push_str(reason);
+        status.push_str(" · saved input kept with original history");
     }
 }
 
@@ -128,11 +183,16 @@ pub(super) async fn select<H: TuiHost>(
     if !session.commands().is_empty() {
         return Err("Collect outstanding commands in /commands before switching".into());
     }
-    let mut current = session.history_binding();
+    // Capture the source under its writer lease before opening the destination.
+    let mut current = if startup {
+        None
+    } else {
+        DraftOwner::capture(session).await?
+    };
     let unsent = app.ui.composer.has_draft() || app.session.pending.len() != 0;
     if (unsent || app.ui.composer.has_cuts())
-        && let Some(binding) = current.as_ref()
-        && !host.lists_journal(binding.clone()).await
+        && let Some(owner) = current.as_ref()
+        && !host.lists_journal(owner.binding.clone()).await
     {
         if unsent {
             return Err(
@@ -188,7 +248,8 @@ pub(super) async fn select<H: TuiHost>(
     if carry {
         app.save_switch_draft();
     } else if !startup {
-        app.switch_draft(current, &next.session, app.session.recall.is_none());
+        app.switch_draft(current, &next.session, app.session.recall.is_none())
+            .await;
     }
     if let Some(text) = prompt {
         app.restore_prompt(&text);

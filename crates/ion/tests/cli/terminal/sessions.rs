@@ -1980,6 +1980,65 @@ async fn resume_preserves_cut_text_only_in_its_original_session() {
 }
 
 #[tokio::test]
+async fn parked_cuts_require_the_original_history_not_just_the_same_file() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let seed = async |name: &'static str, prompt: &'static str| {
+        seeded(
+            cli.path(),
+            &dir,
+            name,
+            prompt,
+            prompt,
+            SystemClock::default(),
+        )
+        .await
+    };
+    let path = seed("alpha", "shared start").await;
+    let copy = dir.join("copy.db");
+    fs::copy(&path, &copy).unwrap();
+    seed("alpha", "original turn").await;
+    seed("copy", "diverged turn").await;
+    let original = dir.join("original.backup");
+    fs::copy(&path, &original).unwrap();
+    seed("beta", "other session").await;
+    let mut tty = Pty::open(&mut cli.cmd(["--fullscreen", "--session", path.to_str().unwrap()]));
+    tty.ready().await;
+    tty.until_visible("original turn").await;
+    tty.send("only for original\x15/resume\r").await;
+    select_session(&mut tty, "beta.db").await;
+    tty.until_visible("other session").await;
+
+    // Restore a backup in place, preserving path, inode, ID and revision.
+    fs::copy(&copy, &path).unwrap();
+    tty.send("/resume\r").await;
+    select_session(&mut tty, "alpha.db").await;
+    tty.until_frame("replacement has a separate editor", |frame| {
+        frame.contains("diverged turn") && frame.contains("History changed")
+    })
+    .await;
+    tty.send("\x19marker").await;
+    tty.until_visible("marker").await;
+    assert!(!tty.parser.screen().contents().contains("only for original"));
+    tty.send("\x15/resume\r").await;
+    select_session(&mut tty, "beta.db").await;
+    tty.until_visible("other session").await;
+
+    // An append to the restored original must not strand its editor.
+    fs::copy(&original, &path).unwrap();
+    seed("alpha", "newer turn").await;
+    tty.send("/resume\r").await;
+    select_session(&mut tty, "alpha.db").await;
+    tty.until_visible("newer turn").await;
+    tty.send("\x19").await;
+    tty.until_visible("only for original").await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn resume_keeps_unsent_input_with_its_journal() {
     let sock = listen().await;
     let cli = Cli::new();

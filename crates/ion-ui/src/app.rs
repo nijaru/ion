@@ -159,6 +159,13 @@ pub struct TuiApp {
     session: SessionState,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct DraftOwner {
+    binding: ion_session::sqlite::HistoryBinding,
+    rev: Seq,
+    digest: [u8; 32],
+}
+
 // The terminal and workspace outlive any one attached conversation.
 struct UiState {
     size: (u16, u16),
@@ -172,7 +179,7 @@ struct UiState {
     repeat_guard: Option<(crate::Key, Instant)>,
 
     composer: Composer,
-    drafts: HashMap<ion_session::sqlite::HistoryBinding, Composer>,
+    drafts: HashMap<DraftOwner, Composer>,
     status: Option<String>,
 
     tool_display: ToolDisplay,

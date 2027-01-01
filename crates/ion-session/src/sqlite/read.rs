@@ -324,6 +324,13 @@ impl SqliteHistory {
         rev(&self.db)
     }
 
+    /// An append preserves a parked editor's history. An in-place restore
+    /// from a different branch can preserve the inode and session ID too.
+    pub fn contains_prefix(&self, through: Seq, digest: [u8; 32]) -> Result<bool, JournalError> {
+        let tx = self.snapshot()?;
+        Ok(through <= rev(&tx)? && tip(&tx, through)? == digest)
+    }
+
     pub fn head(&self) -> Result<JournalHead, JournalError> {
         let tx = self.db.unchecked_transaction().map_err(sqlite)?;
         head(&tx)
