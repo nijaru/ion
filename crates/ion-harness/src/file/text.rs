@@ -1,11 +1,17 @@
 #[derive(Default)]
-pub(super) struct Utf8 {
+pub(crate) struct TextCheck {
+    invalid: bool,
     tail: [u8; 4],
     len: usize,
 }
 
-impl Utf8 {
-    pub(super) fn push(&mut self, mut buf: &[u8]) -> bool {
+impl TextCheck {
+    pub(crate) fn push(&mut self, buf: &[u8]) -> bool {
+        self.invalid = self.invalid || super::has_nul(buf) || !self.utf8(buf);
+        !self.invalid
+    }
+
+    fn utf8(&mut self, mut buf: &[u8]) -> bool {
         if self.len != 0 {
             let n = (4 - self.len).min(buf.len());
             self.tail[self.len..self.len + n].copy_from_slice(&buf[..n]);
@@ -34,7 +40,7 @@ impl Utf8 {
         }
     }
 
-    pub(super) fn complete(&self) -> bool {
-        self.len == 0
+    pub(crate) fn complete(&self) -> bool {
+        !self.invalid && self.len == 0
     }
 }

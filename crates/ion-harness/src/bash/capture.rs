@@ -116,6 +116,31 @@ impl Capture {
 }
 
 #[tokio::test]
+async fn read_hint_requires_text_across_the_whole_spill() -> Result<(), ToolError> {
+    for (suffix, readable) in [
+        (&b"\0after"[..], false),
+        (&b"\xffafter"[..], false),
+        (&b"\xe7"[..], false),
+        ("界".as_bytes(), true),
+    ] {
+        let mut capture = Capture::new(4096).await?;
+        capture.push(b"error[E0308]: mismatch\n", true).await?;
+        capture.push(&b"cleanup\n".repeat(100), false).await?;
+        for byte in suffix.chunks(1) {
+            capture.push(byte, false).await?;
+        }
+        let (view, log, ..) = capture.finish(true, true, "", true).await?;
+        assert!(log.complete && view.contains("Full output:") && view.contains("mismatch"));
+        assert_eq!(
+            view.contains("[read offset=1 limit=12]"),
+            readable,
+            "{view}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn storage_cut_before_diagnostic_never_offers_a_read_offset() -> Result<(), ToolError> {
     for drained in [false, true] {
         let mut capture = Capture::new(4096).await?;

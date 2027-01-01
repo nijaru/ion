@@ -1,5 +1,7 @@
 mod queue;
+mod text;
 pub(super) use queue::{mutate, mutate_many, preflight_error};
+pub(super) use text::TextCheck;
 #[cfg(not(unix))]
 mod portable;
 #[cfg(unix)]

@@ -18,6 +18,7 @@ pub(super) struct Preview {
     stderr: Pending,
     last: Rows,
     raw_lines: usize,
+    raw_text: crate::file::TextCheck,
     focus: Focus,
     first_err: Option<Row>,
     last_err: Option<Row>,
@@ -55,6 +56,7 @@ impl Preview {
             stderr: Pending::default(),
             last: Rows::default(),
             raw_lines: 0,
+            raw_text: crate::file::TextCheck::default(),
             focus: Focus::default(),
             first_err: None,
             last_err: None,
@@ -65,6 +67,8 @@ impl Preview {
     }
 
     pub(super) fn push(&mut self, buf: &[u8], err: bool) {
+        // Read validates the entire raw file, not the sanitized page or each pipe.
+        self.raw_text.push(buf);
         for chunk in buf.split_inclusive(|&b| b == b'\n') {
             let pending = if err {
                 &mut self.stderr
@@ -301,6 +305,7 @@ impl Preview {
                 // Missing EOF does not invalidate offsets into flushed bytes.
                 // A storage cap can leave the diagnostic outside the file.
                 if coverage != Coverage::Capped
+                    && self.raw_text.complete()
                     && focused
                     && !ids.is_empty()
                     && let Some(first) = self.focus.rows.first()

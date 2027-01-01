@@ -1,6 +1,5 @@
 mod cache;
 pub(crate) mod image;
-mod utf8;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -134,7 +133,7 @@ fn read(
     let mut hash = Sha256::new();
     let paged = a.offset.is_some() || a.byte_offset.is_some() || a.limit.is_some();
     let cached = stamp.filter(|_| paged).and_then(|key| cache.get(key));
-    let mut utf8 = utf8::Utf8::default();
+    let mut text = file::TextCheck::default();
     let (mut at, mut line) = cached
         .as_ref()
         .map_or((0, 1), |stats| stats.checkpoint(start, a.byte_offset));
@@ -142,7 +141,7 @@ fn read(
     let mut done = false;
     let eof = file::chunks_until(&mut f, at as u64, file::SCAN_LIMIT, &ctx.cancel, |chunk| {
         if cached.is_none() {
-            if file::has_nul(chunk) || !utf8.push(chunk) {
+            if !text.push(chunk) {
                 return false;
             }
             hash.update(chunk);
@@ -160,7 +159,7 @@ fn read(
     })?;
     unchanged(&f, &opened, &path)?;
     // Only verified, cached reads can stop as soon as a page fills.
-    if cached.is_none() && (!eof || !utf8.complete()) {
+    if cached.is_none() && (!eof || !text.complete()) {
         return Err(file::binary(opened.len()));
     }
     let stats = cached.unwrap_or_else(|| {
