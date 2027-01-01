@@ -74,7 +74,8 @@ pub(super) async fn run(
                     &command,
                     &cwd,
                     &env,
-                    &worker.policy,
+                    &worker,
+                    deadline,
                     workspace.as_deref(),
                     true,
                 )
@@ -87,7 +88,8 @@ pub(super) async fn run(
         &command,
         &cwd,
         env,
-        &ctx.policy,
+        &ctx,
+        deadline,
         workspace.as_deref(),
         false,
     )
@@ -308,7 +310,8 @@ async fn spawn(
     command: &str,
     cwd: &Path,
     env: &ChildEnv,
-    policy: &Policy,
+    ctx: &ToolContext,
+    deadline: Option<Instant>,
     workspace: Option<&Path>,
     interactive: bool,
 ) -> Result<Shell, ToolError> {
@@ -323,10 +326,19 @@ async fn spawn(
             .stderr(Stdio::piped());
         env.apply(cmd.as_std_mut());
     };
-    Shell::spawn(command, cwd, policy, workspace, configure).await
+    let shell = tokio::select! {
+        biased;
+        () = ctx.cancel.cancelled() => return Err(ToolError::Cancelled),
+        () = at(deadline) => return Err(ToolError::Failed("Command timed out before launch".into())),
+        shell = ion_agent::process::launch(|scope| {
+            Shell::spawn(scope, command, cwd, &ctx.policy, workspace, configure)
+        }) => shell?,
+    };
+    shell.ready().await
 }
 
 pub(super) fn launch(
+    scope: &mut ion_agent::process::Launch,
     command: &str,
     cwd: &Path,
     policy: &Policy,
@@ -342,7 +354,7 @@ pub(super) fn launch(
         let mut cmd = launch.command();
         cmd.arg("-c").arg(command);
         configure(&mut cmd);
-        match Process::spawn(&mut cmd) {
+        match scope.spawn(&mut cmd) {
             Err(err)
                 if matches!(
                     err.kind(),
@@ -360,6 +372,37 @@ pub(super) fn launch(
 mod tests {
     use super::*;
     use tokio::{io::AsyncWriteExt, time::advance};
+
+    #[cfg(target_vendor = "apple")]
+    #[tokio::test]
+    async fn stopped_while_waiting_for_launch_never_runs_the_command() {
+        use std::task::{Context, Waker};
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path().into(), ion_agent::CancellationToken::new(), 1024);
+        let env = ChildEnv::new(vec![], vec![]);
+        let mut pending = std::pin::pin!(spawn(
+            "echo launched > marker",
+            dir.path(),
+            &env,
+            &ctx,
+            None,
+            None,
+            false
+        ));
+        ion_agent::process::launch(|_| {
+            assert!(
+                pending
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            ctx.cancel.cancel();
+        })
+        .await;
+        assert!(matches!(pending.await, Err(ToolError::Cancelled)));
+        assert!(!dir.path().join("marker").exists());
+    }
 
     #[test]
     fn lost_shell_exit_is_always_a_cleanup_failure() {

@@ -113,17 +113,22 @@ async fn supervise(
         ));
     }
     let null = std::fs::File::open("/dev/null")?;
-    let mut child = match super::process::launch(
-        command,
-        &std::env::current_dir()?,
-        policy,
-        workspace,
-        |cmd| {
-            cmd.stdin(Stdio::inherit())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit());
-        },
-    ) {
+    let mut child = match ion_agent::process::launch(|scope| {
+        super::process::launch(
+            scope,
+            command,
+            &std::env::current_dir()?,
+            policy,
+            workspace,
+            |cmd| {
+                cmd.stdin(Stdio::inherit())
+                    .stdout(Stdio::inherit())
+                    .stderr(Stdio::inherit());
+            },
+        )
+    })
+    .await
+    {
         Ok(child) => child,
         Err(ToolError::Denied(msg)) => return Ok(Receipt::Denied(msg)),
         Err(e) => return Ok(Receipt::NotStarted(e.to_string())),
@@ -157,7 +162,8 @@ pub(super) enum Shell {
 }
 
 impl Shell {
-    pub(super) async fn spawn(
+    pub(super) fn spawn(
+        scope: &mut ion_agent::process::Launch,
         command: &str,
         cwd: &Path,
         policy: &Policy,
@@ -166,12 +172,12 @@ impl Shell {
     ) -> Result<Self, ToolError> {
         let Some(exe) = EXE.get() else {
             return Ok(Self::Local(super::process::launch(
-                command, cwd, policy, workspace, configure,
+                scope, command, cwd, policy, workspace, configure,
             )?));
         };
         let (socket, peer) = UnixStream::pair()?;
         socket.set_nonblocking(true)?;
-        let mut socket = tokio::net::UnixStream::from_std(socket)?;
+        let socket = tokio::net::UnixStream::from_std(socket)?;
         let mut cmd = Command::new(
             exe.as_ref()
                 .map_err(|err| ToolError::Failed(err.to_string()))?,
@@ -200,13 +206,17 @@ impl Shell {
         }
         let child = cmd.spawn()?;
         drop(cmd); // releases our copy of the supervisor's endpoint
-        let ready = socket.read_u8().await;
-        let mut shell = Self::Supervised { child, socket };
-        if !matches!(ready, Ok(b'+')) {
-            shell.finish().await?;
+        Ok(Self::Supervised { child, socket })
+    }
+
+    pub(super) async fn ready(mut self) -> Result<Self, ToolError> {
+        if let Self::Supervised { socket, .. } = &mut self
+            && !matches!(socket.read_u8().await, Ok(b'+'))
+        {
+            self.finish().await?;
             return Err(ToolError::Cleanup("missing shell launch receipt".into()));
         }
-        Ok(shell)
+        Ok(self)
     }
 
     pub(super) fn pipes(

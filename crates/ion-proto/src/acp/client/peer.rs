@@ -17,7 +17,7 @@ use diagnostics::{Report, Secrets, Tail, drain};
 
 pub(super) const GRACE: Duration = Duration::from_millis(250);
 
-pub(super) fn spawn(
+pub(super) async fn spawn(
     cfg: ClientConfig,
 ) -> Result<(ChildStdout, ChildStdin, Peer, TransportConfig), ProtoError> {
     let secrets = Secrets::new(&cfg.env, &cfg.mcp_servers);
@@ -35,7 +35,7 @@ pub(super) fn spawn(
     }
     #[cfg(unix)]
     cmd.process_group(0);
-    let mut child = Process::spawn(&mut cmd)?;
+    let mut child = Process::spawn(&mut cmd).await?;
     let (Some(stdout), Some(stdin), Some(stderr)) =
         (child.stdout.take(), child.stdin.take(), child.stderr.take())
     else {

@@ -33,17 +33,20 @@ fn backend(id: &str) -> (ExecutionBackend, Peers) {
 fn connector(id: &str) -> (acp::AcpBackend, Peers) {
     let (tx, rx) = mpsc::channel(4);
     let backend = acp::AcpBackend::with_connector(id, move |_, permission_policy, server| {
-        let (client, peer) = connect(
-            TransportConfig {
-                permission_policy,
-                mcp_servers: server.into_iter().collect(),
-                request_timeout: DEADLINE,
-                ..Default::default()
-            },
-            1024,
-        );
-        tx.try_send(peer).map_err(|_| ProtoError::Backpressure)?;
-        Ok(client)
+        let tx = tx.clone();
+        Box::pin(async move {
+            let (client, peer) = connect(
+                TransportConfig {
+                    permission_policy,
+                    mcp_servers: server.into_iter().collect(),
+                    request_timeout: DEADLINE,
+                    ..Default::default()
+                },
+                1024,
+            );
+            tx.try_send(peer).map_err(|_| ProtoError::Backpressure)?;
+            Ok(client)
+        })
     });
     (backend, Peers(rx))
 }

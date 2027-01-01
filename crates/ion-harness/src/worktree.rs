@@ -2,7 +2,7 @@ use std::{
     ffi::{OsStr, OsString},
     io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use thiserror::Error;
@@ -30,6 +30,7 @@ pub struct Worktree {
 
 impl Worktree {
     /// Create a worktree of `repo` under `parent` on a fresh `ion/wt-*` branch.
+    /// Call on a blocking worker, not from an async task.
     pub fn create(repo: &Path, parent: &Path) -> Result<Self, WorktreeError> {
         let prefix = git("rev-parse", repo, ["rev-parse", "--show-prefix"])?;
         let tag = &Uuid::new_v4().simple().to_string()[..12];
@@ -106,11 +107,14 @@ fn git(
         )
         .env_remove("GIT_CONFIG_COUNT")
         .env_remove("GIT_CONFIG_PARAMETERS");
-    let out = git
-        .arg("-C")
+    git.arg("-C")
         .arg(dir)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = ion_agent::process::launch_blocking(|| git.spawn())
+        .and_then(std::process::Child::wait_with_output)
         .map_err(|err| WorktreeError::Git {
             op,
             dir: dir.to_owned(),

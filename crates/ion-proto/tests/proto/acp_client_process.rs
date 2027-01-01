@@ -82,7 +82,7 @@ PY
     );
     cfg.env
         .push(("ION_TEST_VALUE".into(), "fixture-value".into()));
-    let client = AcpClient::spawn(cfg).unwrap();
+    let client = AcpClient::spawn(cfg).await.unwrap();
     let msg = timeout(Duration::from_secs(3), client.initialize())
         .await
         .unwrap()
@@ -111,7 +111,7 @@ async fn child_exit_fails_pending_requests_with_bounded_redacted_stderr() {
     );
     cfg.env
         .push(("ION_TEST_SECRET".into(), "private-credential-123".into()));
-    let client = AcpClient::spawn(cfg).unwrap();
+    let client = AcpClient::spawn(cfg).await.unwrap();
     let (a, b) = timeout(DEADLINE, async {
         tokio::join!(client.initialize(), client.authenticate("login"))
     })
@@ -139,7 +139,7 @@ async fn spawned_peer_receives_mcp_servers_but_diagnostics_hide_values() {
         json!({"name":"bridge", "command":"mcp", "args":[], "env":[{"name":"KEY", "value":"private-env"}]}),
         json!({"name":"web", "type":"http", "url":"https://example.org", "headers":[{"name":"Authorization", "value":"private-header"}]}),
     ];
-    let client = AcpClient::spawn(cfg).unwrap();
+    let client = AcpClient::spawn(cfg).await.unwrap();
     let msg = client
         .new_session(std::path::Path::new("/"))
         .await
@@ -197,6 +197,7 @@ async fn close_reaps_uncooperative_child() {
         while :; do :; done
     "#,
     ))
+    .await
     .unwrap();
     let pid = client
         .new_session(std::path::Path::new("/"))
@@ -281,6 +282,7 @@ async fn close_terminates_child_process_group() {
         wait "$worker"
     "#,
     ))
+    .await
     .unwrap();
     let id = client
         .new_session(std::path::Path::new("/"))
@@ -315,7 +317,7 @@ async fn multiline_secret_wrapped_across_stderr_eviction_is_redacted() {
     "#,
     );
     cfg.env.push(("ION_MULTI_SECRET".into(), secret.into()));
-    let client = AcpClient::spawn(cfg).unwrap();
+    let client = AcpClient::spawn(cfg).await.unwrap();
     let msg = timeout(DEADLINE, client.initialize())
         .await
         .unwrap()

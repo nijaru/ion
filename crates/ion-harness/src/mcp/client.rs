@@ -2,7 +2,7 @@ use std::{borrow::Cow, collections::BTreeMap, future::Future, time::Duration};
 
 use ion_agent::{CancellationToken, ToolError};
 use serde_json::{Value, json};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, sleep_until};
 
 use super::{clip, config, http::Http, stdio::Stdio};
 
@@ -131,7 +131,10 @@ impl<'a> Gate<'a> {
             biased;
             () = self.cancel.cancelled() => Err(ToolError::Cancelled),
             () = self.close.cancelled() => Err(Fault::Message("MCP manager is closed").into()),
-            out = timeout_at(end, run) => out.map_err(|_| Fault::Message("MCP request timed out").into()),
+            // A queued launch or write can become ready alongside its deadline.
+            // timeout_at polls the operation first and could start it too late.
+            () = sleep_until(end) => Err(Fault::Message("MCP request timed out").into()),
+            out = run => Ok(out),
         }
     }
 
@@ -190,7 +193,7 @@ impl Client {
                     }
                 }
                 (
-                    Link::Stdio(Box::new(Stdio::new(cfg, &env, policy)?)),
+                    Link::Stdio(Box::new(gate.wait(Stdio::new(cfg, &env, policy)).await??)),
                     secrets,
                 )
             }

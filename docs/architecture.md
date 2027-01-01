@@ -141,6 +141,15 @@ The terminal offers steering as [retractable drafts](../crates/ion-agent/src/ses
 
 No database transaction spans inference or tool execution. If a commit acknowledgement is lost, the writer cannot assume the commit failed. The next owner must reconcile storage before proceeding.
 
+### Concurrent subprocess launch
+
+On Apple targets, Rust creates pipes and socket pairs before separately
+setting close-on-exec. A concurrent fork can keep an unrelated pipe open.
+Ion serializes descriptor setup through spawn, not readiness, output or
+process lifetime. Embedders launching other commands concurrently must
+use the same `ion_agent::process::launch` scope (or `launch_blocking` on a
+blocking worker). Ion cannot coordinate unrelated libraries' forks.
+
 ### A crash during Bash
 
 The Unix CLI re-executes itself once per Bash command, outside the shell's

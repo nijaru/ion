@@ -128,7 +128,7 @@ pub async fn run(mut args: AcpConnectArgs, cwd: Option<PathBuf>, json: bool) -> 
     for blocks in &prompts {
         AcpClient::validate_prompt(args.session_id.as_deref(), blocks)?;
     }
-    let client = AcpClient::spawn(cfg)?;
+    let client = AcpClient::spawn(cfg).await?;
     let cancel = CancellationToken::new();
     let (updates, drain) = output::channel(&cancel, json, out, io::stdout().is_terminal());
     let work = async {

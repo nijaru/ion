@@ -30,7 +30,7 @@ pub(super) struct Stdio {
 }
 
 impl Stdio {
-    pub fn new(
+    pub async fn new(
         cfg: &config::Stdio,
         env: &[(String, OsString)],
         policy: &Policy,
@@ -49,6 +49,7 @@ impl Stdio {
             cmd.current_dir(cwd);
         }
         let mut child = Process::spawn(&mut cmd)
+            .await
             .map_err(|_| Fault::Message("could not start MCP subprocess"))?;
         let stdout = child
             .stdout
@@ -281,7 +282,7 @@ mod tests {
             "#]
         }))
         .unwrap();
-        let mut server = Stdio::new(&cfg, &[], &Policy::default()).unwrap();
+        let mut server = Stdio::new(&cfg, &[], &Policy::default()).await.unwrap();
         let fd = server
             .stdout
             .get_ref()

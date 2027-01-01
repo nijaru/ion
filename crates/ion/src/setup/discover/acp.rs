@@ -163,7 +163,7 @@ async fn probe(peer: &AcpProvider, env: &ChildEnv) -> Option<Listing> {
     let mut cfg = client_config(peer, env)?;
     cfg.cwd = Some(cwd.clone());
     cfg.request_timeout = DEADLINE;
-    let client = AcpClient::spawn(cfg).ok()?;
+    let client = AcpClient::spawn(cfg).await.ok()?;
     let result = async {
         client.initialize().await?;
         client.new_session(&cwd).await
@@ -227,7 +227,7 @@ async fn command(argv: &[String], env: &ChildEnv, cwd: &Path) -> Option<Listing>
         .stderr(Stdio::null());
     #[cfg(unix)]
     cmd.process_group(0);
-    let mut child = Process::spawn(&mut cmd).ok()?;
+    let mut child = Process::spawn(&mut cmd).await.ok()?;
     let mut buf = Vec::new();
     let read = timeout(DEADLINE, async {
         let stdout = child.stdout.take()?;

@@ -139,12 +139,16 @@ pub(super) fn backend(
     let env = env.clone();
     // Recheck the shared credential exclusions on every spawn, including reconnects.
     let backend = AcpBackend::with_connector(identity, move |cwd, policy, server| {
-        let mut config = acp::client_config(&command, &env)
-            .ok_or(ion_proto::ProtoError::InvalidRequest("missing ACP command"))?;
-        config.cwd = Some(cwd.to_path_buf());
-        config.permission_policy = policy;
-        config.mcp_servers.extend(server);
-        ion_proto::acp::client::AcpClient::spawn(config)
+        let config = acp::client_config(&command, &env);
+        let cwd = cwd.to_path_buf();
+        Box::pin(async move {
+            let mut config =
+                config.ok_or(ion_proto::ProtoError::InvalidRequest("missing ACP command"))?;
+            config.cwd = Some(cwd);
+            config.permission_policy = policy;
+            config.mcp_servers.extend(server);
+            ion_proto::acp::client::AcpClient::spawn(config).await
+        })
     });
     let backend = if peer.tool_bridge {
         backend.with_tool_bridge()

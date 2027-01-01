@@ -324,7 +324,7 @@ async fn sign_in_browser(home: &IonHome, oauth: &OAuthEndpoints, no_browser: boo
         io::stdout().flush()?;
     }
     if !no_browser {
-        open_browser(url.as_str());
+        open_browser(url.as_str()).await;
     }
     let code: Result<_> = tokio::time::timeout(Duration::from_secs(15 * 60), async {
         tokio::select! {
@@ -426,16 +426,19 @@ fn parse_line(line: Line, port: u16, pkce: &Pkce, terminal: bool) -> Result<Call
     }
 }
 
-fn open_browser(url: &str) {
+async fn open_browser(url: &str) {
     let app = match std::env::consts::OS {
         "macos" => "open",
         "linux" => "xdg-open",
         _ => return,
     };
-    let _ = tokio::process::Command::new(app)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = ion_agent::process::launch(|_| {
+        tokio::process::Command::new(app)
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    })
+    .await;
 }

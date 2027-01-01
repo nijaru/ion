@@ -41,7 +41,7 @@ pub(super) async fn edit<W: Write>(
         cmd.current_dir(cwd);
     }
     suspend(app, tty, out).await?;
-    let result = match cmd.kill_on_drop(true).spawn() {
+    let result = match ion_agent::process::launch(|_| cmd.kill_on_drop(true).spawn()).await {
         #[cfg(unix)]
         Ok(mut child) => 'wait: {
             let mut job = super::tty::Job::new(tty, &child)?;

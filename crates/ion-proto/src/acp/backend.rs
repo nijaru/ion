@@ -16,8 +16,9 @@ use super::client::{
 use crate::ProtoError;
 use serde_json::Value;
 
-type Connect =
-    dyn Fn(&Path, PermissionPolicy, Option<Value>) -> Result<AcpClient, ProtoError> + Send + Sync;
+type Connect = dyn Fn(&Path, PermissionPolicy, Option<Value>) -> AgentFuture<'static, AcpClient, ProtoError>
+    + Send
+    + Sync;
 
 /// Rejected and Closed are final observations. A rejected setup still has
 /// a useful snapshot even though the actor closes the connection.
@@ -49,15 +50,21 @@ impl AcpBackend {
             config.cwd = Some(cwd.to_owned());
             config.permission_policy = policy;
             config.mcp_servers.extend(server);
-            AcpClient::spawn(config)
+            Box::pin(AcpClient::spawn(config))
         })
     }
 
     /// For embedded transports. Install the policy and append the optional
     /// server to `mcp_servers` before spawning, so diagnostics know its secrets.
+    /// A cancelled setup drops the connector future. Return the client as
+    /// soon as the peer starts; do not await its handshake here.
     pub fn with_connector(
         id: impl Into<String>,
-        connect: impl Fn(&Path, PermissionPolicy, Option<Value>) -> Result<AcpClient, ProtoError>
+        connect: impl Fn(
+            &Path,
+            PermissionPolicy,
+            Option<Value>,
+        ) -> AgentFuture<'static, AcpClient, ProtoError>
         + Send
         + Sync
         + 'static,
@@ -144,7 +151,12 @@ impl AgentBackend for AcpBackend {
             } else {
                 (None, None)
             };
-            let client = match (self.connect)(cwd, PermissionPolicy::Review(tx), server) {
+            let connected = tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "Cancelled").into()),
+                result = (self.connect)(cwd, PermissionPolicy::Review(tx), server) => result,
+            };
+            let client = match connected {
                 Ok(client) => client,
                 Err(err) => {
                     let cleanup = close_bridge(bridge).await;

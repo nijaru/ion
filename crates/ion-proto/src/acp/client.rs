@@ -160,8 +160,8 @@ impl AcpClient {
         })
     }
 
-    pub fn spawn(cfg: ClientConfig) -> Result<Self, ProtoError> {
-        let (reader, writer, peer, cfg) = peer::spawn(cfg)?;
+    pub async fn spawn(cfg: ClientConfig) -> Result<Self, ProtoError> {
+        let (reader, writer, peer, cfg) = peer::spawn(cfg).await?;
         Ok(Self::start(reader, writer, cfg, Some(peer)))
     }
 

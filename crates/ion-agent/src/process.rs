@@ -33,12 +33,38 @@ pub struct Settlement {
     pub cleanup: io::Result<()>,
 }
 
-impl Process {
+#[cfg(target_vendor = "apple")]
+static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// On Darwin, std creates pipes and socket pairs before marking them close-on-exec.
+/// Another concurrent fork can inherit a writer in that window, preventing
+/// EOF even on std's private exec handshake. Serialize only descriptor setup
+/// and spawn, never the child's readiness handshake or its lifetime.
+pub async fn launch<T>(start: impl FnOnce(&mut Launch) -> T) -> T {
+    #[cfg(target_vendor = "apple")]
+    let _guard = GATE.lock().await;
+    start(&mut Launch { _private: () })
+}
+
+/// Equivalent to [launch] on a blocking worker outside the async runtime.
+/// Return the child before waiting for any output.
+pub fn launch_blocking<T>(start: impl FnOnce() -> T) -> T {
+    #[cfg(target_vendor = "apple")]
+    let _guard = GATE.blocking_lock();
+    start()
+}
+
+/// Synchronous launch scope supplied by [launch].
+pub struct Launch {
+    _private: (),
+}
+
+impl Launch {
     /// On Unix the command must start its own group (`process_group(0)` or `setsid`).
     /// The host must leave reaping exclusively to this owner: no competing waits,
     /// ignored SIGCHLD or SA_NOCLDWAIT. A non-reaping probe can detect lost
     /// custody, but cannot prevent another reaper racing the following signal.
-    pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
+    pub fn spawn(&mut self, cmd: &mut Command) -> io::Result<Process> {
         // Verify after group setup but before exec. On Darwin a fast leader
         // can already be invisible to a parent's getpgid while descendants live.
         #[cfg(unix)]
@@ -61,7 +87,7 @@ impl Process {
             .id()
             .and_then(group_id)
             .ok_or_else(|| io::Error::other("invalid process group leader"))?;
-        Ok(Self {
+        Ok(Process {
             stdin: child.stdin.take(),
             stdout: child.stdout.take(),
             stderr: child.stderr.take(),
@@ -69,6 +95,13 @@ impl Process {
             #[cfg(unix)]
             group: Some(Group { pid, reaped: false }),
         })
+    }
+}
+
+impl Process {
+    /// Spawn one group leader. See [Launch::spawn] for process group requirements.
+    pub async fn spawn(cmd: &mut Command) -> io::Result<Self> {
+        launch(|scope| scope.spawn(cmd)).await
     }
 
     /// Observe exit without freeing the PID before the last group signal.
@@ -258,6 +291,51 @@ async fn confirm(pid: Pid, signal: rustix::io::Result<()>) -> rustix::io::Result
 mod tests {
     use super::*;
 
+    #[cfg(target_vendor = "apple")]
+    #[tokio::test]
+    async fn launch_waits_for_descriptor_setup_not_child_exit() {
+        use std::{
+            process::Stdio,
+            task::{Context, Waker},
+        };
+        let mut sibling = launch(|scope| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "read line"])
+                .process_group(0)
+                .stdin(Stdio::piped());
+            // Poll a competing launch while descriptor setup is still in
+            // progress. Dropping the waiter must not launch a delayed child.
+            let mut other = Command::new("/bin/true");
+            other.process_group(0);
+            let mut waiting = std::pin::pin!(Process::spawn(&mut other));
+            assert!(
+                waiting
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            scope.spawn(&mut cmd).unwrap()
+        })
+        .await;
+        let mut short = Command::new("/bin/sh");
+        short
+            .args(["-c", "printf done"])
+            .process_group(0)
+            .stdout(Stdio::piped());
+        let mut child = Process::spawn(&mut short).await.unwrap();
+        child.wait_exit().await.unwrap();
+        child.finish().await.cleanup.unwrap();
+        // These Tokio pipes are nonblocking. Check EOF before releasing the
+        // sibling, rather than waiting indefinitely if a writer escaped.
+        let pipe = child.stdout.as_ref().unwrap();
+        let mut output = [0; 8];
+        assert_eq!(rustix::io::read(pipe, &mut output), Ok(4));
+        assert_eq!(&output[..4], b"done");
+        assert_eq!(rustix::io::read(pipe, &mut output), Ok(0));
+        assert!(!sibling.exited().unwrap());
+        sibling.finish().await.cleanup.unwrap();
+    }
+
     #[test]
     fn reject_broadcast_and_invalid_ids() {
         for id in [0, 1, u32::MAX] {
@@ -272,23 +350,24 @@ mod tests {
         cmd.current_dir(dir.path())
             .args(["-c", "echo ran > marker"]);
         assert!(
-            matches!(Process::spawn(&mut cmd), Err(err) if err.kind() == io::ErrorKind::InvalidInput)
+            matches!(Process::spawn(&mut cmd).await, Err(err) if err.kind() == io::ErrorKind::InvalidInput)
         );
         assert!(!dir.path().join("marker").exists());
     }
 
-    fn exiting_leader() -> io::Result<Process> {
+    async fn exiting_leader() -> io::Result<Process> {
         Process::spawn(
             Command::new("/bin/sh")
                 .args(["-c", "exit 23"])
                 .process_group(0),
         )
+        .await
     }
 
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
     #[tokio::test]
     async fn observation_reserves_leader_until_final_signal() {
-        let mut process = exiting_leader().unwrap();
+        let mut process = exiting_leader().await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), process.wait_exit())
             .await
             .unwrap()
@@ -307,7 +386,7 @@ mod tests {
     async fn signal_paths_check_custody_without_an_exit_poll() {
         use rustix::process::{WaitOptions, waitpid};
         for graceful in [true, false] {
-            let mut process = exiting_leader().unwrap();
+            let mut process = exiting_leader().await.unwrap();
             let pid = process.group.as_ref().unwrap().pid;
             // Simulate an embedding host taking the wait behind Tokio's back.
             waitpid(Some(pid), WaitOptions::empty()).unwrap().unwrap();
@@ -329,6 +408,7 @@ mod tests {
                 .args(["-c", "exit 0"])
                 .process_group(0),
         )
+        .await
         .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while !process.try_reap().unwrap() {
@@ -346,7 +426,7 @@ mod tests {
 
     #[tokio::test]
     async fn early_reap_disarms_signals_and_is_not_confirmation() {
-        let mut process = exiting_leader().unwrap();
+        let mut process = exiting_leader().await.unwrap();
         process.child.wait().await.unwrap();
         let _ = process.exited();
         assert!(process.group.is_none());

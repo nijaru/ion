@@ -4,6 +4,27 @@ use std::{env, fs};
 
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn expired_request_cannot_start_when_the_launch_slot_becomes_ready() {
+    let cancel = CancellationToken::new();
+    let gate = Gate::new(&cancel, &cancel);
+    let (release, slot) = tokio::sync::oneshot::channel();
+    let started = std::cell::Cell::new(false);
+    let mut request = std::pin::pin!(gate.wait(async {
+        slot.await.unwrap();
+        started.set(true);
+    }));
+    tokio::select! {
+        biased;
+        _ = &mut request => panic!("launch should be waiting"),
+        () = std::future::ready(()) => {}
+    }
+    tokio::time::advance(REQUEST_TIMEOUT + Duration::from_millis(1)).await;
+    release.send(()).unwrap();
+    assert!(request.await.is_err());
+    assert!(!started.get());
+}
+
 #[test]
 fn unsupported_server_requests_get_errors_but_notifications_get_no_reply() {
     let frame = decode(
