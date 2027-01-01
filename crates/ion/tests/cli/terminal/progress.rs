@@ -1797,6 +1797,69 @@ async fn checkpoint_dates_a_correction_between_a_pass_and_an_unchecked_write() {
 }
 
 #[tokio::test]
+async fn stop_during_post_tool_backoff_returns_follow_up_without_repeating_work() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("chat", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "backoff.db"]));
+    tty.ready().await;
+    tty.send("run once\r").await;
+    let (mut conn, _) = request(&sock).await;
+    bash_batch(
+        &mut conn,
+        &["mkfifo gate; exec 3<>gate; echo GATE_'OPEN'; read line <&3; printf x >> effects"],
+    )
+    .await;
+    tty.until_visible("GATE_OPEN").await;
+    tty.send("queued review\x1b[13;3uworking draft").await;
+    tty.until_frame("queued while tool runs", |s| {
+        s.contains("Follow-up: queued review") && s.contains("working draft")
+    })
+    .await;
+    fs::write(cli.path().join("gate"), "finish\n").unwrap();
+    let (mut conn, after) = request(&sock).await;
+    assert!(!after.to_string().contains("queued review"));
+    conn.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    conn.shutdown().await.unwrap();
+    tty.until_visible("Provider backoff").await;
+    tty.send("\x1b[27u").await;
+    tty.until_idle("Turn stopped").await;
+    let history = SqliteHistory::open(cli.path().join("backoff.db")).unwrap();
+    settled(&history).await;
+    let frame = tty.parser.screen().contents();
+    assert!(
+        frame.contains("queued review")
+            && frame.contains("working draft")
+            && !frame.contains("Follow-up:"),
+        "{frame}"
+    );
+    assert_eq!(tool_statuses(&history), [ToolStatus::Ok]);
+    assert_eq!(
+        history
+            .page(Seq(0), 64)
+            .unwrap()
+            .iter()
+            .filter(|r| matches!(
+                r.entry,
+                Entry::TurnStarted { .. } | Entry::SteerAdmitted { .. }
+            ))
+            .count(),
+        1
+    );
+    tty.send(" edited\r").await;
+    let (mut conn, next) = request(&sock).await;
+    assert_eq!(
+        next["messages"].as_array().unwrap().last().unwrap()["content"],
+        "queued review\n\nworking draft edited"
+    );
+    say(&mut conn, "reviewed").await;
+    tty.until_idle("reviewed").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+    assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
+}
+
+#[tokio::test]
 async fn escape_during_retry_keeps_draft_and_settles_before_next_prompt() {
     let sock = listen().await;
     let cli = Cli::new();
