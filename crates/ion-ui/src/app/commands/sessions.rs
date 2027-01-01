@@ -254,6 +254,13 @@ impl Menu {
                 _ => unreachable!(),
             });
         }
+        // A late message hit can push the highlighted session just past
+        // the page edge. Keep it visible instead of falling back to row one.
+        if let Some(id @ Choice::Session(_)) = &preferred
+            && let Some(index) = w.matches.iter().position(|&i| self.all_rows[i].id == *id)
+        {
+            w.limit = w.limit.max(index + 1);
+        }
         let loading = w.loading || w.searching();
         let mut rows: Vec<_> = w
             .matches
@@ -289,7 +296,13 @@ impl Menu {
                 available: w.next.is_none(),
             });
         }
-        self.picker.reset(rows, next.or(preferred).as_ref());
+        // If the final miss removed Load more before it was activated,
+        // require navigation rather than turning Enter into a resume.
+        if preferred == Some(Choice::MoreSessions) && next.is_none() {
+            self.picker.replace(rows);
+        } else {
+            self.picker.reset(rows, next.or(preferred).as_ref());
+        }
     }
 
     pub(super) fn more_sessions(&mut self) {
@@ -312,8 +325,17 @@ impl TuiApp {
         };
         match op {
             SessionOp::Sort => {
-                browser.window.newest = !browser.window.newest;
-                menu.filter(None);
+                // Ordering doesn't change which messages match. Keep the
+                // in-flight batch and the rows already checked at this cut.
+                let w = &mut browser.window;
+                w.newest = !w.newest;
+                if !w.newest {
+                    w.matches.sort_unstable();
+                }
+                w.limit = PAGE;
+                w.next = None;
+                w.request_page(true);
+                menu.show_sessions(None);
             }
             SessionOp::Named => {
                 browser.named_only = !browser.named_only;

@@ -360,6 +360,101 @@ fn conversation_search_is_lazy_and_retires_stale_rows_before_confirmation() {
     );
 }
 
+fn full_page_with_one_pending_message() -> TuiApp {
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    let mut rows = vec![row(0, "other".into())];
+    rows.extend((1..50).map(|i| row(i, "needle".into())));
+    app.sessions_loaded(token, Ok(rows), true);
+    burst(&mut app, b"needle");
+    app.sessions_loaded(token, Ok(vec![row(50, "needle".into())]), false);
+    app
+}
+
+#[test]
+fn late_conversation_hit_keeps_the_highlighted_session_across_the_page_edge() {
+    let mut app = full_page_with_one_pending_message();
+    let search = app.session_search_key().unwrap();
+    let last = row(50, "needle".into());
+    key(&mut app, Key::End);
+    key(&mut app, Key::Up); // above Load more
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().picker.position(),
+        Some((50, 51))
+    );
+    app.searched_sessions(search, 1, vec![0]);
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), None);
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    key(&mut app, Key::Enter);
+    assert_eq!(
+        app.next_action(),
+        Some(Action::Navigate(crate::Navigation::Open(Some(last.id))))
+    );
+}
+
+#[test]
+fn exhausted_search_does_not_turn_load_more_into_resume() {
+    use crate::app::commands::Choice;
+    let mut app = full_page_with_one_pending_message();
+    key(&mut app, Key::End);
+    assert_eq!(
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .unwrap()
+            .id,
+        Choice::MoreSessions
+    );
+    app.searched_sessions(app.session_search_key().unwrap(), 1, vec![]);
+    let mut out = crate::ShadowDiff::new(Vec::new());
+    app.render(std::time::Instant::now(), &mut out).unwrap();
+    key(&mut app, Key::Enter);
+    assert_eq!(app.next_action(), None);
+    key(&mut app, Key::Home);
+    assert_eq!(
+        app.session.menu.as_ref().unwrap().picker.position(),
+        Some((1, 50))
+    );
+}
+
+#[test]
+fn sorting_sessions_keeps_pending_and_completed_conversation_matches() {
+    let mut app = TuiApp::new(80, 24);
+    app.start_sessions();
+    let (token, _) = app.sessions_request().unwrap();
+    app.sessions_loaded(
+        token,
+        Ok(vec![row(1, "one".into()), row(2, "two".into())]),
+        false,
+    );
+    burst(&mut app, b"needle");
+    let search = app.session_search_key().unwrap();
+    app.searched_sessions(search, 1, vec![0]);
+    key(&mut app, Key::Ctrl('s'));
+    assert_eq!(app.session_search_key(), Some(search));
+    app.searched_sessions(search, 1, vec![]);
+    key(&mut app, Key::Ctrl('s'));
+    assert_eq!(app.session_search_key(), None);
+    assert_eq!(
+        app.session
+            .menu
+            .as_ref()
+            .unwrap()
+            .picker
+            .selected()
+            .unwrap()
+            .label,
+        "one"
+    );
+}
+
 #[test]
 fn named_filter_follows_the_query_across_pages_and_scopes() {
     let mut app = TuiApp::new(80, 24);
