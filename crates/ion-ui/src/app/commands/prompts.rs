@@ -12,7 +12,8 @@ pub(super) const EDITED_RECALL: &str =
 #[derive(Debug, Eq)]
 pub(in crate::app) struct Recall {
     pub(super) entry: HistoryEntry,
-    folded: OnceLock<String>,
+    // An initialized None means the trimmed entry is already lowercase.
+    folded: OnceLock<Option<String>>,
 }
 
 impl PartialEq for Recall {
@@ -68,19 +69,24 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
                 return Some(item.clone());
             }
             let navigation;
-            let (text, folded) = match &item.id {
+            let (text, lower) = match &item.id {
                 Choice::Recall(recall) => {
                     let text = recall.entry.text().trim();
-                    (text, recall.folded.get_or_init(|| text.to_lowercase()))
+                    let folded = recall.folded.get_or_init(|| {
+                        let lower = text.to_lowercase();
+                        (lower != text).then_some(lower)
+                    });
+                    (text, folded.as_deref())
                 }
                 Choice::Navigate(target) => {
                     let text = target.text().trim();
                     navigation = text.to_lowercase();
-                    (text, &navigation)
+                    (text, Some(navigation.as_str()))
                 }
                 _ => return None,
             };
-            let mut tail = folded.as_str();
+            let folded = lower.unwrap_or(text);
+            let mut tail = folded;
             let mut start = 0;
             // Match words in order, including across hard line breaks. Never scan
             // the entire history again for each word of a pasted query.
@@ -89,9 +95,11 @@ pub(super) fn filter(rows: &[PickerRow<Choice>], query: &str) -> Vec<PickerRow<C
                 start = folded.len() - tail.len() + at;
                 tail = &tail[at + word.len()..];
             }
-            // Case mapping need not preserve byte offsets. Walk original scalars
-            // only for non-ASCII matches that need a shifted preview.
-            if start != 0 && !text.as_bytes()[..start.min(text.len())].is_ascii() {
+            // Only a changed, non-ASCII prefix can shift the preview offset.
+            if lower.is_some()
+                && text.get(..start) != Some(&folded[..start])
+                && !text.as_bytes()[..start.min(text.len())].is_ascii()
+            {
                 let mut bytes = 0;
                 start = text
                     .char_indices()
@@ -132,6 +140,24 @@ fn recall(recall: Arc<Recall>, start: usize) -> PickerRow<Choice> {
 }
 
 #[test]
+fn unchanged_recall_search_reuses_the_entry_across_keystrokes() {
+    let mut app = TuiApp::new(40, 12);
+    let text = format!("  {} marker original  ", "界".repeat(1000));
+    app.ui.composer.remember(text.clone()).unwrap();
+    app.search_prompts();
+    let rows = &app.session.menu.as_ref().unwrap().all_rows;
+    for query in ["m", "MARKER", "marker orig"] {
+        let result = filter(rows, query);
+        let Choice::Recall(found) = &result[0].id else {
+            panic!()
+        };
+        assert!(matches!(found.folded.get(), Some(None)));
+        assert_eq!(found.entry.text(), text);
+        assert!(result[0].label.contains("marker original"));
+    }
+}
+
+#[test]
 fn recall_folds_once_and_keeps_the_original_preview_and_identity() {
     let mut app = TuiApp::new(40, 12);
     let text = format!("  {}\nBOOKMARK original", "İ".repeat(1000));
@@ -148,7 +174,7 @@ fn recall_folds_once_and_keeps_the_original_preview_and_identity() {
             panic!()
         };
         assert!(Arc::ptr_eq(initial, found));
-        assert!(found.folded.get().is_some());
+        assert!(matches!(found.folded.get(), Some(Some(_))));
         assert_eq!(found.entry.text(), text);
         assert!(result[0].label.contains("BOOKMARK original"));
     }
