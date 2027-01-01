@@ -189,6 +189,7 @@ impl Search {
                     &target.path,
                     &target.id,
                     target.rev,
+                    target.digest,
                     || cancel.is_cancelled(),
                     |text| {
                         let text = normalize(text, phrases);

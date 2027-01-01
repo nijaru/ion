@@ -433,6 +433,7 @@ fn sqlite_reopen_validates_key_and_hash_including_unkeyed_rows() {
     j.commit(keyed_plan(&j)).unwrap();
     read::verified_head(&j.db, |_| {}).unwrap();
     for sql in [
+        "UPDATE journal_tip SET digest = zeroblob(32)",
         "UPDATE entries SET req_key = 'different' WHERE seq = 1",
         "UPDATE entries SET input_hash = zeroblob(32) WHERE seq = 1",
         "UPDATE entries SET req_key = NULL, input_hash = NULL WHERE seq = 1",
@@ -687,6 +688,9 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
         }
     };
     turn(&mut j, 1, "first");
+    let first = j.reopen_state().unwrap().identity();
+    j.db.execute("DROP TABLE journal_tip", []).unwrap();
+    assert_eq!(j.reopen_state().unwrap().identity(), first);
     j.write_artifact(ArtifactId("art".into()), b"payload", true)
         .unwrap();
     turn(&mut j, 2, "second");
@@ -695,6 +699,11 @@ fn fork_copies_the_settled_prefix_and_rejects_a_mid_turn_cut() {
 
     let history = SqliteHistory::open(&src).unwrap();
     let cut = history.fork_cut(Seq(5)).unwrap();
+    assert_eq!(cut.digest, first.digest);
+    assert_eq!(
+        history.fork_cut(Seq(10)).unwrap().digest,
+        j.reopen_state().unwrap().digest
+    );
     let identity = |seq| history.fork_identity(SessionId("fork".into()), Seq(seq));
     // The head has settled, but the prefix may end during either turn.
     for seq in [1, 2, 4, 6, 7, 9] {

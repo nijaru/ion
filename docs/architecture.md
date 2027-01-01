@@ -349,8 +349,14 @@ A terminal stop request leaves the result available for collection. A model’s
 settles during the wait. `StopRequested` alone does not prove exit.
 
 On Unix, discovery reconciles directory entries with a disposable header
-catalog. Nonempty WALs bypass it. The selected journal must still match
-the expected identity and revision. The terminal indexes committed prompts
+catalog. Nonempty WALs bypass it. The picker checks the journal ID, revision
+and cumulative entry digest when reading previews, searching and reopening.
+The writer checks the selected history again under its lease. Copies can share
+an ID and revision but contain different conversations. Each append updates
+one digest in the same transaction; replay verifies it against the entries.
+Without a matching cached tip, readers compute it from the journal.
+
+The terminal indexes committed prompts
 by source offset and stages inline rows individually. A new width still
 requires a scan. Transport attempts share the same frozen request, so late
 steering waits for the next model step.

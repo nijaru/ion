@@ -23,9 +23,13 @@ impl Listed {
         let short = self.target.id.short();
         let age = age(now, self.modified);
         let mut label = format!("{short} · {age}");
-        if let Ok(Some(preview)) =
-            SqliteHistory::try_preview(&self.target.path, &self.target.id, self.target.rev, 100)
-        {
+        if let Ok(Some(preview)) = SqliteHistory::try_preview(
+            &self.target.path,
+            &self.target.id,
+            self.target.rev,
+            self.target.digest,
+            100,
+        ) {
             if let Some(name) = preview.name {
                 self.target.named = true;
                 label = format!("{name} · {label}");

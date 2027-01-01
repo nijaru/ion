@@ -427,6 +427,7 @@ mod tests {
                 &path,
                 id,
                 Seq(at),
+                super::super::read::tip(&db.db, Seq(300)).unwrap(),
                 || cancel,
                 |text| {
                     assert_eq!(text, "correction");

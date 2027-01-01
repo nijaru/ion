@@ -169,8 +169,10 @@ async fn check_replacement(kind: Replacement) {
             Replacement::Peer => {
                 peer_journal(&replacement, "other");
                 let other = ion_session::SqliteHistory::open(&replacement)?.reopen_state()?;
-                assert_ne!(saved.identity(), other.identity());
+                assert_ne!(saved.digest, other.digest);
                 let mut expected = saved.identity();
+                expected.digest = other.digest;
+                assert_ne!(expected, other.identity());
                 expected.agent = other.head.agent.clone();
                 assert_eq!(expected, other.identity());
             }

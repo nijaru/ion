@@ -13,6 +13,80 @@ use crate::setup::{Open, Target, reopen};
 use ion_harness::config::Pricing;
 use ion_harness::routes::model_ref;
 
+#[tokio::test]
+async fn same_revision_copies_cannot_replace_a_selected_conversation() {
+    use crate::setup::recent;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("selected.db");
+    let other = dir.path().join("other.backup");
+    let rt = ion_agent::Runtime::builder(
+        ScriptedProvider::new((0..2).map(|_| Response {
+            parts: vec![ContentPart::Text("done".into())],
+            stop: StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        })),
+        ModelRef {
+            provider: ion_ai::ProviderId("local".into()),
+            model: ion_ai::ModelId("one".into()),
+        },
+    )
+    .cwd(dir.path())
+    .build()
+    .unwrap();
+    rt.open_new(&path).await.unwrap().close().await.unwrap();
+    fs::copy(&path, &other).unwrap();
+    for (file, prompt) in [(&path, "alpha"), (&other, "bravo")] {
+        let s = rt.open_existing(file).await.unwrap();
+        s.prompt(prompt).await.unwrap();
+        s.close().await.unwrap();
+    }
+    let list = || {
+        recent::list(dir.path(), None, &ion_agent::CancellationToken::new())
+            .unwrap()
+            .next()
+            .unwrap()
+    };
+    let row = list().row(std::time::SystemTime::now());
+    assert!(row.label.contains("alpha"));
+    let expected = Target::listed(dir.path(), row.id.clone()).unwrap();
+    let stale = list();
+    fs::rename(&other, &path).unwrap();
+    assert!(
+        !stale
+            .row(std::time::SystemTime::now())
+            .label
+            .contains("bravo")
+    );
+    assert!(
+        !ion_session::SqliteHistory::any_message(
+            &path,
+            &row.id.id,
+            row.id.rev,
+            row.id.digest,
+            || false,
+            |_| true
+        )
+        .unwrap()
+    );
+    let replacement = list().row(std::time::SystemTime::now());
+    assert!(replacement.label.contains("bravo"));
+    assert_eq!(replacement.id.id, row.id.id);
+    assert_eq!(replacement.id.rev, row.id.rev);
+    assert!(Target::listed(dir.path(), row.id).is_err());
+    assert!(matches!(
+        rt.open_expected(&path, expected.saved().unwrap()).await,
+        Err(ion_agent::RuntimeError::SessionChanged)
+    ));
+    let fresh = Target::listed(dir.path(), replacement.id).unwrap();
+    rt.open_expected(&path, fresh.saved().unwrap())
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+}
+
 #[test]
 fn picker_skips_busy_headers_and_previews_without_waiting_for_unlock() {
     use crate::setup::recent;

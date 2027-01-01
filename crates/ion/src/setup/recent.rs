@@ -28,7 +28,7 @@ struct Candidate {
 impl Candidate {
     fn target(self) -> io::Result<SessionTarget> {
         let summary = self.summary;
-        let rev = summary.rev.map_err(|err| {
+        let (rev, digest) = summary.rev.map_err(|err| {
             io::Error::other(format!(
                 "Cannot continue {}: {err}; use --session PATH to choose another journal",
                 self.path.display()
@@ -38,6 +38,7 @@ impl Candidate {
             path: self.path,
             id: summary.id,
             rev,
+            digest,
             named: false,
             workspace: summary.workspace,
         })

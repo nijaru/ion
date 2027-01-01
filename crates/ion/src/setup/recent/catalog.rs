@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Serialize, Deserialize)]
 pub(in crate::setup) struct Summary {
     pub id: SessionId,
-    pub rev: Result<Seq, String>,
+    pub rev: Result<(Seq, [u8; 32]), String>,
     pub workspace: Option<String>,
     pub activity: Option<WallMs>,
     pub delegated: bool,

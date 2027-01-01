@@ -451,9 +451,11 @@ impl Journal for SqliteJournal {
             PreparedCommit::Apply { head, records } => (head, records),
             PreparedCommit::Existing(old) => return Ok(CommitOutcome::Existing(old)),
         };
+        let mut digest = read::tip(&tx, self.head.rev)?;
         for rec in &records {
-            insert(&tx, rec)?;
+            digest = insert(&tx, rec, digest)?;
         }
+        read::save_tip(&tx, head.rev, digest)?;
         if self.head.last_activity_ms != head.last_activity_ms
             || self.head.next_turn != head.next_turn
         {
@@ -496,7 +498,7 @@ impl Journal for SqliteJournal {
     }
 }
 
-fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
+fn insert(db: &Connection, rec: &Record, digest: [u8; 32]) -> Result<[u8; 32], JournalError> {
     if let Some(span) = rec.entry.artifact()
         && artifact::metadata(db, &span.id)?.as_ref() != Some(span)
     {
@@ -517,7 +519,7 @@ fn insert(db: &Connection, rec: &Record) -> Result<(), JournalError> {
     if n != 1 {
         return Err(storage("journal entry insert did not affect one row"));
     }
-    Ok(())
+    Ok(read::extend(digest, rec.seq, kind, &body))
 }
 
 // Bound the actual stored tree, including opaque provider payloads, schemas

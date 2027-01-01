@@ -1,6 +1,6 @@
 mod lineage;
-pub(super) use lineage::fork_cut;
 pub use lineage::{ForkCut, Lineage};
+pub(super) use lineage::{extend, fork_cut, save_tip, tip};
 use lineage::{lineage, prefix_digest};
 mod verify;
 use std::path::Path;
@@ -35,7 +35,7 @@ pub struct SessionListing {
     pub last_activity_ms: Option<WallMs>,
     pub delegated: bool,
     pub visible: bool,
-    pub revision: Result<Seq, JournalError>,
+    pub revision: Result<(Seq, [u8; 32]), JournalError>,
 }
 
 pub struct SessionPreview {
@@ -45,6 +45,7 @@ pub struct SessionPreview {
 
 #[derive(Clone)]
 pub struct ReopenState {
+    pub digest: [u8; 32],
     pub head: JournalHead,
     pub workspace: Option<String>,
     pub model: Option<ion_ai::ModelRef>,
@@ -58,6 +59,7 @@ pub struct ReopenState {
 /// A copy can have the same session and revision but a different binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReopenIdentity {
+    pub digest: [u8; 32],
     pub session: SessionId,
     pub rev: Seq,
     pub workspace: Option<String>,
@@ -80,6 +82,7 @@ impl ReopenState {
         ReopenIdentity {
             session: self.head.session.clone(),
             rev: self.head.rev,
+            digest: self.digest,
             workspace: self.workspace.clone(),
             model: self.model.clone(),
             destination: self.destination.clone(),
@@ -304,7 +307,11 @@ impl SqliteHistory {
             last_activity_ms: meta.last_activity_ms,
             delegated: matches!(origin, Ok(Some(_))),
             visible: !matches!(visible, Ok(false)),
-            revision: check_format(format).and(origin).and(visible).and(revision),
+            revision: check_format(format)
+                .and(origin)
+                .and(visible)
+                .and(revision)
+                .and_then(|at| Ok((at, tip(&tx, at)?))),
         }))
     }
 
@@ -361,11 +368,12 @@ impl SqliteHistory {
         path: &Path,
         id: &SessionId,
         at: Seq,
+        digest: [u8; 32],
         chars: usize,
     ) -> Result<Option<SessionPreview>, JournalError> {
         let history = Self::connect(path, None, Duration::ZERO)?;
         let tx = history.snapshot()?;
-        if session(&tx)? != *id || rev(&tx)? != at {
+        if session(&tx)? != *id || rev(&tx)? != at || tip(&tx, at)? != digest {
             return Ok(None);
         }
         let mut preview = SessionPreview {
@@ -407,6 +415,7 @@ impl SqliteHistory {
         path: &Path,
         id: &SessionId,
         at: Seq,
+        digest: [u8; 32],
         cancelled: impl Fn() -> bool,
         mut matches: impl FnMut(&str) -> bool,
     ) -> Result<bool, JournalError> {
@@ -416,7 +425,7 @@ impl SqliteHistory {
         // their payloads in SQLite and decode only one message at a time.
         while after < at.0 && !cancelled() {
             let tx = history.snapshot()?;
-            if session(&tx)? != *id || rev(&tx)? != at {
+            if session(&tx)? != *id || rev(&tx)? != at || (after == 0 && tip(&tx, at)? != digest) {
                 return Ok(false);
             }
             let end = (after + 256).min(at.0);
@@ -468,6 +477,7 @@ pub(super) fn reopen_state(
     head: JournalHead,
 ) -> Result<ReopenState, JournalError> {
     let delegation = delegation(db, &head.session)?;
+    let digest = tip(db, head.rev)?;
     // A crash can leave a published fork before its first child admission.
     // Parent history must never count as a saved child selection.
     if delegation.is_some()
@@ -476,6 +486,7 @@ pub(super) fn reopen_state(
             .is_some_and(|p| p.through == head.rev)
     {
         return Ok(ReopenState {
+            digest,
             head,
             workspace: None,
             model: None,
@@ -493,6 +504,7 @@ pub(super) fn reopen_state(
     let (workspace, last_authority) =
         last_binding(db, super::int(head.next_turn.0 - 1)?, head.rev)?;
     Ok(ReopenState {
+        digest,
         head,
         workspace,
         model,

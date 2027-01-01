@@ -76,6 +76,7 @@ impl TuiHost for &Host<'_> {
                 path,
                 id: self.saved_id.clone(),
                 rev: self.saved_rev,
+                digest: [0; 32],
                 named: false,
                 workspace: cwd.as_ref().map(|p| p.display().to_string()),
             },

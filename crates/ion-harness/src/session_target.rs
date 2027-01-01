@@ -7,6 +7,7 @@ pub struct SessionTarget {
     pub path: PathBuf,
     pub id: ion_session::SessionId,
     pub rev: ion_session::Seq,
+    pub digest: [u8; 32],
     pub named: bool,
     /// Workspace recorded at the listed revision, even in an all-folders listing.
     pub workspace: Option<String>,
@@ -40,6 +41,7 @@ mod tests {
             path: PathBuf::new(),
             id: ion_session::SessionId(id.clone()),
             rev: ion_session::Seq(0),
+            digest: [0; 32],
             named: false,
             workspace: None,
         };

@@ -36,6 +36,7 @@ mod tests {
                 path: format!("/logs/{i}.db").into(),
                 id: ion_session::SessionId(format!("id-{i}")),
                 rev: ion_session::Seq(4),
+                digest: [0; 32],
                 named: false,
                 workspace: None,
             },

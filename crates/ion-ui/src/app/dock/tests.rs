@@ -417,6 +417,7 @@ fn phone_picker_shortcuts_wrap_without_cutting_off_actions() {
                 path: "saved.db".into(),
                 id: ion_session::SessionId("test".into()),
                 rev: ion_session::Seq(1),
+                digest: [0; 32],
                 named: false,
                 workspace: None,
             }),

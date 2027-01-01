@@ -117,6 +117,7 @@ impl SqliteJournal {
                 ],
             )
             .map_err(sqlite)?;
+            read::save_tip(&tx, through, cut.digest)?;
             // Validate the destination while publication can still roll back.
             let verified = read::verified_cut(&tx, visit)?;
             finish(&mut dest.fenced, commit(tx))?;

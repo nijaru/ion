@@ -131,6 +131,7 @@ fn fold(
         return Err(storage("invalid fork provenance"));
     }
     let mut head = JournalHead::empty(meta.session);
+    let mut digest = [0; 32];
     let mut spans: HashSet<ArtifactId> = HashSet::new();
     let mut stmt = db
         .prepare(match through {
@@ -145,6 +146,8 @@ fn fold(
     while let Some(row) = rows.next().map_err(sqlite)? {
         let rec = record(row)?;
         let kind: String = row.get(2).map_err(sqlite)?;
+        let body = row.get_ref(1).map_err(sqlite)?.as_blob().map_err(storage)?;
+        digest = extend(digest, rec.seq, &kind, body);
         let turn: Option<i64> = row.get(3).map_err(sqlite)?;
         let key: Option<String> = row.get(4).map_err(sqlite)?;
         let hash: Option<[u8; 32]> = row.get(5).map_err(sqlite)?;
@@ -188,6 +191,9 @@ fn fold(
         visit(rec);
     }
     validate_cut(&head)?;
+    if through.is_none() && lineage::cached(db, head.rev)?.is_some_and(|saved| saved != digest) {
+        return Err(storage("journal tip does not match its entries"));
+    }
     match through {
         Some(through) if head.rev == through => Ok(head),
         Some(through) => Err(storage(format!(

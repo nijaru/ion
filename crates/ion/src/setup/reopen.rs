@@ -28,7 +28,10 @@ pub(super) fn read(path: &Path) -> Result<ReopenIdentity> {
 
 fn listed(target: &SessionTarget) -> Result<ReopenIdentity> {
     let saved = read(&target.path)?;
-    if saved.session != target.id || saved.rev != target.rev || saved.workspace != target.workspace
+    if saved.session != target.id
+        || saved.rev != target.rev
+        || saved.digest != target.digest
+        || saved.workspace != target.workspace
     {
         return Err(input("Session changed since listing; list sessions again").into());
     }
@@ -141,13 +144,19 @@ pub(super) fn fork_journal(
     Ok(dst)
 }
 
-pub(super) fn branch_target(path: &Path, id: SessionId, rev: Seq) -> Result<SessionTarget> {
+pub(super) fn branch_target(
+    path: &Path,
+    id: SessionId,
+    rev: Seq,
+    digest: [u8; 32],
+) -> Result<SessionTarget> {
     let path = path.canonicalize()?;
     let workspace = SqliteHistory::open(&path)?.header()?.workspace;
     Ok(SessionTarget {
         path,
         id,
         rev,
+        digest,
         named: false,
         workspace,
     })

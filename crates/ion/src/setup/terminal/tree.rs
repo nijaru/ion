@@ -306,7 +306,7 @@ pub(super) fn target(
     // A sibling prompt can share this cut with another session. Editing it
     // needs a new draft owner; only an explicit tip visit reuses the journal.
     if text.is_empty() && history.rev()? == through {
-        return Target::listed(dir, branch_target(&src, cut.session, through)?);
+        return Target::listed(dir, branch_target(&src, cut.session, through, cut.digest)?);
     }
     Target::fork(src, &history, cut)
 }

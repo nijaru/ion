@@ -63,6 +63,7 @@ impl SqliteHistory {
         Ok(ReopenIdentity {
             session,
             rev: through,
+            digest: prefix_digest(&tx, through)?,
             workspace,
             model,
             destination,
@@ -128,6 +129,68 @@ pub(super) fn prefix_digest(db: &Connection, through: Seq) -> Result<[u8; 32], J
     prefixes(db, through, false).map(|(digest, _)| digest)
 }
 
+pub(in crate::sqlite) fn extend(state: [u8; 32], seq: Seq, kind: &str, body: &[u8]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(state);
+    hash.update(seq.0.to_be_bytes());
+    hash.update((kind.len() as u64).to_be_bytes());
+    hash.update(kind.as_bytes());
+    hash.update((body.len() as u64).to_be_bytes());
+    hash.update(body);
+    hash.finalize().into()
+}
+
+// A copied journal can advance independently to the same sequence. Keep
+// one derived prefix per journal, never a per-message or search index.
+pub(super) fn cached(db: &Connection, at: Seq) -> Result<Option<[u8; 32]>, JournalError> {
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='journal_tip')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sqlite)?;
+    if !exists {
+        return Ok(None);
+    }
+    db.query_row(
+        "SELECT digest FROM journal_tip WHERE id=1 AND seq=?1",
+        [int(at.0)?],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(sqlite)
+}
+
+pub(in crate::sqlite) fn tip(db: &Connection, at: Seq) -> Result<[u8; 32], JournalError> {
+    if at == Seq(0) {
+        return Ok([0; 32]);
+    }
+    match cached(db, at)? {
+        Some(digest) => Ok(digest),
+        None => prefix_digest(db, at),
+    }
+}
+
+pub(in crate::sqlite) fn save_tip(
+    db: &Connection,
+    at: Seq,
+    digest: [u8; 32],
+) -> Result<(), JournalError> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS journal_tip (
+        id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, digest BLOB NOT NULL
+    )",
+    )
+    .map_err(sqlite)?;
+    db.execute(
+        "INSERT OR REPLACE INTO journal_tip VALUES (1, ?1, ?2)",
+        rusqlite::params![int(at.0)?, digest],
+    )
+    .map_err(sqlite)?;
+    Ok(())
+}
+
 type Signatures = Vec<(Seq, [u8; 32])>;
 
 fn prefixes(
@@ -146,14 +209,7 @@ fn prefixes(
         let seq = uint(row.get(0).map_err(sqlite)?)?;
         let kind: String = row.get(1).map_err(sqlite)?;
         let body = row.get_ref(2).map_err(sqlite)?.as_blob().map_err(storage)?;
-        let mut hash = Sha256::new();
-        hash.update(state);
-        hash.update(seq.to_be_bytes());
-        hash.update((kind.len() as u64).to_be_bytes());
-        hash.update(kind.as_bytes());
-        hash.update((body.len() as u64).to_be_bytes());
-        hash.update(body);
-        state = hash.finalize().into();
+        state = extend(state, Seq(seq), &kind, body);
         match kind.as_str() {
             "turn_started" | "operator_started" => active = true,
             "turn_ended" => active = false,
