@@ -622,6 +622,52 @@ fn in_flight_start_can_be_interrupted_before_its_receipt() {
 }
 
 #[test]
+fn withdrawing_prompts_never_turns_a_command_draft_into_model_input() {
+    for command in ["!!printf LOCAL_ONLY", " !echo local", "/settings"] {
+        for restore in [
+            TuiApp::dequeue,
+            TuiApp::restore_on_stop,
+            TuiApp::save_switch_draft,
+        ] {
+            let mut app = TuiApp::new(80, 24);
+            app.activate(TurnId(1));
+            app.queue_prompt("!literal".into(), false);
+            app.queue_prompt("next".into(), true);
+            app.ui.composer.insert(command);
+            app.ui.composer.key(Key::Home);
+            assert!(app.ui.composer.suggest_prompt("older".into()));
+            restore(&mut app);
+            assert_eq!(app.queued(), 0);
+            assert_eq!(app.ui.composer.text(), command);
+            assert!(app.ui.status.as_deref().unwrap().contains("history"));
+            app.ui.composer.key(Key::Up);
+            assert_eq!(app.ui.composer.text(), "!literal\n\nnext");
+            assert!(app.ui.composer.literal());
+            key(&mut app, Key::Enter);
+            assert_eq!(app.ui.composer.text(), command);
+            assert_eq!(app.queued(), 1);
+        }
+    }
+}
+
+#[test]
+fn queue_restoration_preserves_an_edited_command_recall_and_its_parked_draft() {
+    let mut app = TuiApp::new(80, 24);
+    app.activate(TurnId(1));
+    app.queue_prompt("review".into(), true);
+    let c = &mut app.ui.composer;
+    c.insert("parked");
+    assert!(c.suggest_command("!!printf ".into()));
+    c.insert("LOCAL_ONLY");
+    app.restore_on_stop();
+    let c = &mut app.ui.composer;
+    assert_eq!(c.text(), "!!printf LOCAL_ONLY");
+    assert_eq!(c.history().next().unwrap().text(), "review");
+    assert_eq!(c.take(), "!!printf LOCAL_ONLY");
+    assert_eq!(c.text(), "parked");
+}
+
+#[test]
 fn restored_queue_keeps_command_like_prompts_literal_above_a_draft() {
     for text in ["!literal", "/quit"] {
         let mut app = TuiApp::new(80, 24);

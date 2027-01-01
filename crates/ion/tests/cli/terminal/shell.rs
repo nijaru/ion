@@ -87,6 +87,46 @@ async fn cycling_from_a_literal_paste_routes_the_typed_cut_only_to_the_shell() {
 }
 
 #[tokio::test]
+async fn stopping_with_a_follow_up_keeps_the_unsent_shell_command_local() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("start\r").await;
+    let (_pending, _) = request(&sock).await;
+    tty.send("queued review\x1b[13;3u!!printf LOCAL_ONLY > result; echo SHELL_'DONE'")
+        .await;
+    tty.until_frame("queued above local command", |s| {
+        s.contains("Follow-up: queued review") && s.contains("LOCAL_ONLY")
+    })
+    .await;
+    tty.send("\x1b[27u").await;
+    tty.until_idle("Turn stopped").await;
+    let frame = tty.parser.screen().contents();
+    assert!(
+        frame.contains("LOCAL_ONLY") && !frame.contains("queued review"),
+        "{frame}"
+    );
+    tty.send("\r").await;
+    tty.until_visible("SHELL_DONE").await;
+    assert_eq!(fs::read(cli.path().join("result")).unwrap(), b"LOCAL_ONLY");
+    tty.send("\x1b[A\x1b[A").await;
+    tty.until_visible("queued review").await;
+    tty.send("\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "queued review"
+    );
+    assert!(!req.to_string().contains("LOCAL_ONLY"));
+    say(&mut conn, "checked").await;
+    tty.until_idle("checked").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn interrupted_paste_does_not_launch_a_partial_shell_command() {
     let cli = Cli::new();
     save(&cli, vec![route("shell", "127.0.0.1:1")]);

@@ -122,6 +122,13 @@ impl Prompt {
     }
 }
 
+enum Restored {
+    Draft(usize),
+    History,
+}
+
+const QUEUE_HISTORY: &str = "Queued input saved in history (↑ to recall)";
+
 #[derive(Default)]
 enum Admission {
     #[default]
@@ -494,9 +501,10 @@ impl TuiApp {
         // Withdrawal is atomic with respect to actor claims. Only local drafts
         // return here; a claim still needs its own receipt, even on stop.
         self.ui.status = match self.recall_queue() {
-            0 => None,
-            1 => Some("1 queued prompt restored".into()),
-            n => Some(format!("{n} queued prompts restored")),
+            Restored::Draft(0) => None,
+            Restored::Draft(1) => Some("1 queued prompt restored".into()),
+            Restored::Draft(n) => Some(format!("{n} queued prompts restored")),
+            Restored::History => Some(QUEUE_HISTORY.into()),
         };
     }
 
@@ -538,6 +546,13 @@ impl TuiApp {
     }
 
     fn restore_refused(&mut self, Prompt { text, invocation }: Prompt, reason: &str) {
+        let restore = |composer: &mut ion_tui::Composer, text, detail| {
+            if composer.prepend_prompt(text) {
+                detail
+            } else {
+                "Prompt saved in history (↑ to recall)"
+            }
+        };
         let detail = if let Some(command) = invocation {
             match self.ui.composer.restore_command(command) {
                 Ok(()) => "Command restored",
@@ -545,17 +560,14 @@ impl TuiApp {
                     Ok(()) => "Command saved in history (↑ to recall)",
                     Err(_) => {
                         // Don't turn the newer draft into command arguments.
-                        self.ui.composer.prepend_prompt(text);
-                        "Prompt restored above draft"
+                        restore(&mut self.ui.composer, text, "Prompt restored above draft")
                     }
                 },
             }
         } else if self.ui.composer.text().is_empty() {
-            self.ui.composer.prepend_prompt(text);
-            "Prompt restored"
+            restore(&mut self.ui.composer, text, "Prompt restored")
         } else if let Err(text) = self.ui.composer.remember_refused(text, true) {
-            self.ui.composer.prepend_prompt(text);
-            "Prompt restored above draft"
+            restore(&mut self.ui.composer, text, "Prompt restored above draft")
         } else {
             "Prompt saved in history (↑ to recall)"
         };
@@ -566,9 +578,10 @@ impl TuiApp {
     pub(super) fn dequeue(&mut self) {
         self.ui.status = Some(
             match self.recall_queue() {
-                0 => "No queued prompts to restore",
-                1 => "Queued prompt restored",
-                _ => "Queued prompts restored",
+                Restored::Draft(0) => "No queued prompts to restore",
+                Restored::Draft(1) => "Queued prompt restored",
+                Restored::Draft(_) => "Queued prompts restored",
+                Restored::History => QUEUE_HISTORY,
             }
             .into(),
         );
@@ -576,9 +589,10 @@ impl TuiApp {
 
     pub(super) fn restore_queue_suffix(&mut self) -> &'static str {
         match self.recall_queue() {
-            0 => "",
-            1 => " — queued prompt restored",
-            _ => " — queued prompts restored",
+            Restored::Draft(0) => "",
+            Restored::Draft(1) => " — queued prompt restored",
+            Restored::Draft(_) => " — queued prompts restored",
+            Restored::History => " — queued input saved in history (↑ to recall)",
         }
     }
 
@@ -591,23 +605,29 @@ impl TuiApp {
             Some(Start::Shell(text)) => Some(text),
             _ => None,
         };
-        let n = self.recall_queue();
+        let restored = self.recall_queue();
         if let Some(text) = shell {
             self.restore_shell(text, "Shell command not run");
-        } else if n > 0 {
-            let noun = if n == 1 { "prompt" } else { "prompts" };
-            self.ui.status = Some(format!("Moved {n} queued {noun} to draft"));
+        } else {
+            match restored {
+                Restored::Draft(0) => {}
+                Restored::Draft(n) => {
+                    let noun = if n == 1 { "prompt" } else { "prompts" };
+                    self.ui.status = Some(format!("Moved {n} queued {noun} to draft"));
+                }
+                Restored::History => self.ui.status = Some(QUEUE_HISTORY.into()),
+            }
         }
     }
 
-    fn recall_queue(&mut self) -> usize {
+    fn recall_queue(&mut self) -> Restored {
         self.session.pending.withdrawn = true;
         // An unexpanded invocation is still editable in the composer.
         let skill = usize::from(self.session.pending.skill.withdraw(self.ui.composer.rev()));
         self.session.pending.withdraw_steers();
         let n = self.session.pending.len();
         if n == 0 {
-            return skill;
+            return Restored::Draft(skill);
         }
         self.dismiss_complete();
         // Decide whether a command stands alone against the parked draft,
@@ -619,7 +639,7 @@ impl TuiApp {
             .steers
             .drain(..)
             .chain(self.session.pending.follow_ups.drain(..));
-        if n == 1
+        let text = if n == 1
             && let Some(prompt) = prompts.next()
         {
             // Only a standalone invocation can be re-edited as a command.
@@ -627,14 +647,17 @@ impl TuiApp {
             if let Some(command) = prompt.invocation
                 && self.ui.composer.restore_command(command).is_ok()
             {
-                return 1 + skill;
+                return Restored::Draft(1 + skill);
             }
-            self.ui.composer.prepend_prompt(prompt.text);
+            prompt.text
         } else {
-            let text = prompts.map(|p| p.text).collect::<Vec<_>>().join("\n\n");
-            self.ui.composer.prepend_prompt(text);
+            prompts.map(|p| p.text).collect::<Vec<_>>().join("\n\n")
+        };
+        if self.ui.composer.prepend_prompt(text) {
+            Restored::Draft(n + skill)
+        } else {
+            Restored::History
         }
-        n + skill
     }
 
     pub(super) fn activate(&mut self, turn: TurnId) {

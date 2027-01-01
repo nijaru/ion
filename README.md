@@ -66,6 +66,9 @@ prompt. Use `--` before a prompt that starts with a hyphen or matches a subcomma
 | `/help` | Search commands and shortcuts. |
 
 Stopping restores unsent steering and follow-ups above your draft immediately.
+If you're typing a shell or slash command, Ion keeps the command separate
+and puts the returned prompts in local input history instead. Use ↑ or
+Ctrl+R to recall them. The same rule applies to `Alt+↑`.
 `Accepted:` marks committed steering waiting for tool results. You can't
 recall it with `Alt+↑`. While `Stopping` shows elapsed time, you can edit
 but not send. `Finishing…` means the turn settled but the task hasn't

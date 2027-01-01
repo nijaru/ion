@@ -334,10 +334,17 @@ impl Composer {
         self.undo_bytes = 0;
     }
 
-    pub fn prepend_prompt(&mut self, mut text: String) {
+    /// Return true if restored to the draft, false if kept in local recall.
+    pub fn prepend_prompt(&mut self, mut text: String) -> bool {
         // An unchanged history preview isn't the user's draft. If they edited
         // the preview, keep working on it with the original still parked.
         self.cancel_preview();
+        // A prompt prefix would turn an unsent command (including local-only
+        // !! input) into model text. Keep both routes independently editable.
+        if self.command_at(self.text.len()) {
+            let _ = self.remember_refused(text, true);
+            return false;
+        }
         if !self.text.is_empty() {
             text.push_str("\n\n");
         }
@@ -353,6 +360,7 @@ impl Composer {
         self.projection.rebuild(&self.text, &self.folds);
         self.protect_prompt();
         self.caret = self.snap(caret, true);
+        true
     }
 
     pub fn restore_command(&mut self, text: String) -> Result<(), String> {
