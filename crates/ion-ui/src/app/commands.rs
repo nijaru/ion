@@ -236,7 +236,7 @@ pub(super) enum Choice {
     Speed(bool),
     Session(crate::SessionTarget),
     Stay,
-    Discard(Option<crate::SessionTarget>),
+    Discard(std::sync::Arc<crate::Navigation>),
     Reply,
     Decline,
     Deny,
@@ -285,7 +285,7 @@ pub(super) enum MenuScreen {
     Login,
     Logout,
     Sessions(sessions::SessionBrowser),
-    Discard,
+    Discard(&'static str),
     Question(decision::RequestScreen),
     Review(decision::RequestScreen),
     Fork,
@@ -577,31 +577,39 @@ impl TuiApp {
             && (!self.session.transcript.items().is_empty()
                 || self.session.replay_through.0 != 0
                 || self.ui.composer.has_draft()
+                || self.ui.composer.has_cuts()
                 || self.session.pending.len() != 0)
             && self.session.active.is_none()
         {
             self.save_switch_draft();
-            self.open_menu(
-                MenuScreen::Discard,
-                vec![
-                    PickerRow {
-                        id: Choice::Stay,
-                        label: "Keep this conversation".into(),
-                        available: true,
-                    },
-                    PickerRow {
-                        id: Choice::Discard(target),
-                        label: "Discard and switch".into(),
-                        available: true,
-                    },
-                ],
-                None,
+            self.confirm_discard(
+                "Discard memory-only conversation?",
+                crate::Navigation::Open(target),
             );
         } else {
             self.session
                 .actions
                 .push_back(Action::Navigate(crate::Navigation::Open(target)));
         }
+    }
+
+    pub(super) fn confirm_discard(&mut self, title: &'static str, target: crate::Navigation) {
+        self.open_menu(
+            MenuScreen::Discard(title),
+            vec![
+                PickerRow {
+                    id: Choice::Stay,
+                    label: "Keep this conversation".into(),
+                    available: true,
+                },
+                PickerRow {
+                    id: Choice::Discard(target.into()),
+                    label: "Discard and switch".into(),
+                    available: true,
+                },
+            ],
+            None,
+        );
     }
 
     fn history_ready(&mut self) -> bool {

@@ -121,8 +121,9 @@ impl<H: TuiHost> View<'_, H> {
         app.session.scheduler.immediate();
         app.ui.status = None;
         let selecting = action.selects_target();
-        let result = if let Action::Navigate(target) = action {
-            let result = match switch::select(self, app, target, picking).await {
+        let discard = matches!(action, Action::DiscardAndNavigate(_));
+        let result = if let Action::Navigate(target) | Action::DiscardAndNavigate(target) = action {
+            let result = match switch::select(self, app, target, picking, discard).await {
                 Ok(Some(next)) => return Outcome::Switch(Box::new(next)),
                 Ok(None) => Ok(()),
                 Err(mut err) => {

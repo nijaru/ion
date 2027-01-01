@@ -158,7 +158,7 @@ impl Menu {
                 | Manage(_)
                 | ManageAgent(_)
                 | Handoff(_)
-                | Discard
+                | Discard(_)
                 | Review(_)
                 | Job { .. }
         )
@@ -221,7 +221,7 @@ impl Menu {
             Tree { .. } => "Session tree",
             Commands if self.job_count() != 0 => "Commands",
             Commands => "Command history",
-            Discard => "Discard memory-only conversation?",
+            Discard(title) => title,
             Question(_) => return "Question".into(),
             Review(_) => return "Review".into(),
             Job { .. } => "Command controls",

@@ -61,7 +61,7 @@ impl Ring {
 
 impl Composer {
     /// Cut text survives submission, but belongs only to this editor.
-    pub(super) fn has_cuts(&self) -> bool {
+    pub fn has_cuts(&self) -> bool {
         !self.kills.entries.is_empty()
     }
 

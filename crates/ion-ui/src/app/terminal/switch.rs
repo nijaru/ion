@@ -82,10 +82,15 @@ fn failed_switch_keeps_rejected_paste_protection() {
 }
 
 impl TuiApp {
-    pub(super) fn switch_draft(&mut self, current: &Session, next: &Session, keep_commands: bool) {
+    pub(super) fn switch_draft(
+        &mut self,
+        current: Option<ion_session::sqlite::HistoryBinding>,
+        next: &Session,
+        keep_commands: bool,
+    ) {
         self.save_switch_draft();
         let mut editor = std::mem::take(&mut self.ui.composer);
-        if let Some(binding) = current.history_binding() {
+        if let Some(binding) = current {
             // A blank editor can still own cut text. Park it with the journal,
             // but reload persistent workspace recall from its own store.
             if editor.park_history(keep_commands) {
@@ -108,6 +113,7 @@ pub(super) async fn select<H: TuiHost>(
     app: &mut TuiApp,
     change: Navigation,
     startup: bool,
+    discard: bool,
 ) -> Result<Option<Task<H>>, String> {
     let session = view.session;
     let host = view.host;
@@ -122,11 +128,24 @@ pub(super) async fn select<H: TuiHost>(
     if !session.commands().is_empty() {
         return Err("Collect outstanding commands in /commands before switching".into());
     }
-    if (app.ui.composer.has_draft() || app.session.pending.len() != 0)
-        && let Some(binding) = session.history_binding()
-        && !host.lists_journal(binding).await
+    let mut current = session.history_binding();
+    let unsent = app.ui.composer.has_draft() || app.session.pending.len() != 0;
+    if (unsent || app.ui.composer.has_cuts())
+        && let Some(binding) = current.as_ref()
+        && !host.lists_journal(binding.clone()).await
     {
-        return Err("Can't reopen via /resume · finish or clear the draft before switching".into());
+        if unsent {
+            return Err(
+                "Can't reopen via /resume · finish or clear the draft before switching".into(),
+            );
+        }
+        // Cuts cannot follow the user into a different journal. Keep them
+        // recoverable until the user agrees AND the destination opens.
+        if !discard {
+            app.confirm_discard("Discard cut text?", change);
+            return Ok(None);
+        }
+        current = None;
     }
     let carry = matches!(&change, Navigation::Handoff(..)) && session.history_path().is_none();
     let (next, status, prompt) = match change {
@@ -169,7 +188,7 @@ pub(super) async fn select<H: TuiHost>(
     if carry {
         app.save_switch_draft();
     } else if !startup {
-        app.switch_draft(session, &next.session, app.session.recall.is_none());
+        app.switch_draft(current, &next.session, app.session.recall.is_none());
     }
     if let Some(text) = prompt {
         app.restore_prompt(&text);

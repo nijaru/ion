@@ -367,7 +367,9 @@ old session.
 Ion parks [editor state](../crates/ion-ui/src/app/terminal/switch.rs), not a
 running session. Drafts, undo, cut text and unsaved recall stay in memory,
 keyed by the journal binding. A copy with the same session ID must not
-inherit that state. A memory-only conversation has no binding and requires
+inherit that state. If the source cannot be reopened through the picker, unsent
+input blocks the switch. Cut text alone requires confirmation and is discarded
+only after the destination opens. A memory-only conversation has no binding and requires
 explicit confirmation to discard.
 
 Child process credential exclusions only grow across the host, including

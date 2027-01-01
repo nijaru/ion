@@ -49,6 +49,7 @@ impl Action {
         matches!(
             self,
             Self::Navigate(_)
+                | Self::DiscardAndNavigate(_)
                 | Self::Agent(..)
                 | Self::FindModel(_)
                 | Self::Model { .. }

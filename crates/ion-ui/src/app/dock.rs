@@ -372,7 +372,7 @@ impl TuiApp {
                             && width(h.detail(room), room) <= usize::from(room)
                             && (h.view.is_none() || !context.is_empty())
                     }
-                    MenuScreen::Discard | MenuScreen::Manage(_) | MenuScreen::ManageAgent(_) => {
+                    MenuScreen::Discard(_) | MenuScreen::Manage(_) | MenuScreen::ManageAgent(_) => {
                         dock.top.is_some()
                     }
                     MenuScreen::Question(_) | MenuScreen::Review(_) => !context.is_empty(),

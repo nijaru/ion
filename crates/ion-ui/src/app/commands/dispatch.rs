@@ -530,7 +530,9 @@ impl TuiApp {
                 self.session.menu = None;
                 return;
             }
-            Choice::Discard(target) => Action::Navigate(crate::Navigation::Open(target)),
+            Choice::Discard(target) => {
+                Action::DiscardAndNavigate(std::sync::Arc::unwrap_or_clone(target))
+            }
             Choice::Reply | Choice::Decline | Choice::Deny | Choice::Allow => {
                 return;
             }

@@ -129,10 +129,11 @@ pub enum Action {
     SessionName(String),
     Reload,
     Navigate(Navigation),
+    DiscardAndNavigate(Navigation),
     Exit,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Navigation {
     Open(Option<ion_harness::SessionTarget>),
     Handoff(Destination, Option<String>),

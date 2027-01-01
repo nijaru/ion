@@ -173,6 +173,10 @@ async fn editor_cannot_claim_the_terminal_and_unverifiable_switch_retires_the_re
     // We cannot exclude a duplicate of the next session in this archive.
     fs::write(home.sessions().join("unknown.db"), b"unreadable").unwrap();
     tty.send("\x15/new\r").await;
+    // This unnamed journal is not listed. Confirm losing the cut only
+    // after the prompt is visible; registration still belongs to it.
+    tty.until_visible("Discard cut text?").await;
+    tty.send("\x1b[B\r").await;
     assert_eq!(report(&mut tty).await, "clear=1");
     tty.send("/quit\r").await;
     tty.done().await;

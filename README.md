@@ -552,7 +552,9 @@ Drafts, cut text and unsent follow-ups stay in memory with their saved
 journal until you return or quit. Finish or clear the draft before switching
 if the picker can’t list the journal or its saved workspace is unavailable, even if you
 opened it with `--cwd`. Empty journals need a name to appear in the picker.
-Ion asks before discarding a memory-only conversation.
+If you’ve cut text and can’t return via `/resume`, Ion asks before switching.
+Choose **Keep this conversation** and press `Ctrl+Y` to restore the cut.
+Ion also asks before discarding a memory-only conversation.
 
 | Command | Action |
 | --- | --- |

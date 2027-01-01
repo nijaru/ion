@@ -1883,6 +1883,57 @@ async fn switching_does_not_strand_a_draft_in_an_unreachable_journal() {
 }
 
 #[tokio::test]
+async fn switching_from_an_unlisted_journal_requires_consent_to_lose_cut_text() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    seeded(
+        cli.path(),
+        &dir,
+        "listed",
+        "other prompt",
+        "other answer",
+        SystemClock::default(),
+    )
+    .await;
+    let mut tty = Pty::open(&mut cli.cmd(["--session", "custom.db"]));
+    tty.ready().await;
+    tty.send("finish the migration\x15/resume\r").await;
+    select_session(&mut tty, "listed.db").await;
+    tty.until_visible("Discard cut text?").await;
+    tty.send("\r\x19").await;
+    tty.until_frame("cut text recovered", |s| {
+        s.contains("finish the migration") && !s.contains("Discard cut text?")
+    })
+    .await;
+    tty.send("\x15/resume\r").await;
+    select_session(&mut tty, "listed.db").await;
+    tty.until_visible("Discard cut text?").await;
+    let writer = SqliteJournal::open_existing(dir.join("listed.db")).unwrap();
+    tty.send("\x1b[B\r").await;
+    tty.until_visible("Session already open").await;
+    drop(writer);
+    tty.send("\x19").await;
+    tty.until_visible("finish the migration").await;
+    tty.send("\x15/resume\r").await;
+    select_session(&mut tty, "listed.db").await;
+    tty.until_visible("Discard cut text?").await;
+    tty.send("\x1b[B\r").await;
+    tty.until_visible("other answer").await;
+    tty.send("\x19marker").await;
+    tty.until_visible("marker").await;
+    assert!(
+        !tty.parser
+            .screen()
+            .contents()
+            .contains("finish the migration")
+    );
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn resume_preserves_cut_text_only_in_its_original_session() {
     let sock = listen().await;
     let cli = Cli::new();
