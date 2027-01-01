@@ -729,7 +729,7 @@ exit 7
     assert_eq!(raw.lines().nth(1), Some("error[E0308]: detached output"));
     assert!(raw.ends_with("leader exit\n"));
     assert!(
-        out.model_view.contains("[read offset=2 limit=12]"),
+        out.model_view.contains("[Log lines: offset=2 limit=12]"),
         "{}",
         out.model_view
     );

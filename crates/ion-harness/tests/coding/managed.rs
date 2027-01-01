@@ -60,7 +60,10 @@ async fn collecting_a_yielded_failure_preserves_the_diagnostic_log() {
     let path = super::bash::spill(&view).unwrap();
     let log = std::fs::read_to_string(path).unwrap();
     std::fs::remove_file(path).unwrap();
-    assert!(view.contains("[read offset=2 limit=12]"), "{view}");
+    // This session exposes only Bash. Give log coordinates, not a call to
+    // a tool that is absent (and may change again on reopen).
+    assert!(!view.contains("[read "), "{view}");
+    assert!(view.contains("[Log lines: offset=2 limit=12]"), "{view}");
     assert_eq!(
         log,
         format!(

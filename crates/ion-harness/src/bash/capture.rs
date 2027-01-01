@@ -132,7 +132,7 @@ async fn read_hint_requires_text_across_the_whole_spill() -> Result<(), ToolErro
         let (view, log, ..) = capture.finish(true, true, "", true).await?;
         assert!(log.complete && view.contains("Full output:") && view.contains("mismatch"));
         assert_eq!(
-            view.contains("[read offset=1 limit=12]"),
+            view.contains("[Log lines: offset=1 limit=12]"),
             readable,
             "{view}"
         );

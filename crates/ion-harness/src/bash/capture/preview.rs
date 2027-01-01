@@ -31,7 +31,7 @@ pub(super) struct Preview {
 struct Pending {
     buf: VecDeque<u8>,
     filter: OutputText,
-    start: Option<usize>,
+    raw_lines: Option<(usize, usize)>,
     clipped: bool,
 }
 
@@ -39,7 +39,7 @@ struct Pending {
 struct Row {
     stderr: bool,
     n: usize,
-    raw_line: usize,
+    raw_lines: (usize, usize),
     text: String,
 }
 
@@ -76,7 +76,8 @@ impl Preview {
                 &mut self.stdout
             };
             // The spill interleaves pipe reads, not completed preview rows.
-            pending.start.get_or_insert(self.raw_lines + 1);
+            let line = self.raw_lines + 1;
+            pending.raw_lines.get_or_insert((line, line)).1 = line;
             self.raw_lines += usize::from(chunk.ends_with(b"\n"));
             pending
                 .buf
@@ -96,7 +97,7 @@ impl Preview {
         } else {
             &mut self.stdout
         };
-        let Some(raw_line) = pending.start.take() else {
+        let Some(raw_lines) = pending.raw_lines.take() else {
             return;
         };
         self.total += 1;
@@ -115,7 +116,7 @@ impl Preview {
         let row = Row {
             stderr: err,
             n: self.total,
-            raw_line,
+            raw_lines,
             text,
         };
         if err && !row.text.trim().is_empty() {
@@ -172,7 +173,7 @@ impl Preview {
         const BYTES: usize = 512;
         let mut lines = Vec::with_capacity(ROWS);
         for pending in [&self.stderr, &self.stdout] {
-            if pending.start.is_some() {
+            if pending.raw_lines.is_some() {
                 let n = pending.buf.len().saturating_sub(BYTES);
                 let bytes = pending.buf.iter().skip(n).copied();
                 let buf: Vec<_> = if n != 0 || pending.clipped {
@@ -310,15 +311,21 @@ impl Preview {
                     && !ids.is_empty()
                     && let Some(first) = self.focus.rows.first()
                 {
-                    // Interleaved output can put the frame and the exception
-                    // more than one read apart in the raw spill.
-                    let offset = self
-                        .focus
-                        .frame
-                        .as_ref()
-                        .filter(|r| first.raw_line.saturating_sub(r.raw_line) < 12)
-                        .map_or(first.raw_line, |r| r.raw_line);
-                    let hint = format!("[read offset={offset} limit=12]\n");
+                    // A result can outlive the current tool selection. Describe
+                    // the raw log without assuming that Read is available.
+                    let (start, end) = first.raw_lines;
+                    let hint = if end - start >= 12 {
+                        format!("[Log fragments: lines {start} and {end}]\n")
+                    } else {
+                        let offset = self
+                            .focus
+                            .frame
+                            .as_ref()
+                            .map(|frame| frame.raw_lines.0)
+                            .filter(|&line| end - line < 12)
+                            .unwrap_or(start);
+                        format!("[Log lines: offset={offset} limit=12]\n")
+                    };
                     if hint.len() <= n.saturating_sub(16) {
                         note.push_str(&hint);
                         n -= hint.len();
@@ -569,6 +576,19 @@ mod tests {
             assert!(view.len() <= cap && !view.contains('�'));
             assert!(!view.contains("Full output") && !view.contains("offset="));
         }
+    }
+
+    #[test]
+    fn split_diagnostic_outside_one_page_identifies_both_fragments() {
+        let mut p = Preview::new(4096);
+        p.push(b"prefix\ner", true);
+        p.push(&b"noise\n".repeat(20), false);
+        p.push(b"ror[E0308]: mismatch\n", true);
+        p.push(&b"cleanup\n".repeat(100), false);
+        p.end();
+        let view = p.render(4096, "", true, Some("log"), Coverage::Complete).0;
+        assert!(view.contains("error[E0308]: mismatch"));
+        assert!(view.contains("[Log fragments: lines 2 and 22]"), "{view}");
     }
 
     #[test]
