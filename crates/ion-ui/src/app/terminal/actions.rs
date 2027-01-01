@@ -1,10 +1,7 @@
 use ion_agent::{CancellationToken, CompactOutcome, RuntimeError, Session, SessionClient};
 
 use super::{auth, local::View, switch};
-use crate::{
-    Action, Task, TuiApp, TuiHost, UiPrefs,
-    app::{host::notice, turns::ManualCompact},
-};
+use crate::{Action, Task, TuiApp, TuiHost, UiPrefs, app::host::notice};
 
 // Only terminal handoffs and receipt-bearing work need the attachment loop.
 // In particular, a warning after a successful change is not a refusal.
@@ -53,7 +50,7 @@ impl<H: TuiHost> View<'_, H> {
                 cancel.cancel();
             }
         }
-        if app.session.manual_compact == ManualCompact::Cancelling
+        if app.session.manual_compact.cancelling()
             && let Some(job) = &self.waits.compact
         {
             job.cancel();

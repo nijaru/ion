@@ -29,7 +29,13 @@ pub(super) enum ManualCompact {
     Idle,
     Queued(Option<String>),
     InFlight,
-    Cancelling,
+    Cancelling(Restored),
+}
+
+impl ManualCompact {
+    pub(super) fn cancelling(&self) -> bool {
+        matches!(self, Self::Cancelling(_))
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -122,9 +128,21 @@ impl Prompt {
     }
 }
 
-enum Restored {
+#[derive(PartialEq, Eq)]
+pub(super) enum Restored {
     Draft(usize),
     History,
+}
+
+impl Restored {
+    pub(super) fn suffix(self) -> &'static str {
+        match self {
+            Self::Draft(0) => "",
+            Self::Draft(1) => " — queued prompt restored",
+            Self::Draft(_) => " — queued prompts restored",
+            Self::History => " — queued input saved in history (↑ to recall)",
+        }
+    }
 }
 
 const QUEUE_HISTORY: &str = "Queued input saved in history (↑ to recall)";
@@ -331,7 +349,7 @@ impl TuiApp {
     }
 
     pub(super) fn phase(&self) -> Phase {
-        if self.stopping() || self.session.manual_compact == ManualCompact::Cancelling {
+        if self.stopping() || self.session.manual_compact.cancelling() {
             Phase::Stopping
         } else if self.session.compacting || self.session.manual_compact != ManualCompact::Idle {
             Phase::Compacting
@@ -470,8 +488,7 @@ impl TuiApp {
                 self.restore_queue_suffix()
             ));
         } else if self.session.manual_compact != ManualCompact::Idle {
-            self.session.manual_compact = ManualCompact::Cancelling;
-            self.restore_on_stop();
+            self.session.manual_compact = ManualCompact::Cancelling(self.recall_queue());
         } else if let Some(start) = self.session.pending.take_start() {
             match start {
                 Start::Resume => {
@@ -588,12 +605,7 @@ impl TuiApp {
     }
 
     pub(super) fn restore_queue_suffix(&mut self) -> &'static str {
-        match self.recall_queue() {
-            Restored::Draft(0) => "",
-            Restored::Draft(1) => " — queued prompt restored",
-            Restored::Draft(_) => " — queued prompts restored",
-            Restored::History => " — queued input saved in history (↑ to recall)",
-        }
+        self.recall_queue().suffix()
     }
 
     pub(super) fn save_switch_draft(&mut self) {

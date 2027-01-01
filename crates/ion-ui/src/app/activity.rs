@@ -88,10 +88,7 @@ impl TuiApp {
         let label = match phase {
             Phase::Stopping => {
                 let operation = match live.active_tools.as_slice() {
-                    _ if self.session.compacting
-                        || self.session.manual_compact
-                            == super::turns::ManualCompact::Cancelling =>
-                    {
+                    _ if self.session.compacting || self.session.manual_compact.cancelling() => {
                         "compaction"
                     }
                     [tool] => tool.label.split(':').next().unwrap_or_default(),

@@ -1498,6 +1498,27 @@ fn stopped_or_failed_manual_compaction_never_releases_dependent_prompts() {
 }
 
 #[test]
+fn compaction_settlement_keeps_the_recall_hint_beside_the_actual_outcome() {
+    use ion_agent::CompactOutcome;
+    for (outcome, status) in [
+        (CompactOutcome::Cancelled, "Compaction cancelled"),
+        (CompactOutcome::Compacted, "Context compacted"),
+    ] {
+        let mut app = TuiApp::new(80, 24);
+        app.session.manual_compact = ManualCompact::InFlight;
+        app.queue_prompt("review".into(), false);
+        app.ui.composer.insert("!!echo local");
+        app.key(crate::Key::Escape);
+        finish_compaction(&mut app, Ok(outcome));
+        assert_eq!(
+            app.ui.status.unwrap(),
+            format!("{status} — queued input saved in history (↑ to recall)")
+        );
+        assert_eq!(app.ui.composer.text(), "!!echo local");
+    }
+}
+
+#[test]
 fn late_stop_ack_preserves_newer_disclosure_feedback() {
     let mut app = TuiApp::new(80, 24);
     let turn = TurnId(1);

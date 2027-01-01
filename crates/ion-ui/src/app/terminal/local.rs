@@ -489,13 +489,16 @@ fn finish_compaction(app: &mut TuiApp, out: Result<ion_agent::CompactOutcome, Ru
     let state = std::mem::take(&mut app.session.manual_compact);
     // Cancellation can lose the race with commit. Report the real outcome,
     // but never treat a late success as permission to send queued prompts.
-    let restore = state == ManualCompact::Cancelling
-        || matches!(out, Err(_) | Ok(ion_agent::CompactOutcome::Cancelled));
+    let suffix = match state {
+        ManualCompact::Cancelling(restored) => restored.suffix(),
+        _ if matches!(out, Err(_) | Ok(ion_agent::CompactOutcome::Cancelled)) => {
+            app.restore_queue_suffix()
+        }
+        _ => "",
+    };
     let failed = out.is_err();
     let mut status = compact_status(out);
-    if restore {
-        status.push_str(app.restore_queue_suffix());
-    }
+    status.push_str(suffix);
     if failed {
         app.session.warning = Some(status);
     } else {
