@@ -455,13 +455,20 @@ impl TuiApp {
             search.selected =
                 index.unwrap_or_else(|| search.selected.min(search.len().saturating_sub(1)));
         } else if jump && (!search.committed.is_empty() || !search.live.is_empty()) {
-            search.selected = self.session.viewport.nearest_hit(
+            let nearest = self.session.viewport.nearest_hit(
                 items,
                 live.iter().map(|rows| rows.len()).sum(),
                 h,
                 &search.committed,
                 &search.live,
             );
+            // The viewport ranks rendered rows only. Detached matches sit
+            // between committed previews and the live tail in Find's order.
+            search.selected = if nearest < search.committed.len() {
+                nearest
+            } else {
+                nearest + search.full_hits().len()
+            };
         } else if jump {
             search.selected = 0;
         } else if search.hit() != old {

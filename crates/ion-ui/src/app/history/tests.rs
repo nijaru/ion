@@ -1163,7 +1163,7 @@ fn text_session(
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("session.db");
     let mut db = SqliteJournal::open_new(&path, SessionId("find".into())).unwrap();
-    append(&mut db, 1, texts);
+    append(&mut db, 1, texts, "ok");
     let records = SqliteHistory::open(&path)
         .unwrap()
         .page(Seq(0), 64)
@@ -1171,7 +1171,7 @@ fn text_session(
     (temp, db.history_binding().unwrap(), records)
 }
 
-fn append(db: &mut ion_session::SqliteJournal, first: u64, texts: &[String]) {
+fn append(db: &mut ion_session::SqliteJournal, first: u64, texts: &[String], reply: &str) {
     use ion_ai::{ContentPart, Message, ModelId, ModelRef, ProviderId, Response, Role, StopReason};
     use ion_session::{Authority, Effect, Event, Journal, TurnId, TurnMachine, WallMs};
 
@@ -1212,7 +1212,7 @@ fn append(db: &mut ion_session::SqliteJournal, first: u64, texts: &[String]) {
                 turn,
                 attempt,
                 resp: Response {
-                    parts: vec![ContentPart::Text("ok".into())],
+                    parts: vec![ContentPart::Text(reply.into())],
                     stop: StopReason::EndTurn,
                     usage: None,
                     response_id: None,
@@ -1324,7 +1324,7 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
         let before = app.session.transcript.rev();
         if expected == 2 {
             let mut db = SqliteJournal::open_existing(binding.path()).unwrap();
-            append(&mut db, 7, &["another needle".into()]);
+            append(&mut db, 7, &["another needle".into()], "ok");
             for rec in history.page(before, 64).unwrap() {
                 tool(&mut app, rec.seq.0, "bash", "preview".into());
             }
@@ -1372,6 +1372,65 @@ fn filler(marker: &str) -> String {
         text.push_str("filler line\n");
     }
     text
+}
+
+#[test]
+fn initial_find_prefers_the_visible_stream_when_a_raw_match_arrives_together() {
+    use ion_session::{SessionId, SqliteHistory, SqliteJournal};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session.db");
+    let mut db = SqliteJournal::open_new(&path, SessionId("find".into())).unwrap();
+    append(&mut db, 1, &["first".into()], "old needle**bold**");
+    append(&mut db, 2, &["next".into()], "done");
+    let mut app = TuiApp::new(80, 8);
+    app.session.history = Some(Reader::new(db.history_binding().unwrap()));
+    for rec in SqliteHistory::open(&path)
+        .unwrap()
+        .page(Seq(0), 64)
+        .unwrap()
+    {
+        if matches!(
+            rec.entry,
+            Entry::AssistantCommitted {
+                turn: TurnId(2),
+                ..
+            }
+        ) {
+            break;
+        }
+        app.notice(Notice::Committed(rec)).unwrap();
+    }
+    app.set_mode(Mode::Viewer);
+    keys(&mut app, b"\x1b[102;6uneedle**");
+    finish_previews(&mut app);
+    wait_page(&mut app);
+    app.notice(Notice::Live {
+        rev: app.session.transcript.rev(),
+        turn: Some(TurnId(2)),
+        tail: LiveTail {
+            text: "streaming needle** here".into(),
+            ..LiveTail::default()
+        }
+        .into(),
+    })
+    .unwrap();
+    app.update_live(crate::Paint::Stream);
+    app.update_search();
+    let search = app.session.search.as_ref().unwrap();
+    assert_eq!(search.full_hits().len(), 1);
+    assert_eq!(search.live.len(), 1);
+    assert!(search.hit().unwrap().item().is_none());
+    keys(&mut app, b"\r");
+    assert!(
+        app.session
+            .search
+            .as_ref()
+            .unwrap()
+            .hit()
+            .unwrap()
+            .item()
+            .is_some()
+    );
 }
 
 #[test]
