@@ -269,7 +269,6 @@ impl Composer {
         if range.is_empty() && text.is_empty() {
             return;
         }
-        self.paste_discarded = false;
         let at = range.start + text.len();
         let bytes = size_of::<Undo>() + range.len() + paste::bytes(&self.folds);
         // A space starts the next undo unit. Never absorb a paste, motion or deletion.
@@ -298,20 +297,10 @@ impl Composer {
             });
             self.undo_bytes += bytes;
         }
-        self.rev += 1;
-        self.reset_navigation();
-        // Raw edit offsets only match the layout without paste labels.
-        if self.folds.is_empty() {
-            self.layout.edited(range.start, self.text.len() - range.end);
-        } else {
-            self.layout.invalidate();
-        }
+        self.apply_edit(range, text, None);
         if typing {
             self.last = Edit::Typing;
         }
-        self.shift_folds(range.clone(), text.len());
-        self.text.replace_range(range, text);
-        self.projection.rebuild(&self.text, &self.folds);
         // Recall intent survives deleting and retyping the prefix. Clearing
         // the draft starts fresh, unless the exact literal entry is restored.
         self.literal = match original {
@@ -327,6 +316,26 @@ impl Composer {
             _ => Literal::No,
         };
         self.caret = self.snap(at, true);
+    }
+
+    fn apply_edit(&mut self, range: Range<usize>, text: &str, restore: Option<Vec<Fold>>) {
+        self.rev += 1;
+        self.paste_discarded = false;
+        self.reset_navigation();
+        let plain = self.folds.is_empty();
+        if let Some(folds) = restore {
+            self.folds = folds;
+        } else {
+            self.shift_folds(range.clone(), text.len());
+        }
+        // Raw offsets match display offsets only on two unprojected drafts.
+        if plain && self.folds.is_empty() {
+            self.layout.edited(range.start, self.text.len() - range.end);
+        } else {
+            self.layout.invalidate();
+        }
+        self.text.replace_range(range, text);
+        self.projection.rebuild(&self.text, &self.folds);
     }
 
     fn clear_undo(&mut self) {
@@ -499,15 +508,10 @@ impl Composer {
                     return self.restore_draft();
                 };
                 self.undo_bytes -= edit.bytes();
-                self.reset_motion();
-                self.text.replace_range(edit.range, &edit.text);
-                self.folds = edit.folds;
-                self.projection.rebuild(&self.text, &self.folds);
+                self.apply_edit(edit.range, &edit.text, Some(edit.folds));
                 self.caret = edit.caret;
                 self.affinity = edit.affinity;
                 self.literal = edit.literal;
-                self.paste_discarded = false;
-                self.rev += 1;
             }
             Key::Backspace if self.caret != 0 => self.replace(self.prev()..self.caret, ""),
             Key::Delete | Key::Ctrl('d') if self.caret < self.text.len() => {

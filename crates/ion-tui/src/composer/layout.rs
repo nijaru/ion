@@ -92,17 +92,33 @@ impl Composer {
             let first = reflow_start(text, rows, prefix, w);
             let start = rows[first].start;
             let tail = text.len() - suffix;
-            let end = text[tail..].find('\n').map_or(text.len(), |i| tail + i);
-            let old_end = last.end - (text.len() - end);
-            let after = rows.partition_point(|r| r.start <= old_end);
-            for r in &mut rows[after..] {
-                *r = r.start - old_end + end..r.end - old_end + end;
-            }
+            let old_tail = last.end - suffix;
             let mut changed = Vec::new();
-            wrap_lines(text, start..end, w, &self.projection, &mut changed);
+            let mut after = rows.len();
+            let mut i = first;
+            for row in wrap_lines(text, start, w, &self.projection) {
+                // Equal starts in the unchanged suffix imply identical remaining
+                // rows: wrap decisions depend only on text from that start.
+                if row.start >= tail {
+                    let old = old_tail + (row.start - tail);
+                    while i < rows.len() && rows[i].start < old {
+                        i += 1;
+                    }
+                    if i < rows.len() && rows[i].start == old {
+                        after = i;
+                        break;
+                    }
+                }
+                changed.push(row);
+            }
+            if old_tail != tail {
+                for r in &mut rows[after..] {
+                    *r = r.start - old_tail + tail..r.end - old_tail + tail;
+                }
+            }
             rows.splice(first..after, changed);
         } else if rows.is_empty() {
-            wrap_lines(text, 0..text.len(), w, &self.projection, rows);
+            rows.extend(wrap_lines(text, 0, w, &self.projection));
         }
         &self.layout.rows
     }
@@ -200,28 +216,25 @@ fn reflow_start(text: &str, rows: &[Range<usize>], prefix: usize, w: u16) -> usi
     first
 }
 
-fn wrap_lines(
-    text: &str,
-    range: Range<usize>,
+fn wrap_lines<'a>(
+    text: &'a str,
+    start: usize,
     w: u16,
-    projection: &super::paste::Projection,
-    rows: &mut Vec<Range<usize>>,
-) {
-    let mut start = range.start;
-    while start <= range.end {
+    projection: &'a super::paste::Projection,
+) -> impl Iterator<Item = Range<usize>> + 'a {
+    let mut next = Some(start);
+    std::iter::from_fn(move || {
+        let start = next?;
         let row = line(text, start, w, BreakPolicy::Editable);
         // A label has no editable interior. Move it intact to the next row
         // unless it alone is wider than the viewport.
         let before = projection.display(projection.original(row.range.end, false));
         if before > start && before < row.range.end {
-            rows.push(start..before);
-            start = before;
+            next = Some(before);
+            Some(start..before)
         } else {
-            rows.push(row.range);
-            if !row.continues {
-                break;
-            }
-            start = row.consumed_to;
+            next = row.continues.then_some(row.consumed_to);
+            Some(row.range)
         }
-    }
+    })
 }

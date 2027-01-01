@@ -606,7 +606,7 @@ fn edited_rows_match_full_wrap_across_hard_breaks() {
 }
 
 #[test]
-fn soft_reflow_matches_fresh_wrap_across_lookahead_and_cluster_changes() {
+fn soft_reflow_and_undo_match_fresh_wrap_across_lookahead_and_cluster_changes() {
     let draft = "start\nabc defgh ijkl   mno\t中\u{200b}👩‍💻e\u{301} 🇳🇿 xy ".repeat(3);
     for w in [1, 2, 5, 8, 13] {
         for (at, ch) in draft.char_indices() {
@@ -617,9 +617,30 @@ fn soft_reflow_matches_fresh_wrap_across_lookahead_and_cluster_changes() {
                 c.layout();
                 c.replace(at..at + ch.len_utf8(), insert);
                 assert_fresh_layout(&mut c);
+                c.key(Key::Ctrl('z'));
+                assert_eq!(c.text(), draft);
+                assert_eq!(c.caret(), draft.len());
+                assert_fresh_layout(&mut c);
             }
         }
     }
+}
+
+#[test]
+fn undo_restoring_a_fold_replaces_the_plain_layout() {
+    let mut c = Composer::default();
+    c.set_wrap_width(8);
+    c.insert("before ");
+    c.paste(&"hidden\n".repeat(20));
+    c.insert(" after");
+    c.layout();
+    c.key(Key::WordLeft);
+    c.key(Key::Left);
+    c.key(Key::Backspace);
+    assert_eq!(c.layout().text, "before  after");
+    c.key(Key::Ctrl('z'));
+    assert_eq!(c.layout().text, "before [Paste · 20 lines] after");
+    assert_fresh_layout(&mut c);
 }
 
 #[test]
