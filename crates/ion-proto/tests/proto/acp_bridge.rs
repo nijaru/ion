@@ -74,8 +74,25 @@ impl Endpoint {
             .await
     }
 
-    async fn closed(&self) {
-        assert!(TcpStream::connect(&self.addr).await.is_err());
+    // A new connection after shutdown can reach a different listener that
+    // reused the port. Follow an incomplete request on this bridge instead.
+    async fn pending_request(&self) -> TcpStream {
+        timeout(DEADLINE, async {
+            let mut socket = TcpStream::connect(&self.addr).await.unwrap();
+            socket.write_all(b"POST /mcp HTTP/1.1\r\n").await.unwrap();
+            socket
+        })
+        .await
+        .unwrap()
+    }
+}
+
+async fn assert_closed(mut socket: TcpStream) {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset};
+    match timeout(DEADLINE, socket.read(&mut [0])).await.unwrap() {
+        Ok(0) => (),
+        Err(err) if matches!(err.kind(), ConnectionAborted | ConnectionReset) => (),
+        result => panic!("expected bridge shutdown, got {result:?}"),
     }
 }
 
@@ -186,8 +203,10 @@ async fn authenticated_discovery_and_turn_gating() {
     assert_eq!(wait(&run).await.text, "ok");
     assert_eq!(endpoint.call("write", args).await["error"]["code"], -32000);
     assert!(!dir.0.join("x").exists());
-    session.close().await.unwrap();
-    endpoint.closed().await;
+    let pending = endpoint.pending_request().await;
+    let report = session.close().await.unwrap();
+    assert!(report.cleanup_errors.is_empty(), "{report:?}");
+    assert_closed(pending).await;
 }
 
 #[tokio::test]
@@ -260,8 +279,9 @@ async fn workspace_authority_and_publication_survive_peer_echoes_and_replay() {
         }
         answer(&mut peer, &prompt, "ok").await;
         assert_eq!(wait(&run).await.text, "ok");
+        let pending = endpoint.pending_request().await;
         session.close().await.unwrap();
-        endpoint.closed().await;
+        assert_closed(pending).await;
         let session = rt.open_existing(&db).await.unwrap();
         let mut replay = session.replay(Seq(0)).await.unwrap();
         let mut transcript = Transcript::new();
@@ -316,8 +336,9 @@ async fn workspace_authority_and_publication_survive_peer_echoes_and_replay() {
         let prompt = request(&mut peer, "session/prompt").await;
         answer(&mut peer, &prompt, "ok").await;
         wait(&run).await;
+        let pending = new.pending_request().await;
         session.close().await.unwrap();
-        new.closed().await;
+        assert_closed(pending).await;
     }
 }
 
@@ -692,6 +713,7 @@ async fn settle_inflight(end: End) {
     let (mut peer, req, endpoint) = Endpoint::receive(&mut peers, "session/new").await;
     reply(&mut peer, &req["id"], options("one", "low")).await;
     let prompt = request(&mut peer, "session/prompt").await;
+    let pending = endpoint.pending_request().await;
     let call = endpoint.call("read", json!({}));
     let cancel = async {
         started.cancelled().await;
@@ -731,24 +753,25 @@ async fn settle_inflight(end: End) {
     };
     assert_eq!(wait(&run).await.outcome, expected);
     session.close().await.unwrap();
-    endpoint.closed().await;
+    assert_closed(pending).await;
 }
 
 #[tokio::test]
-async fn setup_failure_and_cancellation_revoke_listener() {
+async fn setup_failure_and_cancellation_close_pending_bridge_requests() {
     for stop in [true, false] {
         let dir = Dir::new();
         let (builder, mut peers) = builder(&dir);
         let session = builder.build().unwrap().open_memory().await.unwrap();
         let run = session.submit(user("go")).await.unwrap();
         let (mut peer, req, endpoint) = Endpoint::receive(&mut peers, "session/new").await;
+        let pending = endpoint.pending_request().await;
         if stop {
             assert!(run.request_stop().await.unwrap());
         } else {
             reply(&mut peer, &req["id"], json!({})).await;
         }
         assert_ne!(wait(&run).await.outcome, TurnOutcome::Completed);
-        endpoint.closed().await;
+        assert_closed(pending).await;
         session.close().await.unwrap();
     }
     let dir = Dir::new();

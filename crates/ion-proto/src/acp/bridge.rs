@@ -105,6 +105,16 @@ impl Bridge {
     }
 }
 
+#[tokio::test]
+async fn close_joins_the_listener_task() -> io::Result<()> {
+    let (bridge, _) = Bridge::bind(CatalogHandle::default()).await?;
+    let listener = bridge.task.abort_handle();
+    assert!(!listener.is_finished());
+    bridge.close().await?;
+    assert!(listener.is_finished());
+    Ok(())
+}
+
 pub(super) struct Guard {
     turn: Arc<Turn>,
     reports: Reports,
