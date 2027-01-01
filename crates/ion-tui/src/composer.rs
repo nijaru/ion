@@ -61,7 +61,10 @@ enum Edit {
     Other,
     Typing,
     Kill,
-    Yank(Range<usize>),
+    Yank {
+        range: Range<usize>,
+        original: Literal,
+    },
     Jump {
         backward: bool,
     },
@@ -259,10 +262,10 @@ impl Composer {
     }
 
     pub fn replace(&mut self, range: Range<usize>, text: &str) {
-        self.edit(range, text, false);
+        self.edit(range, text, false, self.effective_literal());
     }
 
-    fn edit(&mut self, range: Range<usize>, text: &str, typing: bool) {
+    fn edit(&mut self, range: Range<usize>, text: &str, typing: bool, original: Literal) {
         if range.is_empty() && text.is_empty() {
             return;
         }
@@ -306,17 +309,14 @@ impl Composer {
         if typing {
             self.last = Edit::Typing;
         }
-        // A full-buffer edit (Ctrl+G) unfolds pasted text. Preserve its
-        // literal prefix just as we would for an edited history entry.
-        self.literal = self.effective_literal();
         self.shift_folds(range.clone(), text.len());
         self.text.replace_range(range, text);
         self.projection.rebuild(&self.text, &self.folds);
         // Recall intent survives deleting and retyping the prefix. Clearing
         // the draft starts fresh, unless the exact literal entry is restored.
-        self.literal = match self.literal {
+        self.literal = match original {
             Literal::Recall if !self.text.is_empty() => Literal::Recall,
-            Literal::Prefix(p) if command_prefix(&self.text) == Some(p) => self.literal,
+            Literal::Prefix(p) if command_prefix(&self.text) == Some(p) => original,
             _ if self
                 .browsing
                 .as_ref()
@@ -422,7 +422,12 @@ impl Composer {
                 self.jump(c, backward);
                 return true;
             }
-            self.edit(self.caret..self.caret, c.encode_utf8(&mut [0; 4]), true);
+            self.edit(
+                self.caret..self.caret,
+                c.encode_utf8(&mut [0; 4]),
+                true,
+                self.effective_literal(),
+            );
             return true;
         }
         let previous = std::mem::take(&mut self.last);
@@ -479,7 +484,7 @@ impl Composer {
                 };
                 self.kill(start, previous);
             }
-            Key::Ctrl('y') => self.yank(self.caret..self.caret),
+            Key::Ctrl('y') => self.yank(self.caret..self.caret, self.effective_literal()),
             Key::AltChar('y') => self.cycle_yank(previous),
             Key::Ctrl('-' | 'z') => {
                 let Some(edit) = self.undo.pop_back() else {

@@ -1,4 +1,4 @@
-use super::{Composer, Edit, Fold, Range, VecDeque, paste};
+use super::{Composer, Edit, Fold, Literal, Range, VecDeque, paste};
 
 pub(super) const KILL_BYTES: usize = 1024 * 1024;
 
@@ -91,14 +91,16 @@ impl Composer {
         self.last = Edit::Kill;
     }
 
-    pub(super) fn yank(&mut self, range: Range<usize>) {
+    pub(super) fn yank(&mut self, range: Range<usize>, original: Literal) {
         let Some(entry) = self.kills.entries.pop_back() else {
             return;
         };
         // The caret can snap beyond the inserted bytes when adjacent graphemes join.
         let inserted = range.start..range.start + entry.text.len();
         let command = self.command_at(range.start);
-        self.replace(range, &entry.text);
+        // Alt+Y replaces the previous yank as one undoable edit. Inherit
+        // intent from the draft before Ctrl+Y, not the cut being removed.
+        self.edit(range, &entry.text, false, original);
         if !command && !entry.folds.is_empty() {
             self.insert_folds(
                 inserted.start,
@@ -116,15 +118,18 @@ impl Composer {
             self.protect_prompt();
         }
         self.kills.entries.push_back(entry);
-        self.last = Edit::Yank(inserted);
+        self.last = Edit::Yank {
+            range: inserted,
+            original,
+        };
     }
 
     pub(super) fn cycle_yank(&mut self, previous: Edit) {
-        if let Edit::Yank(range) = previous
+        if let Edit::Yank { range, original } = previous
             && self.kills.entries.len() > 1
         {
             self.kills.entries.rotate_right(1);
-            self.yank(range);
+            self.yank(range, original);
         }
     }
 }

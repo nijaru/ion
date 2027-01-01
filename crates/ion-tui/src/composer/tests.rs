@@ -464,6 +464,46 @@ fn yanks_preserve_structured_cuts_rotation_and_undo() {
 }
 
 #[test]
+fn cycling_cuts_recomputes_intent_from_the_original_draft() {
+    for command in ["!!echo local", "/settings"] {
+        let mut c = Composer::default();
+        c.insert(command);
+        c.key(Key::Ctrl('u'));
+        let pasted = format!("{command} {}", "x".repeat(1001));
+        c.paste(&pasted);
+        c.key(Key::Ctrl('u'));
+        c.key(Key::Ctrl('y'));
+        assert!(c.literal());
+        c.key(Key::AltChar('y'));
+        assert_eq!(c.text(), command);
+        assert!(!c.literal());
+        c.key(Key::AltChar('y'));
+        assert!(c.literal());
+        c.key(Key::Ctrl('-'));
+        assert_eq!(c.text(), command);
+        assert!(!c.literal());
+        c.key(Key::Ctrl('-'));
+        assert_eq!(c.text(), pasted);
+        assert!(c.literal());
+    }
+}
+
+#[test]
+fn cycling_back_to_whitespace_cannot_expose_a_protected_command() {
+    let mut c = Composer::default();
+    c.insert(" ");
+    c.key(Key::Ctrl('u'));
+    c.insert("prefix");
+    c.key(Key::Ctrl('u'));
+    c.hold_prompt("!!echo not a command");
+    c.key(Key::Ctrl('a'));
+    c.key(Key::Ctrl('y'));
+    c.key(Key::AltChar('y'));
+    assert_eq!(c.text(), " !!echo not a command");
+    assert!(c.literal());
+}
+
+#[test]
 fn yanks_keep_literal_commands_safe_and_explicit_arguments_visible() {
     let mut c = Composer::default();
     let block = format!("!echo {}", "x".repeat(1001));

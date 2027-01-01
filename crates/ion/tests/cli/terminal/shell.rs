@@ -51,6 +51,42 @@ async fn ephemeral_and_disabled_recall_leave_no_input_store() {
 }
 
 #[tokio::test]
+async fn cycling_from_a_literal_paste_routes_the_typed_cut_only_to_the_shell() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("shell", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session"]));
+    tty.ready().await;
+    tty.send("!!printf LOCAL_ONLY > result; echo SHELL_'DONE'\x15")
+        .await;
+    tty.send(&format!(
+        "\x1b[200~!echo {}\x1b[201~\x15\x19",
+        "x".repeat(1001)
+    ))
+    .await;
+    tty.until_visible("Literal text").await;
+    tty.send("\x1by").await;
+    tty.until_frame("typed shell command", |s| {
+        s.contains("!!printf LOCAL_ONLY") && !s.contains("Literal text")
+    })
+    .await;
+    tty.send("\r").await;
+    tty.until_visible("SHELL_DONE").await;
+    assert_eq!(fs::read(cli.path().join("result")).unwrap(), b"LOCAL_ONLY");
+    tty.send("next question\r").await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        "next question"
+    );
+    assert!(!req.to_string().contains("LOCAL_ONLY"));
+    say(&mut conn, "checked").await;
+    tty.until_idle("checked").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn interrupted_paste_does_not_launch_a_partial_shell_command() {
     let cli = Cli::new();
     save(&cli, vec![route("shell", "127.0.0.1:1")]);
