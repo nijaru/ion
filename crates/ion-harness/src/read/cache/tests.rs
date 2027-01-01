@@ -6,7 +6,6 @@ use ion_agent::{CancellationToken, Tool, ToolContext};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::*;
 use crate::ReadTool;
 
 #[tokio::test]
@@ -50,6 +49,8 @@ async fn paged_reread_after_a_rejected_edit_refreshes_the_digest_even_with_same_
 #[cfg(unix)]
 #[tokio::test]
 async fn pages_reuse_verified_digest_and_cache_evicts() {
+    use super::{ENTRIES, FileStamp};
+
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("pages");
     let ctx = ToolContext::new(dir.path().into(), CancellationToken::new(), 4096);
