@@ -65,7 +65,10 @@ impl Workspace {
             return Err("SQLite did not enable WAL for input history".into());
         }
         db.pragma_update(None, "synchronous", "FULL")?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // IF NOT EXISTS is read-only on an initialized database. Defer
+        // the writer lock so recall can read the last committed WAL snapshot
+        // while another session is saving input.
+        let tx = db.transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS inputs (
             id INTEGER PRIMARY KEY, workspace BLOB NOT NULL, literal INTEGER NOT NULL, text TEXT NOT NULL
         ); CREATE INDEX IF NOT EXISTS recent ON inputs(workspace,id);")?;
@@ -299,6 +302,22 @@ mod tests {
         a.apply(Change::Clear).unwrap();
         assert!(a.load().unwrap().is_empty());
         assert_eq!(b.load().unwrap(), vec![("other".into(), false)]);
+    }
+
+    #[test]
+    fn opening_recall_reads_the_committed_snapshot_during_a_write() {
+        let home = tempfile::tempdir().unwrap();
+        let mut writer = Workspace::new(home.path().join("inputs"), "/a".into());
+        let mut reader = Workspace::new(writer.dir.clone(), writer.cwd.clone());
+        writer.apply(add("committed".into(), false)).unwrap();
+        let (db, _) = writer.connection().unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute("UPDATE inputs SET text='pending'", []).unwrap();
+        assert_eq!(reader.load().unwrap(), [("committed".into(), false)]);
+        tx.commit().unwrap();
+        assert_eq!(reader.load().unwrap(), [("pending".into(), false)]);
     }
 
     #[test]
