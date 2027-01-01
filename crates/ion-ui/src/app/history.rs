@@ -61,10 +61,12 @@ enum Page {
 
 impl Search {
     pub(super) fn ready(&mut self) -> bool {
-        self.full
-            .as_mut()
-            .and_then(Full::pending)
-            .is_some_and(reader::Pending::ready)
+        self.preview_pending
+            || self
+                .full
+                .as_mut()
+                .and_then(Full::pending)
+                .is_some_and(reader::Pending::ready)
     }
 
     pub fn hit(&self) -> Option<Hit> {
@@ -407,9 +409,8 @@ impl TuiApp {
             }
         }
         search.preview_pending = *next < items.len();
-        if search.preview_pending {
-            self.session.scheduler.immediate();
-        } else if !query.is_empty()
+        if !search.preview_pending
+            && !query.is_empty()
             && let Some(reader) = &mut self.session.history
         {
             let full = search.full.get_or_insert_with(|| Full {

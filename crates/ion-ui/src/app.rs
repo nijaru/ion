@@ -539,6 +539,15 @@ impl TuiApp {
         self.render_with_cursor(now, out, || None)
     }
 
+    fn search_ready(&mut self) -> bool {
+        self.surface() == Surface::Viewer
+            && self
+                .session
+                .search
+                .as_mut()
+                .is_some_and(history::Search::ready)
+    }
+
     fn render_with_cursor<W: Write>(
         &mut self,
         now: Instant,
@@ -585,21 +594,14 @@ impl TuiApp {
         if self.session.activity.update(now, self.phase()) {
             self.session.scheduler.immediate();
         }
-        let searching = self.surface() == Surface::Viewer && self.session.search.is_some();
-        if searching
-            && self
-                .session
-                .search
-                .as_mut()
-                .is_some_and(history::Search::ready)
-        {
+        if self.search_ready() {
             self.session.scheduler.immediate();
         }
         let Some(paint) = self.session.scheduler.take(now) else {
             return Ok(None);
         };
         self.update_live(paint);
-        if searching {
+        if self.surface() == Surface::Viewer {
             self.update_search();
         }
         let mut layout = self.dock_layout();

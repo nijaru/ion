@@ -453,6 +453,10 @@ async fn interact<W: Write, H: TuiHost>(
             result = discovery.wait(app, host, session, picking), if !confirming => result?,
             _ = optional(changes.as_mut().map(|rx| rx.changed())), if !confirming => app.refresh_decision(host.inbox()),
             loaded = readers.wait() => loaded.apply(app),
+            // Yield between bounded Find batches, but don't charge a terminal
+            // poll interval for work already in memory. A blocked paint must
+            // still wait for the normal output retry.
+            _ = tokio::task::yield_now(), if !out.has_pending_output() && app.search_ready() => {}
             _ = tokio::time::sleep_until((now + tick).into()) => {}
         }
     }

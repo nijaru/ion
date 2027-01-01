@@ -1334,6 +1334,10 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
         if expected == 1 {
             assert!(search.preview_pending);
             assert!(search.next <= 16);
+            assert!(
+                app.search_ready(),
+                "another preview batch needs no I/O or timer"
+            );
         } else {
             assert_eq!(search.full.as_ref().unwrap().cursor, before);
         }
@@ -1358,6 +1362,7 @@ fn idle_scheduler_finishes_pages_and_resumes_after_append() {
         assert_eq!(search.full_hits().len(), expected);
         assert!(search.full.as_ref().unwrap().finished());
         assert!(app.session.viewport.is_at_hit());
+        assert!(!app.search_ready());
         assert!(app.render(now, &mut out).unwrap().is_none());
     }
 }
