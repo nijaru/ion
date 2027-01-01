@@ -261,11 +261,18 @@ impl SqliteHistory {
     /// Read visibility and ordering at one cut. Recognizable but incompatible
     /// journals can block automatic continuation without yielding a history.
     /// `None` means no recognizable journal, not a failed or busy read.
-    pub fn discover(path: &Path) -> Result<Option<SessionListing>, JournalError> {
-        let history = Self::connect(path, None, Duration::from_secs(5))?;
+    /// Use a zero busy timeout for best-effort interactive listings.
+    pub fn discover(
+        path: &Path,
+        busy_timeout: Duration,
+    ) -> Result<Option<SessionListing>, JournalError> {
+        let history = Self::connect(path, None, busy_timeout)?;
         let tx = history.snapshot()?;
         let (meta, format) = match raw_meta(&tx) {
             Ok(meta) => meta,
+            // A lock says nothing about the schema. Don't wait a second
+            // time trying to classify it as an unrecognized database.
+            Err(err @ JournalError::Busy(_)) => return Err(err),
             Err(err) => {
                 // Classify on this same SQLite snapshot. Opening another file
                 // descriptor to sniff the header can release POSIX locks.
@@ -352,14 +359,16 @@ impl SqliteHistory {
         self.db.unchecked_transaction().map_err(sqlite)
     }
 
-    /// Name and first line of human input from the same listed cut.
-    pub fn preview(
-        &self,
+    /// Name and first line of human input at a listed cut, without waiting
+    /// for a busy journal or reading the identity before the snapshot.
+    pub fn try_preview(
+        path: &Path,
         id: &SessionId,
         at: Seq,
         chars: usize,
     ) -> Result<Option<SessionPreview>, JournalError> {
-        let tx = self.db.unchecked_transaction().map_err(sqlite)?;
+        let history = Self::connect(path, None, Duration::ZERO)?;
+        let tx = history.snapshot()?;
         if session(&tx)? != *id || rev(&tx)? != at {
             return Ok(None);
         }

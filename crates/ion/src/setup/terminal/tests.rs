@@ -13,6 +13,47 @@ use crate::setup::{Open, Target, reopen};
 use ion_harness::config::Pricing;
 use ion_harness::routes::model_ref;
 
+#[test]
+fn picker_skips_busy_headers_and_previews_without_waiting_for_unlock() {
+    use crate::setup::recent;
+    use ion_session::{SessionId, SqliteJournal};
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("busy.db");
+    let create = |path, id: &str| {
+        let mut db = SqliteJournal::open_new(path, SessionId(id.into())).unwrap();
+        db.set_name(Some(id)).unwrap();
+    };
+    create(&path, "busy");
+    let list = || recent::list(dir.path(), None, &ion_agent::CancellationToken::new()).unwrap();
+    let listed = list().next().unwrap();
+    create(&dir.path().join("free.db"), "free");
+    // Invalidate the cached header, then lock between listing and preview.
+    SqliteJournal::open_existing(&path)
+        .unwrap()
+        .set_name(Some("updated"))
+        .unwrap();
+    let lock = rusqlite::Connection::open(&path).unwrap();
+    lock.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+        .unwrap();
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let preview = listed.row(SystemTime::now());
+            let rows = list().collect::<Vec<_>>();
+            let _ = tx.send((preview, rows));
+        });
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        drop(lock);
+        let (preview, rows) = result.unwrap();
+        assert!(!preview.id.named);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target.id.0, "free");
+    });
+    assert_eq!(list().len(), 2);
+}
+
 fn native(id: &str) -> ion_ui::Destination {
     ion_ui::Destination {
         connection: None,

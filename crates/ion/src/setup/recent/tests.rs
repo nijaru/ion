@@ -57,6 +57,38 @@ fn id_index_tracks_missing_moved_duplicate_and_replaced_journals() {
 }
 
 #[test]
+fn a_busy_original_cannot_make_a_backup_unique() {
+    let (_temp, home) = home();
+    let dir = home.sessions();
+    let original = dir.join("original.db");
+    let backup = dir.join("backup.db");
+    let id = "01912345-0000-7000-8000-000000000000";
+    named(&original, id, home.path());
+    fs::copy(&original, &backup).unwrap();
+    let lock = Connection::open(&original).unwrap();
+    lock.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+        .unwrap();
+
+    let query = format!("id:{id}");
+    for result in [
+        resolve_arg(&home, Path::new(&query)),
+        resolve_inspect_arg(&home, Path::new(&id[..8])),
+    ] {
+        let err = result.unwrap_err().to_string();
+        assert!(
+            err.contains("journal path") && err.contains("original.db"),
+            "{err}"
+        );
+    }
+    assert!(Target::named(&home, backup, false).is_ok());
+    drop(lock);
+    let err = resolve_arg(&home, Path::new(&query))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("multiple journals"), "{err}");
+}
+
+#[test]
 fn program_resume_verifies_the_whole_archive_before_advertising_a_journal() {
     let (_temp, home) = home();
     let dir = home.sessions();
@@ -268,7 +300,10 @@ fn uncached_discovery_failure_blocks_continue_but_not_explicit_selection() {
                 list(&dir, None, &CancellationToken::new()).unwrap().len(),
                 1
             );
-            assert!(resolve_arg(&home, Path::new("id:older")).unwrap().is_some());
+            // A damaged candidate cannot establish ID uniqueness. An
+            // explicit journal path still selects the unaffected session.
+            assert!(resolve_arg(&home, Path::new("id:older")).is_err());
+            assert!(Target::named(&home, older.clone(), false).is_ok());
         }
         fs::File::open(&path)
             .unwrap()
@@ -309,7 +344,13 @@ fn delayed_cache_publication_cannot_hide_a_missed_write() {
     let path = dir.join("same.db");
     named(&path, "first", home.path());
     let mut delayed = Catalog::load(&dir);
-    assert!(delayed.read(&path).unwrap().unwrap().visible);
+    assert!(
+        delayed
+            .read(&path, Duration::ZERO)
+            .unwrap()
+            .unwrap()
+            .visible
+    );
     let mtime = fs::metadata(&path).unwrap().modified().unwrap();
     SqliteJournal::open_existing(&path)
         .unwrap()
@@ -334,7 +375,7 @@ fn warm_scan_opens_only_changed_headers_and_recovers_from_damage() {
     let scan = || {
         let mut catalog = Catalog::load(&dir);
         for path in &paths {
-            assert!(catalog.read(path).unwrap().unwrap().visible);
+            assert!(catalog.read(path, Duration::ZERO).unwrap().unwrap().visible);
         }
         let reads = catalog.reads;
         catalog.finish();

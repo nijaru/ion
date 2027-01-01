@@ -271,7 +271,15 @@ fn lookup(
                 continue;
             }
             let session = if let Some(catalog) = &mut catalog {
-                let Ok(Some(row)) = catalog.read(&path) else {
+                // A missing header may belong to another copy of the same
+                // session. Only a confirmed non-journal is safe to skip.
+                let Some(row) = catalog.read(&path, Duration::ZERO).map_err(|err| {
+                    input(format!(
+                        "Cannot verify session ID: {}: {err}; retry or use a journal path",
+                        path.display()
+                    ))
+                })?
+                else {
                     continue;
                 };
                 if matches!(scope, LookupScope::Roots) && row.delegated {

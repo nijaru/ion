@@ -575,7 +575,9 @@ Ion also asks before discarding a memory-only conversation.
 
 **Reopening doesn't rerun work.** Supply a full ID or an unambiguous prefix or
 suffix of at least eight characters. Use `id:ID` to force ID lookup or `./filename`
-to create a path that resembles an ID. Duplicate IDs require a journal path.
+to create a path that resembles an ID. If an ID is duplicated or a journal
+cannot be checked for duplicates, retry or specify the journal path. The
+picker can still show other sessions while one journal is locked.
 
 A saved session has one writer. If another writer holds it, `ion -c` reports
 “Session already open” instead of waiting, attaching or branching. Retry after

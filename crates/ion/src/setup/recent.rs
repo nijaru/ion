@@ -51,11 +51,16 @@ impl Candidate {
 // Rank before rejecting an unavailable journal. Skipping it could send the
 // user's next prompt to a different conversation without their knowledge.
 pub(super) fn latest(dir: &Path, cwd: &Path) -> io::Result<Option<SessionTarget>> {
-    candidates(dir, Some(cwd), &CancellationToken::new())?
-        .into_iter()
-        .next()
-        .map(Candidate::target)
-        .transpose()
+    candidates(
+        dir,
+        Some(cwd),
+        &CancellationToken::new(),
+        Duration::from_secs(5),
+    )?
+    .into_iter()
+    .next()
+    .map(Candidate::target)
+    .transpose()
 }
 
 pub(super) fn list(
@@ -64,7 +69,7 @@ pub(super) fn list(
     cancel: &CancellationToken,
 ) -> io::Result<std::vec::IntoIter<Listed>> {
     let mut rows = Vec::new();
-    for row in candidates(dir, cwd, cancel)? {
+    for row in candidates(dir, cwd, cancel, Duration::ZERO)? {
         let modified = row.modified;
         if let Ok(target) = row.target() {
             rows.push(Listed {
@@ -81,6 +86,7 @@ fn candidates(
     dir: &Path,
     cwd: Option<&Path>,
     cancel: &CancellationToken,
+    busy_timeout: Duration,
 ) -> io::Result<Vec<Candidate>> {
     let cwd = cwd.map(Path::canonicalize).transpose()?;
     let dir = match dir.canonicalize() {
@@ -101,7 +107,7 @@ fn candidates(
         if path.extension().is_none_or(|ext| ext != "db") || !file.file_type()?.is_file() {
             continue;
         }
-        let summary = match catalog.read(&path) {
+        let summary = match catalog.read(&path, busy_timeout) {
             Ok(None) => continue,
             Ok(Some(summary)) if summary.delegated || !summary.visible => continue,
             Ok(Some(summary)) => Ok(summary),
