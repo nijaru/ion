@@ -286,6 +286,29 @@ pub struct ShadowDiff<W> {
     probe: Option<Probe<W>>,
 }
 
+// Even a same-row cursor move costs at least four bytes. Reprint a
+// shorter gap only when its style and terminal advance are both known.
+fn bridge_gap(
+    buf: &mut Vec<u8>,
+    frame: &Frame,
+    gap: std::ops::Range<usize>,
+    style: Option<Style>,
+) -> bool {
+    if gap.len() > 3
+        || gap.clone().any(|i| {
+            let cell = frame.cells[i];
+            cell.width != 1
+                || !cell.ch.is_ascii()
+                || Some(cell.style) != style
+                || frame.extra.contains_key(&i)
+        })
+    {
+        return false;
+    }
+    buf.extend(frame.cells[gap].iter().map(|cell| cell.ch as u8));
+    true
+}
+
 impl<W: Write> ShadowDiff<W> {
     pub fn with_palette(mut self, palette: Option<crate::palette::Palette>) -> Self {
         self.palette = palette;
@@ -743,7 +766,11 @@ impl<W: Write> ShadowDiff<W> {
                             || old.extra.get(&j) != frame.extra.get(&i)
                     })
                 {
-                    if at != Some(x) {
+                    if at != Some(x)
+                        && !at.is_some_and(|start| {
+                            bridge_gap(&mut buf, &frame, row + usize::from(start)..i, style)
+                        })
+                    {
                         move_to(&mut buf, x)?;
                     }
                     if style != Some(cell.style) {

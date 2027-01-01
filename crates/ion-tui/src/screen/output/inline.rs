@@ -755,7 +755,7 @@ mod tests {
                     .is_some_and(|i| s.as_bytes()[i] == b'T')
         }));
         assert!(body.starts_with("\x1b[3;1H\x1b[1M"));
-        assert!(body.contains("\x1b[3;1Hnew\x1b[3;5Hpopup"), "{body:?}");
+        assert!(body.contains("\x1b[3;1Hnew popup"), "{body:?}");
         assert!(body.ends_with("\x1b[4;3H\x1b[?25h\x1b[?7h"));
         assert!(!body.contains("\x1b[?2026"));
     }

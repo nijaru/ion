@@ -126,6 +126,36 @@ fn cropped_dock(top: u16, w: u16, h: u16, probe: bool) {
 }
 
 #[test]
+fn dense_word_changes_fit_in_one_small_fullscreen_update() {
+    let writer = Rc::new(RefCell::new(Out::default()));
+    let mut out = ShadowDiff::new(Writer(writer.clone()));
+    let mut term = vt100::Parser::new(24, 100, 0);
+    out.set_geometry((100, 24));
+    out.enter_alt(|| None).unwrap();
+    for (word, special) in [("aaaa ", "a e\u{301} a + a"), ("bbbb ", "b e\u{301} b + b")] {
+        let mut frame = ion_tui::Frame::new(100, 24);
+        for y in 0..24 {
+            frame.put_str(0, y, &word.repeat(20), Default::default());
+        }
+        frame.put_str(0, 0, special, Default::default());
+        frame.reverse(6..7);
+        out.paint(frame).unwrap();
+        let bytes = std::mem::take(&mut writer.borrow_mut().buf);
+        term.process(&bytes);
+        if word == "bbbb " {
+            assert_eq!(
+                term.screen().contents_between(1, 0, 1, 99),
+                word.repeat(20).trim_end()
+            );
+            assert_eq!(term.screen().cell(0, 2).unwrap().contents(), "e\u{301}");
+            assert!(term.screen().cell(0, 6).unwrap().inverse());
+            // Count the actual wire update, not the fully materialized frame.
+            assert!(bytes.len() < 3072, "dense diff: {} bytes", bytes.len());
+        }
+    }
+}
+
+#[test]
 fn joining_emoji_does_not_overwrite_unchanged_neighbors() {
     for (before, after) in [("界OK", "猫OK"), ("👩OK", "👩‍💻OK")] {
         let mut out = ShadowDiff::new(Vec::new());
