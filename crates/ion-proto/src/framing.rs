@@ -192,3 +192,28 @@ impl io::Write for Bounded {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_frame_times_out_without_acknowledging_flush() {
+        let (writer, _reader) = tokio::io::duplex(1);
+        let (tx, rx) = mpsc::channel(1);
+        let (flushed, receipt) = oneshot::channel();
+        tx.try_send(Frame {
+            bytes: vec![b'x'],
+            flushed: Some(flushed),
+        })
+        .unwrap();
+        drop(tx);
+        let start = tokio::time::Instant::now();
+        assert!(matches!(
+            pump(writer, rx).await,
+            Err(ProtoError::Backpressure)
+        ));
+        assert!(start.elapsed() >= OUTPUT_TIMEOUT);
+        assert!(receipt.await.is_err());
+    }
+}

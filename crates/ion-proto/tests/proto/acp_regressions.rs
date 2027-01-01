@@ -378,9 +378,11 @@ async fn cancel_during_output_drain_preserves_committed_max_tokens() {
     let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
     init(&mut client).await;
     let id = new(&mut client, &dir).await;
+    let settlement = watch_settlement(&dir, &id);
     client.send(prompt("p", &id, "work")).await;
     started(&stall).await;
-    wait_for_turn_end(&dir, &id).await;
+    settlement.await.unwrap();
+    tokio::time::resume();
     client.send(cancel(&id)).await;
 
     for i in 0..64 {
@@ -397,13 +399,15 @@ async fn cancel_during_output_drain_preserves_committed_max_tokens() {
     joined(task).await;
 }
 
-async fn wait_for_turn_end(dir: &Dir, id: &Value) {
+// Deliberately withhold stdout until the journal commits. Keep the
+// transport clock paused during that barrier: a blocking task inhibits
+// Tokio's auto-advance, and its own deadline uses real time.
+fn watch_settlement(dir: &Dir, id: &Value) -> tokio::task::JoinHandle<()> {
     let path = dir.0.join(id.as_str().unwrap()).join("journal.db");
-    let db = SqliteHistory::open(path).unwrap();
-    timeout(DEADLINE, async {
-        // Read each commit once and bound the polling rate. A yield-only
-        // loop repeatedly opens SQLite snapshots while stdout is deliberately
-        // stalled, competing with the writer against its two-second deadline.
+    tokio::time::pause();
+    tokio::task::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + DEADLINE;
+        let db = SqliteHistory::open(path).unwrap();
         let mut after = ion_session::Seq(0);
         loop {
             for rec in db.page(after, 128).unwrap() {
@@ -412,11 +416,10 @@ async fn wait_for_turn_end(dir: &Dir, id: &Value) {
                 }
                 after = rec.seq;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert!(std::time::Instant::now() < deadline, "turn did not settle");
+            std::thread::sleep(Duration::from_millis(10));
         }
     })
-    .await
-    .unwrap();
 }
 
 async fn check_blocked_cancel(fail_cleanup: bool) {
@@ -449,6 +452,7 @@ async fn check_blocked_cancel(fail_cleanup: bool) {
     let task = tokio::spawn(acp::serve(SessionFactory::new(rt, &dir.0), rx, tx));
     init(&mut client).await;
     let id = new(&mut client, &dir).await;
+    let settlement = watch_settlement(&dir, &id);
     client.send(prompt("p", &id, "work")).await;
     started(&starts).await;
     started(&stall).await;
@@ -456,7 +460,8 @@ async fn check_blocked_cancel(fail_cleanup: bool) {
     client.send(cancel(&id)).await;
     started(&exits).await;
     // Keep stdout blocked until settlement can overtake the queued tool updates.
-    wait_for_turn_end(&dir, &id).await;
+    settlement.await.unwrap();
+    tokio::time::resume();
     let mut pending = std::collections::HashSet::new();
     let mut finished = 0;
     loop {
