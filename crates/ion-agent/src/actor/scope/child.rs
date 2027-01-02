@@ -190,10 +190,8 @@ impl Inheritance {
                 ));
             }
         }
-        if self.inherit_cwd
-            && let Some(cwd) = saved.workspace
-        {
-            profile = profile.with_child_cwd(cwd.into())?;
+        if self.inherit_cwd {
+            profile = profile.restore_child_cwd(saved.workspace.as_deref())?;
         }
 
         // An implicit follow-up can only narrow the current grant.

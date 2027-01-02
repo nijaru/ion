@@ -108,6 +108,25 @@ impl RuntimeProfile {
 
     pub(crate) fn with_child_cwd(self, cwd: PathBuf) -> Result<Self, RuntimeError> {
         let cwd = canonical_cwd(&self.cwd.join(cwd), &self.policy)?;
+        self.bind_child_workspace(cwd)
+    }
+
+    pub(crate) fn restore_child_cwd(self, saved: Option<&str>) -> Result<Self, RuntimeError> {
+        let saved = saved.map(Path::new).ok_or_else(|| {
+            RuntimeError::InvalidConfig("Worker workspace not recorded; specify cwd".into())
+        })?;
+        // Child journals record the resolved directory, not the caller's alias.
+        // Reject a redirected path before loading instructions from its new target.
+        let cwd = canonical_cwd(saved, &self.policy)?;
+        if cwd != saved {
+            return Err(RuntimeError::InvalidConfig(
+                "Saved worker workspace changed; specify cwd".into(),
+            ));
+        }
+        self.bind_child_workspace(cwd)
+    }
+
+    fn bind_child_workspace(self, cwd: PathBuf) -> Result<Self, RuntimeError> {
         if self.policy.permissions != crate::HostPermissions::Unsandboxed
             && !cwd.starts_with(&self.cwd)
         {
@@ -528,6 +547,33 @@ mod tests {
         .policy(policy)
         .build_profile()
         .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_explicit_child_selection_can_follow_a_redirected_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let link = root.join("saved");
+        let other = root.join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let profile = profile(vec![], Policy::default())
+            .with_cwd(&root)
+            .unwrap()
+            .with_workspace_prompt(move |cwd| {
+                tx.send(cwd.to_owned()).unwrap();
+                Ok(|_: ToolSurface<'_>| String::new())
+            })
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), root);
+        assert!(profile.clone().restore_child_cwd(None).is_err());
+        assert!(profile.clone().restore_child_cwd(link.to_str()).is_err());
+        assert!(rx.try_recv().is_err());
+        let selected = profile.with_child_cwd(link).unwrap();
+        assert_eq!(selected.cwd(), other);
+        assert_eq!(rx.try_recv().unwrap(), other);
     }
 
     /// Instruction prose is context provenance, never authority: changing

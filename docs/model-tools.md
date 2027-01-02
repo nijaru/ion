@@ -140,8 +140,10 @@ worktrees for concurrent edits; children share the filesystem.
   before retrying. Use `ion inspect ID` for managed sessions.
 - Use a returned `resume` ID for follow-ups from the same parent. Background
   failures may not include one.
-  Resuming inherits the child's saved model and workspace when omitted. Without
-  an explicit tool list, resuming keeps previously selected tools that are
+  Resuming inherits the child's saved model and workspace when omitted.
+  If the saved directory now resolves elsewhere or was not recorded, check
+  the intended workspace and pass `cwd` explicitly. Without an explicit
+  tool list, resuming keeps previously selected tools that are
   still active and in the default child set (never implicitly restoring shell
   or write tools). In-memory children cannot be resumed.
 

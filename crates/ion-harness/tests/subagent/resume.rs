@@ -50,6 +50,18 @@ async fn resume_does_not_silently_change_model_workspace_or_expand_tools() {
     assert_eq!(status, ToolStatus::Error);
     assert!(msg.contains("directory"), "{msg}");
     std::fs::remove_file(&nested).unwrap();
+    #[cfg(unix)]
+    {
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, &nested).unwrap();
+        let (status, msg) =
+            run(json!({"prompt":"redirected", "resume":id, "tools":["write"]})).await;
+        assert_eq!(status, ToolStatus::Error, "{msg}");
+        assert!(msg.contains("workspace"), "{msg}");
+        assert_eq!(alternate.requests().len(), 1);
+        std::fs::remove_file(&nested).unwrap();
+    }
     std::fs::create_dir(&nested).unwrap();
     let (status, msg) = run(json!({"prompt":"inherited", "resume":id})).await;
     assert_eq!(status, ToolStatus::Ok, "{msg}");
