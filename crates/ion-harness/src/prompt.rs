@@ -12,6 +12,16 @@ use crate::{
     skills::{self, Skill, SkillOptions, escape, format_available_skills},
 };
 
+/// Read an explicitly selected prompt file, including symlinks to regular files.
+pub fn read_prompt_file(path: &Path) -> io::Result<String> {
+    let read = || {
+        let bytes = crate::file::read_following(path, 256 * 1024)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    };
+    read().map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", path.display())))
+}
+
 #[derive(Default)]
 pub struct WorkspacePrompt {
     pub ion_home: Option<PathBuf>,

@@ -234,7 +234,7 @@ impl Resolved {
     ) -> Result<Setup> {
         // Reopening inherits prompt text. Never interpret it as a filename twice.
         if matches!(self.request, Request::Launch(_) | Request::Reload { .. }) {
-            self.opts.prepare_prompts()?;
+            self.opts.prompts.refresh()?;
         }
         self.opts.effort = self.effort;
         let mut setup = Setup {

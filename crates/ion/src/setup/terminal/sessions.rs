@@ -189,10 +189,7 @@ impl Host<'_> {
         request: Request,
     ) -> Result<Resolved> {
         let mut opts = self.setup.opts.clone();
-        opts.tuning = match request {
-            Request::Reload { .. } => self.cli.tuning.clone(),
-            _ => self.tuning.borrow().clone(),
-        };
+        opts.prompts = self.prompts.borrow().clone();
         selection.prepare(
             self.setup.home.clone(),
             opts,
@@ -220,7 +217,7 @@ impl Host<'_> {
         // A handoff still needs the original discovery results to revalidate
         // the chosen connection under the config lock after opening.
         host.discovered = self.discovered.clone();
-        host.tuning.replace(setup.opts.tuning);
+        host.prompts.replace(setup.opts.prompts);
         host.prefs.set(self.prefs.get());
         Ok(Task::new(session, host))
     }

@@ -242,6 +242,59 @@ async fn inline_session_headers_separate_content_not_empty_sessions() {
 }
 
 #[tokio::test]
+async fn reload_keeps_literal_prompts_literal_and_rejects_missing_prompt_files() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("first", sock.local_addr().unwrap())]);
+    let path = cli.path().join("extra.txt");
+    fs::write(&path, "original-extra").unwrap();
+    let mut tty = Pty::open(&mut cli.cmd([
+        "--no-session",
+        "--system-prompt",
+        "literal-base",
+        "--append-system-prompt",
+        "extra.txt",
+    ]));
+    tty.ready().await;
+    fs::write(cli.path().join("literal-base"), "unexpected-file-content").unwrap();
+    fs::write(&path, "updated-extra").unwrap();
+    tty.send("/reload\r").await;
+    tty.until_visible("Reloaded configuration and resources")
+        .await;
+    tty.send("first\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let messages = req["messages"].to_string();
+    assert!(
+        messages.contains("literal-base") && !messages.contains("unexpected-file-content"),
+        "{messages}"
+    );
+    assert!(messages.contains("updated-extra"), "{messages}");
+    say(&mut conn, "received").await;
+    tty.until_idle("received").await;
+
+    fs::remove_file(&path).unwrap();
+    tty.send("/reload\r").await;
+    tty.until_visible("extra.txt").await;
+    tty.send("/new\r").await;
+    tty.until_visible("Discard memory-only conversation?").await;
+    tty.send("\x1b[B\rsecond\r").await;
+    let (mut conn, req) = request(&sock).await;
+    let messages = req["messages"].to_string();
+    assert!(
+        messages.contains("literal-base") && messages.contains("updated-extra"),
+        "{messages}"
+    );
+    assert!(
+        !messages.contains("extra.txt") && !messages.contains("unexpected-file-content"),
+        "{messages}"
+    );
+    say(&mut conn, "done").await;
+    tty.until_idle("done").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn new_session_keeps_reloaded_prompt_files() {
     let sock = listen().await;
     let cli = Cli::new();

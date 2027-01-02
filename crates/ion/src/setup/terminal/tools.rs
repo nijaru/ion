@@ -249,7 +249,7 @@ impl Host<'_> {
                 .await
                 .map_err(|err| err.to_string())?;
             self.workspace.replace(workspace);
-            self.tuning.replace(setup.opts.tuning);
+            self.prompts.replace(setup.opts.prompts);
             self.prefs.set(super::prefs(&setup.cfg));
             Ok(ProfileChange {
                 meta,

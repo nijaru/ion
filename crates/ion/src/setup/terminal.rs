@@ -17,10 +17,7 @@ use ion_ui::{
     TreeTarget, TuiHost, UiPrefs,
 };
 
-use crate::{
-    args::{Cli, Tuning},
-    auth,
-};
+use crate::{args::Cli, auth};
 
 use super::{Setup, ToolScope, discover};
 
@@ -40,7 +37,7 @@ pub struct Host<'a> {
     setup: &'a Setup,
     scope: RefCell<ToolScope>,
     cli: &'a Cli,
-    tuning: RefCell<Tuning>,
+    prompts: RefCell<super::profile::Prompts>,
     workspace: RefCell<WorkspaceResources>,
     prefs: Cell<UiPrefs>,
     discovered: Arc<Mutex<discover::Cache>>,
@@ -108,7 +105,7 @@ impl<'a> Host<'a> {
             setup,
             scope: RefCell::new(scope),
             cli,
-            tuning: RefCell::new(setup.opts.tuning.clone()),
+            prompts: RefCell::new(setup.opts.prompts.clone()),
             workspace: RefCell::new(workspace),
             prefs: Cell::new(prefs),
             discovered: Default::default(),

@@ -1,9 +1,4 @@
-use std::{
-    fs::{self, File},
-    io::{self, Read},
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{io, path::PathBuf, sync::Arc};
 
 use ion_agent::{CompactionPolicy, Runtime, RuntimeError};
 use ion_harness::prompt::WorkspaceResources;
@@ -15,11 +10,52 @@ use ion_harness::{
 use super::{Setup, input};
 use crate::args::{Cli, Tuning};
 
-const PROMPT_LIMIT: u64 = 256 * 1024;
+// Classify TEXT_OR_PATH once. A later /reload may refresh a file but
+// must not turn literal instructions into a file read, or vice versa.
+#[derive(Clone)]
+pub(super) struct Prompts {
+    base: Option<Prompt>,
+    append: Option<Prompt>,
+}
+
+#[derive(Clone)]
+struct Prompt {
+    path: Option<PathBuf>,
+    text: Arc<str>,
+}
+
+impl Prompt {
+    fn bind(value: String) -> Self {
+        let path = PathBuf::from(&value);
+        if path.is_file() {
+            Self {
+                path: Some(path),
+                text: Arc::default(),
+            }
+        } else {
+            Self {
+                path: None,
+                text: value.into(),
+            }
+        }
+    }
+}
+
+impl Prompts {
+    pub(super) fn refresh(&mut self) -> io::Result<()> {
+        for prompt in [&mut self.base, &mut self.append].into_iter().flatten() {
+            if let Some(path) = &prompt.path {
+                prompt.text = ion_harness::prompt::read_prompt_file(path)?.into();
+            }
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Options {
     pub(super) tuning: Tuning,
+    pub(super) prompts: Prompts,
     pub(super) worktree: Option<bool>,
     pub(super) worktree_dir: Option<PathBuf>,
     pub(super) access: ion_harness::Access,
@@ -36,8 +72,14 @@ pub(super) struct Options {
 impl Options {
     pub(super) fn new(cli: &Cli, default_access: ion_harness::Access) -> Self {
         use ion_harness::Access;
+        let mut tuning = cli.tuning.clone();
+        let prompts = Prompts {
+            base: tuning.system_prompt.take().map(Prompt::bind),
+            append: tuning.append_system_prompt.take().map(Prompt::bind),
+        };
         Self {
-            tuning: cli.tuning.clone(),
+            tuning,
+            prompts,
             worktree: if cli.worktree {
                 Some(true)
             } else if cli.no_worktree {
@@ -103,13 +145,6 @@ impl Options {
         self.worktree.unwrap_or(saved.enabled)
     }
 
-    pub(super) fn prepare_prompts(&mut self) -> io::Result<()> {
-        let t = &mut self.tuning;
-        t.system_prompt = t.system_prompt.take().map(prompt_text).transpose()?;
-        t.append_system_prompt = t.append_system_prompt.take().map(prompt_text).transpose()?;
-        Ok(())
-    }
-
     pub(super) fn prepare_compaction(
         &mut self,
         cfg: &CompactionSettings,
@@ -160,8 +195,8 @@ impl Setup {
             no_instructions: opts.no_instructions,
             no_skills: t.no_skills,
             explicit_skills: t.skill.clone(),
-            custom_prompt: t.system_prompt.clone(),
-            append_prompt: t.append_system_prompt.clone(),
+            custom_prompt: opts.prompts.base.as_ref().map(|p| p.text.to_string()),
+            append_prompt: opts.prompts.append.as_ref().map(|p| p.text.to_string()),
         }
     }
 
@@ -256,26 +291,6 @@ impl Setup {
     }
 }
 
-fn prompt_text(value: String) -> io::Result<String> {
-    let path = Path::new(&value);
-    match fs::metadata(path) {
-        Ok(meta) if meta.is_file() => {
-            let mut text = String::new();
-            File::open(path)?
-                .take(PROMPT_LIMIT + 1)
-                .read_to_string(&mut text)?;
-            if text.len() as u64 > PROMPT_LIMIT {
-                return Err(input(format!(
-                    "{} exceeds {PROMPT_LIMIT} bytes",
-                    path.display()
-                )));
-            }
-            Ok(text)
-        }
-        Ok(_) | Err(_) => Ok(value),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -283,6 +298,7 @@ mod tests {
     use clap::Parser;
     use ion_agent::ScriptedProvider;
     use ion_ai::{ModelId, ModelRef, ProviderId};
+    use std::fs;
 
     use super::*;
 

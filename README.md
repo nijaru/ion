@@ -880,6 +880,9 @@ Ion skips a file because of a read error or size limit, fix it and run
 
 `--system-prompt` replaces the built-in preamble, not project instructions.
 It and `--append-system-prompt` accept literal text or a regular file path.
+Ion makes that distinction at launch. `/reload` rereads prompt files but keeps
+literal text unchanged. If a file is missing or unreadable, the reload fails
+and the previous instructions stay active.
 Use `--no-instructions` to skip instruction files. When `read` or `bash` is
 active, Ion lists skill descriptions and locations without loading the bodies
 into the prompt.
