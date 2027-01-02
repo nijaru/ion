@@ -38,19 +38,18 @@ fn listed(target: &SessionTarget) -> Result<ReopenIdentity> {
     Ok(saved)
 }
 
-pub(super) fn recorded_cwd(saved: &ReopenIdentity) -> Result<Option<PathBuf>> {
-    saved
-        .workspace
-        .as_deref()
-        .map(|cwd| {
-            workspace(Some(PathBuf::from(cwd))).map_err(|_| {
-                input(format!(
-                    "Saved workspace {cwd} unavailable; session was not opened"
-                ))
-                .into()
-            })
-        })
-        .transpose()
+pub(super) fn recorded_cwd(saved: &str) -> io::Result<PathBuf> {
+    let cwd = workspace(Some(saved.into())).map_err(|_| {
+        input(format!(
+            "Saved workspace {saved} unavailable; session was not opened"
+        ))
+    })?;
+    if cwd != Path::new(saved) {
+        return Err(input(format!(
+            "Saved workspace {saved} now resolves elsewhere; use --session with --cwd to choose a directory"
+        )));
+    }
+    Ok(cwd)
 }
 
 pub(super) enum Target {
@@ -108,11 +107,11 @@ impl Target {
         home: &IonHome,
         cwd: PathBuf,
         interactive: bool,
-    ) -> Result<(PathBuf, Self, Option<&'static str>)> {
+    ) -> Result<(Option<PathBuf>, Self, Option<&'static str>)> {
         if let Some(target) = recent::latest(&home.sessions(), &cwd)? {
             let saved = listed(&target)?;
-            let cwd = recorded_cwd(&saved)?.unwrap_or(cwd);
-            return Ok((cwd, Self::Existing(target.path, saved), None));
+            // The folder is a selection filter, not a workspace override.
+            return Ok((None, Self::Existing(target.path, saved), None));
         }
         if !interactive {
             return Err(input(format!(
@@ -122,7 +121,7 @@ impl Target {
             .into());
         }
         Ok((
-            cwd,
+            Some(cwd),
             Self::New(None),
             Some("No previous session in this folder; started a new session"),
         ))
@@ -332,6 +331,9 @@ fn lookup(
 pub(super) fn visible_header(binding: &HistoryBinding) -> Option<SessionHeader> {
     let history = binding.open().ok()?;
     let hdr = history.header().ok()?;
+    if let Some(saved) = &hdr.workspace {
+        recorded_cwd(saved).ok()?;
+    }
     (hdr.has_turns || history.name().ok()?.is_some()).then_some(hdr)
 }
 

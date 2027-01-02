@@ -779,7 +779,7 @@ async fn initial_cli_and_stdin_prompts_are_literal() {
     }
 }
 
-async fn paused(home: &IonHome, route: &Route, cwd: &Path, saved_cwd: &Path) -> PathBuf {
+async fn paused(home: &IonHome, route: &Route, cwd: &Path) -> PathBuf {
     let rt = Runtime::builder(
         HttpProvider::new(home.resolve_endpoint(route).unwrap()).unwrap(),
         ModelRef {
@@ -818,10 +818,7 @@ async fn paused(home: &IonHome, route: &Route, cwd: &Path, saved_cwd: &Path) -> 
                 role: Role::User,
                 parts: vec![ContentPart::Text("unfinished fixture".into())],
             },
-            authority: rt
-                .profile()
-                .authority()
-                .with_cwd(saved_cwd.to_str().unwrap()),
+            authority: rt.profile().authority(),
             wall_ms: WallMs(1),
         },
     )
@@ -849,7 +846,9 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
         let home = save(&cli, vec![today, old.clone()]);
         let alias = cli.path().join("alias");
         std::os::unix::fs::symlink(&cwd, &alias).unwrap();
-        let path = paused(&home, &old, &cwd, &alias).await;
+        // Launch through an alias just as a user can with --cwd. The
+        // runtime records its resolved target, not the alias spelling.
+        let path = paused(&home, &old, &alias).await;
         assert_eq!(
             SqliteHistory::open(&path)
                 .unwrap()
@@ -857,7 +856,7 @@ async fn reopen_recovers_with_the_saved_route_and_workspace() {
                 .unwrap()
                 .workspace
                 .as_deref(),
-            alias.to_str()
+            cwd.canonicalize().unwrap().to_str()
         );
         let mut cmd = cli.cmd(["--read-only"]);
         if flag != "/resume" {
@@ -936,7 +935,7 @@ async fn unavailable_paused_route_reopens_passively_and_recovers_after_login() {
             .save_api_key(&old.provider, "old-key".into())
             .await
             .unwrap();
-        let path = paused(&home, &old, &cwd, &cwd).await;
+        let path = paused(&home, &old, &cwd).await;
         let before = SqliteHistory::open(&path).unwrap().head().unwrap().rev;
         store.remove_api_key(&old.provider).await.unwrap();
         let mut tty = Pty::open(cli.cmd(["--read-only", flag]).current_dir(&cwd));
@@ -1271,6 +1270,66 @@ async fn continue_refuses_a_busy_writer_until_explicit_relaunch() {
     let mut tty = Pty::open(&mut cli.cmd(["--continue"]));
     tty.ready().await;
     tty.until_visible("original reply").await;
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
+async fn redirected_workspace_cannot_rehome_a_saved_conversation() {
+    let cli = Cli::new();
+    let home = save(&cli, vec![route("test", "127.0.0.1:1")]);
+    let dir = home.sessions();
+    fs::create_dir_all(&dir).unwrap();
+    let [work, alias, other] = ["work", "alias", "other"].map(|name| cli.path().join(name));
+    fs::create_dir(&work).unwrap();
+    fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&work, &alias).unwrap();
+    let path = seeded(
+        &alias,
+        &dir,
+        "saved",
+        "saved prompt",
+        "saved reply",
+        SystemClock::default(),
+    )
+    .await;
+    let history = SqliteHistory::open(&path).unwrap();
+    let before = history.rev().unwrap();
+    fs::rename(&work, cli.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&other, &work).unwrap();
+
+    let db = path.to_str().unwrap();
+    for (args, reason) in [
+        (
+            ["--session", db, "-p", "wrong project"].as_slice(),
+            "Saved workspace",
+        ),
+        (
+            &["--cwd", "other", "-c", "-p", "wrong project"],
+            "No previous session",
+        ),
+    ] {
+        let out = cli.run(args).await;
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(reason), "{err}");
+        assert_eq!(history.rev().unwrap(), before);
+    }
+    let mut tty = Pty::open(&mut cli.cmd(["--cwd", "other"]));
+    tty.ready().await;
+    tty.send("/resume\r").await;
+    tty.until_visible("Tab scope").await;
+    assert!(!tty.parser.screen().contents().contains("saved prompt"));
+    tty.send("\t").await;
+    tty.until_visible("saved prompt").await;
+    tty.send("\r").await;
+    tty.until_visible("Saved workspace").await;
+    assert_eq!(history.rev().unwrap(), before);
+    tty.send("/quit\r").await;
+    tty.done().await;
+
+    let mut tty = Pty::open(&mut cli.cmd(["--session", db, "--cwd", "other"]));
+    tty.reply_cursor().await;
+    tty.until_visible("saved reply").await;
     tty.send("/quit\r").await;
     tty.done().await;
 }

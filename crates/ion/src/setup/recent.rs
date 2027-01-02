@@ -7,7 +7,6 @@ use catalog::Summary;
 use ion_agent::CancellationToken;
 use ion_harness::SessionTarget;
 use std::{
-    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -93,7 +92,6 @@ impl Scan<'_> {
 }
 
 fn candidates(dir: &Path, cwd: Option<&Path>, scan: Scan<'_>) -> io::Result<Vec<Candidate>> {
-    let cwd = cwd.map(Path::canonicalize).transpose()?;
     let dir = match dir.canonicalize() {
         Ok(dir) => dir,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -101,7 +99,6 @@ fn candidates(dir: &Path, cwd: Option<&Path>, scan: Scan<'_>) -> io::Result<Vec<
     };
     let files = fs::read_dir(&dir)?;
     let mut catalog = Catalog::load(&dir);
-    let mut folders = HashMap::new();
     let mut rows = Vec::new();
     for file in files {
         if scan.cancelled() {
@@ -126,16 +123,12 @@ fn candidates(dir: &Path, cwd: Option<&Path>, scan: Scan<'_>) -> io::Result<Vec<
                 )));
             }
         };
-        if let Some(cwd) = &cwd {
-            let Some(saved) = &summary.workspace else {
-                continue;
-            };
-            if !*folders
-                .entry(saved.clone())
-                .or_insert_with(|| Path::new(saved).canonicalize().as_ref().ok() == Some(cwd))
-            {
-                continue;
-            }
+        // Both the launch/session folder and the recorded one are already
+        // resolved. Following either again could switch projects mid-scan.
+        if let Some(cwd) = cwd
+            && summary.workspace.as_deref().map(Path::new) != Some(cwd)
+        {
+            continue;
         }
         let modified = match summary
             .activity

@@ -548,6 +548,10 @@ An explicit `/model provider/model` still selects a route outside the scope.
 
 Ion runs one conversation per terminal. Finish the turn or stop it with
 `Esc` before switching. Use `/commands` to collect outstanding commands first.
+Ion saves the resolved workspace path. If that path now points elsewhere,
+Ion won't reopen the conversation there automatically. To use a different
+folder deliberately, run `ion --session ID --cwd PATH`.
+
 A successful switch releases the previous journal. If the new session can't
 open, buffered text stays editable instead of running in the wrong workspace.
 

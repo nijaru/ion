@@ -69,9 +69,7 @@ impl Launch {
         tokio::task::spawn_blocking(move || {
             let home = IonHome::resolve()?;
             let (cwd, target, notice) = if cli.continue_session {
-                let (cwd, target, notice) =
-                    Target::recent(&home, workspace(cli.cwd.clone())?, interactive)?;
-                (Some(cwd), target, notice)
+                Target::recent(&home, workspace(cli.cwd.clone())?, interactive)?
             } else {
                 let target = match cli.session.clone() {
                     Some(path) => Target::named(&home, path, cli.recover_turn)?,
@@ -350,11 +348,10 @@ impl Setup {
         let mcp = mcp.cloned();
         let ((rt, docs), target, worktree) = tokio::task::spawn_blocking(move || -> Result<_> {
             let Open { cwd, target } = open;
-            let cwd = match (cwd, target.saved()) {
+            let cwd = match (cwd, target.saved().and_then(|s| s.workspace.as_deref())) {
                 (None, Some(saved)) => reopen::recorded_cwd(saved)?,
-                (cwd, _) => cwd,
+                (cwd, _) => workspace(cwd)?,
             };
-            let cwd = workspace(cwd)?;
             if matches!(target, Target::New(None)) {
                 ion_session::sqlite::create_private_dir_all(&setup.home.sessions())?;
             }
