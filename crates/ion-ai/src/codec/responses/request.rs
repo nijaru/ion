@@ -342,10 +342,12 @@ fn input(
                     replay: meta,
                 } => {
                     let call_id = ids.get(index, id);
-                    if let Some(meta) = meta
-                        .as_ref()
-                        .filter(|_| replay(part, msg.role, &req.model, api) && call_id == id)
-                    {
+                    if let Some(meta) = meta.as_ref().filter(|meta| {
+                        replay(part, msg.role, &req.model, api)
+                            && call_id == id
+                            && serde_json::from_str::<Value>(&meta.arguments)
+                                .is_ok_and(|native| native == *args)
+                    }) {
                         json!({"type":"function_call", "id":meta.id, "call_id":call_id, "name":name, "arguments":meta.arguments, "status":meta.status})
                     } else {
                         json!({"type":"function_call","call_id":call_id,"name":name,"arguments":args.to_string()})

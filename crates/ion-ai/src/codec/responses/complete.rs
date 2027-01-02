@@ -8,27 +8,25 @@ impl ResponsesDecoder {
         let id = field(item, "call_id")?;
         let name = field(item, "name")?;
         let raw = field(item, "arguments")?;
-        if let Some(Slot::Call(call)) = self.slots.get(&i) {
-            call.check_item(item)?;
-            if call.id != id
+        if let Some(Slot::Call(call)) = self.slots.get(&i)
+            && (call.id != id
                 || call.name != name
-                || ((call.args_done || !call.raw.is_empty()) && call.raw != raw)
-            {
-                return Err(protocol("Responses call changed at completion"));
-            }
+                || ((call.args_done || !call.raw.is_empty()) && call.raw != raw))
+        {
+            return Err(protocol("Responses call changed at completion"));
         }
         tool(id, name, args(raw)?)
     }
 
     fn message(&self, i: u64, item: &Value, model: &Option<ModelRef>) -> Option<ResponsesMessage> {
-        let done = self.items.get(&i).filter(|item| item["type"] == "message");
-        let added = match self.slots.get(&i) {
-            Some(Slot::Message { id, phase, .. }) => Some((id, phase)),
-            _ => None,
-        };
-        let get = |key| item[key].as_str().or_else(|| done?.get(key)?.as_str());
-        let id = get("id").or_else(|| added?.0.as_deref())?;
-        let phase = get("phase").or_else(|| added?.1.as_deref());
+        let id = item["id"].as_str().or_else(|| self.known_id(i))?;
+        let phase = item["phase"]
+            .as_str()
+            .or_else(|| self.items.get(&i)?["phase"].as_str())
+            .or_else(|| match self.slots.get(&i) {
+                Some(Slot::Message { phase, .. }) => phase.as_deref(),
+                _ => None,
+            });
         Some(ResponsesMessage {
             scope: None,
             model: model.clone(),
@@ -46,7 +44,7 @@ impl ResponsesDecoder {
     ) -> Result<BTreeMap<u64, &'a Value>, WireError> {
         let mut items = BTreeMap::new();
         match val {
-            Value::Array(out) if !out.is_empty() => {
+            Value::Array(out) => {
                 let mut budget = Budget::default();
                 for (i, item) in out.iter().enumerate() {
                     self.check_item(i as u64, item)?;
@@ -54,16 +52,15 @@ impl ResponsesDecoder {
                     items.insert(i as u64, item);
                 }
             }
-            Value::Null | Value::Array(_) => {
-                // Some gateways send [] after closing individual items. Preserve
-                // their text and signed reasoning, but never infer an omitted call.
-                for (&i, item) in &self.items {
-                    if val.is_null() || item["type"] != "function_call" {
-                        items.insert(i, item);
-                    }
-                }
-            }
+            Value::Null => {}
             _ => return Err(protocol("invalid Responses output array")),
+        }
+        // A sparse terminal snapshot can omit closed text or signed reasoning,
+        // but it cannot authorize an omitted executable call.
+        for (&i, item) in &self.items {
+            if item["type"] != "function_call" {
+                items.entry(i).or_insert(item);
+            }
         }
         if !incomplete {
             for (id, i) in &self.ids {
@@ -134,7 +131,14 @@ impl ResponsesDecoder {
         let mut parts = Vec::new();
         let mut budget = Budget::default();
         let mut ids = HashSet::new();
+        let mut item_ids = HashSet::new();
         for (i, item) in items {
+            let item_id = optional_str(item, "id")?.or_else(|| self.known_id(i));
+            if let Some(id) = item_id
+                && !item_ids.insert(id)
+            {
+                return Err(protocol("duplicate Responses output item ID"));
+            }
             match item["type"].as_str() {
                 Some("function_call") => {
                     let id = field(item, "call_id")?;
@@ -149,25 +153,13 @@ impl ResponsesDecoder {
                     }
                     let mut part = self.call_part(i, item)?;
                     if let Some(prev) = self.items.get(&i)
-                        && (prev["type"] != "function_call"
-                            || (prev.get("id").is_some()
-                                && item.get("id").is_some()
-                                && prev["id"] != item["id"])
-                            || unfinished(prev)
-                            || self.call_part(i, prev)? != part)
+                        && (unfinished(prev) || self.call_part(i, prev)? != part)
                     {
                         return Err(protocol(
                             "Responses completed call disagrees with output_item.done",
                         ));
                     }
                     bound_call(&mut budget, item)?;
-                    let item_id = item["id"]
-                        .as_str()
-                        .or_else(|| self.items.get(&i)?.get("id")?.as_str())
-                        .or_else(|| match self.slots.get(&i) {
-                            Some(Slot::Call(call)) => call.item_id.as_deref(),
-                            _ => None,
-                        });
                     if let ContentPart::ToolCall { replay, .. } = &mut part
                         && let Some(id) = item_id.filter(|id| id.starts_with("fc_"))
                     {
@@ -209,7 +201,7 @@ impl ResponsesDecoder {
                     };
                     if !incomplete
                         && item.is_null()
-                        && let Some(Slot::Reasoning(text)) = self.slots.get(&i)
+                        && let Some(Slot::Reasoning { text, .. }) = self.slots.get(&i)
                         && !text.is_empty()
                     {
                         budget.add(1, text.len())?;
@@ -242,12 +234,27 @@ impl ResponsesDecoder {
                         .filter_map(|v| v["text"].as_str())
                         .collect::<String>();
                     let text = match self.slots.get(&i) {
-                        Some(Slot::Reasoning(streamed)) if text.is_empty() => streamed.clone(),
+                        Some(Slot::Reasoning { text: streamed, .. }) if text.is_empty() => {
+                            streamed.clone()
+                        }
                         _ => text,
                     };
-                    let sig = item["encrypted_content"].as_str().map(|_| OpaqueSig {
+                    let payload = if optional_str(item, "encrypted_content")?.is_some() {
+                        Some(item.clone())
+                    } else if let Some(closed) = self.items.get(&i)
+                        && let Some(id) = item["id"].as_str().filter(|id| !id.is_empty())
+                        && closed["id"] == id
+                        && closed["encrypted_content"].is_string()
+                    {
+                        let mut payload = item.clone();
+                        payload["encrypted_content"] = closed["encrypted_content"].clone();
+                        Some(payload)
+                    } else {
+                        None
+                    };
+                    let sig = payload.map(|payload| OpaqueSig {
                         provider: self.provider.clone(),
-                        payload: item.clone(),
+                        payload,
                     });
                     budget.add(1, text.len())?;
                     if let Some(sig) = &sig {
@@ -269,7 +276,18 @@ impl ResponsesDecoder {
             }
             stop = StopReason::ToolUse;
         }
-        let usage = &val["usage"];
+        let usage = optional_object(val, "usage")?;
+        let usage = if usage.is_null() {
+            None
+        } else {
+            let details = optional_object(usage, "input_tokens_details")?;
+            Some(Usage {
+                input: optional_count(usage, "input_tokens")?.unwrap_or_default(),
+                output: optional_count(usage, "output_tokens")?.unwrap_or_default(),
+                cache_read: optional_count(details, "cached_tokens")?.unwrap_or_default(),
+                cache_write: optional_count(details, "cache_write_tokens")?.unwrap_or_default(),
+            })
+        };
         Ok(Response {
             parts,
             stop,
@@ -279,12 +297,7 @@ impl ResponsesDecoder {
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .and(self.response_id.take()),
-            usage: usage.is_object().then(|| Usage {
-                input: num(&usage["input_tokens"]),
-                output: num(&usage["output_tokens"]),
-                cache_read: num(&usage["input_tokens_details"]["cached_tokens"]),
-                cache_write: num(&usage["input_tokens_details"]["cache_write_tokens"]),
-            }),
+            usage,
         })
     }
 }

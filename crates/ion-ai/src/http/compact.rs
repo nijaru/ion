@@ -86,7 +86,9 @@ impl HttpClient {
             let chunk = match self.timeouts.compact_body {
                 Some(wait) => tokio::time::timeout(wait, response.chunk())
                     .await
-                    .map_err(|_| WireError::Transport("compaction response timed out".into()))?,
+                    .map_err(|_| {
+                        WireError::RequestTimeout("compaction response timed out".into())
+                    })?,
                 None => response.chunk().await,
             };
             let Some(chunk) = chunk.map_err(transport)? else {

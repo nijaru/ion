@@ -62,6 +62,31 @@ fn replays_unsigned_thinking_as_text() {
 }
 
 #[test]
+fn malformed_usage_is_not_an_absent_counter() {
+    for usage in [
+        json!({"input_tokens":-1}),
+        json!({"output_tokens":"1"}),
+        json!({"cache_read_input_tokens":false}),
+        json!({"cache_creation_input_tokens":-1}),
+    ] {
+        let mut dec = AnthropicDecoder::default();
+        let start = |usage: Value| {
+            fixture::event(json!({"type":"message_start","message":{"usage":usage}}))
+        };
+        assert!(matches!(
+            dec.feed(&start(usage.clone())),
+            Err(WireError::Protocol(_))
+        ));
+        let mut dec = AnthropicDecoder::default();
+        dec.feed(&start(json!({"input_tokens":7}))).unwrap();
+        let result = dec.feed(&fixture::event(
+            json!({"type":"message_delta","delta":{},"usage":usage}),
+        ));
+        assert!(matches!(result, Err(WireError::Protocol(_))), "{usage}");
+    }
+}
+
+#[test]
 fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
     let mut req = fixture::request("anthropic");
     let mut dec = AnthropicDecoder::for_model(req.model.provider.clone(), &req.model.model.0);
@@ -91,7 +116,7 @@ fn decodes_blocks_with_parallel_calls_and_cumulative_usage() {
         close(3),
         update(2, json!({"type":"input_json_delta","partial_json":"1}"})),
         close(2),
-        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":8}}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":null,"output_tokens":8}}),
         json!({"type":"message_stop"}),
     ] {
         out.extend(dec.feed(&fixture::event(val)).unwrap());

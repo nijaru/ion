@@ -361,6 +361,8 @@ async fn retry_limits_and_permanent_errors_are_respected() {
             },
             1,
         ),
+        (WireError::RequestTimeout("headers timed out".into()), 1),
+        (WireError::ConnectionRefused("localhost".into()), 4),
         (WireError::Transport("down".into()), 4),
     ] {
         let script = Arc::new(ScriptedProvider::from_streams(

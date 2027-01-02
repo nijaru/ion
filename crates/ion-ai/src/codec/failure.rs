@@ -105,27 +105,32 @@ pub(super) fn provider_error(err: &Value) -> WireError {
         .unwrap_or("provider stream error")
         .to_owned();
     match kind(err) {
-        Some(Kind::Quota) => {
-            WireError::InvalidRequest(format!("provider quota or plan limit: {msg}"))
-        }
-        Some(Kind::Auth) => WireError::Auth(msg),
-        Some(Kind::Stale) => WireError::PreviousResponseNotFound(msg),
-        Some(Kind::Overflow) => WireError::ContextOverflow(msg),
-        Some(kind @ (Kind::Rate | Kind::Transient)) => {
-            let retry_after_ms = retry_delay(err, None)
-                .or_else(|| (kind != Kind::Transient).then(|| advice(&msg)).flatten());
-            if kind != Kind::Transient || retry_after_ms.is_some() {
-                WireError::RateLimit {
-                    retry_after_ms,
-                    msg,
-                }
-            } else {
-                WireError::Transport(msg)
-            }
+        Some(kind) => {
+            let delay = retry_delay(err, None)
+                .or_else(|| (kind == Kind::Rate).then(|| advice(&msg)).flatten());
+            kind.error(msg, delay)
         }
         None if image_unsupported(&msg) => WireError::UnsupportedImage(msg),
         None if overflow(err, &msg) => WireError::ContextOverflow(msg),
         None => WireError::Protocol(msg),
+    }
+}
+
+impl Kind {
+    pub(crate) fn error(self, msg: String, retry_after_ms: Option<u64>) -> WireError {
+        match self {
+            Self::Quota => {
+                WireError::InvalidRequest(format!("provider quota or plan limit: {msg}"))
+            }
+            Self::Auth => WireError::Auth(msg),
+            Self::Stale => WireError::PreviousResponseNotFound(msg),
+            Self::Overflow => WireError::ContextOverflow(msg),
+            Self::Transient if retry_after_ms.is_none() => WireError::Transport(msg),
+            Self::Rate | Self::Transient => WireError::RateLimit {
+                retry_after_ms,
+                msg,
+            },
+        }
     }
 }
 

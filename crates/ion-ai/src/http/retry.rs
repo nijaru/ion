@@ -46,14 +46,8 @@ impl Retries {
                 return send(url, body).await;
             }
             match send(url.clone(), body.clone()).await {
-                Err(err)
-                    if matches!(
-                        err,
-                        WireError::RateLimit { .. }
-                            | WireError::Transport(_)
-                            | WireError::ConnectionRefused(_)
-                    ) =>
-                {
+                // Stream recovery belongs to the caller, not the POST loop.
+                Err(err) if err.is_retryable() && !matches!(err, WireError::TruncatedStream(_)) => {
                     let delay = err
                         .retry_after_ms()
                         .map(Duration::from_millis)

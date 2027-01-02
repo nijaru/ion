@@ -8,6 +8,11 @@ fn malformed_containers_fail_before_any_candidate_is_applied() {
         json!({"candidates":[{"content":{"parts":{}}}]}),
         json!({"candidates":[{"content":{"parts":[{"text":"prefix"}, false]}}]}),
         json!({"candidates":[{"content":{"parts":[{"text":"prefix"}, {"functionCall":42}]}}]}),
+        frame(json!([{"text":"prefix"}, {"text":"x","functionCall":{"name":"read","args":{}}}])),
+        frame(
+            json!([{"text":"prefix"}, {"text":"x","inlineData":{"mimeType":"image/png","data":"AA=="}}]),
+        ),
+        frame(json!([{"text":"prefix"}, {"fileData":{},"executableCode":{}}])),
     ] {
         let mut dec = GeminiDecoder::default();
         let err = dec.feed(&crate::codec::tests::event(val)).unwrap_err();
@@ -18,6 +23,18 @@ fn malformed_containers_fail_before_any_candidate_is_applied() {
 }
 use crate::codec::tests as fixture;
 use crate::{Message, ToolSpec};
+
+#[test]
+fn signature_only_parts_are_not_data_conflicts() {
+    let mut dec = GeminiDecoder::default();
+    dec.feed(&fixture::event(frame(
+        json!([{"thoughtSignature":"signed", "text":null}]),
+    )))
+    .unwrap();
+    assert!(
+        matches!(&dec.parts[0], ContentPart::Reasoning { sig: Some(sig), .. } if sig.payload["thoughtSignature"] == "signed")
+    );
+}
 
 #[test]
 fn only_changed_usage_is_progress() {

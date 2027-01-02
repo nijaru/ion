@@ -114,7 +114,7 @@ impl AnthropicDecoder {
                 optional_object(&val, "message")?;
                 self.started = true;
                 self.budget.bind(&mut self.id, &val["message"], "id")?;
-                self.usage(&val["message"]["usage"]);
+                self.usage(&val["message"])?;
             }
             "content_block_start" => return self.start(&val),
             "content_block_delta" => return self.update(&val),
@@ -137,7 +137,7 @@ impl AnthropicDecoder {
                     });
                 }
                 let prior = self.usage;
-                self.usage(&val["usage"]);
+                self.usage(&val)?;
                 if reason.is_none() && self.usage == prior {
                     return Ok(Frame::Ignored);
                 }
@@ -359,23 +359,26 @@ impl AnthropicDecoder {
         Ok(())
     }
 
-    fn usage(&mut self, val: &Value) {
-        if !val.is_object() {
-            return;
+    fn usage(&mut self, packet: &Value) -> Result<(), WireError> {
+        let val = optional_object(packet, "usage")?;
+        if val.is_null() {
+            return Ok(());
         }
-        let u = self.usage.get_or_insert_with(Usage::default);
-        self.input = val["input_tokens"].as_u64().unwrap_or(self.input);
-        u.output = val["output_tokens"].as_u64().unwrap_or(u.output);
-        u.cache_read = val["cache_read_input_tokens"]
-            .as_u64()
-            .unwrap_or(u.cache_read);
-        u.cache_write = val["cache_creation_input_tokens"]
-            .as_u64()
-            .unwrap_or(u.cache_write);
-        u.input = self
-            .input
-            .saturating_add(u.cache_read)
-            .saturating_add(u.cache_write);
+        let prior = self.usage.unwrap_or_default();
+        let input = optional_count(val, "input_tokens")?.unwrap_or(self.input);
+        let output = optional_count(val, "output_tokens")?.unwrap_or(prior.output);
+        let cache_read =
+            optional_count(val, "cache_read_input_tokens")?.unwrap_or(prior.cache_read);
+        let cache_write =
+            optional_count(val, "cache_creation_input_tokens")?.unwrap_or(prior.cache_write);
+        self.input = input;
+        self.usage = Some(Usage {
+            input: input.saturating_add(cache_read).saturating_add(cache_write),
+            output,
+            cache_read,
+            cache_write,
+        });
+        Ok(())
     }
 }
 

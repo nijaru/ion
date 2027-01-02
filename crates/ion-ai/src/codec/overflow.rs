@@ -57,7 +57,6 @@ pub(crate) fn context_overflow(s: &str) -> bool {
         "maximum allowed input length",
         "longer than the model's context length",
         "longer than the models context length",
-        "exceeds the limit of",
         "exceeds the available context size",
         "greater than the context length",
         "context window exceeds limit",
@@ -77,6 +76,18 @@ pub(crate) fn context_overflow(s: &str) -> bool {
     .any(|p| s.contains(p))
         || s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .any(|word| word == "request_too_large")
+        || s.split_once("exceeds the limit of")
+            .is_some_and(|(subject, _)| {
+                [
+                    "prompt",
+                    "input token",
+                    "input_tokens",
+                    "context length",
+                    "context_length",
+                ]
+                .iter()
+                .any(|p| subject.contains(p))
+            })
         || s.split_once("input token count").is_some_and(|(_, tail)| {
             tail.contains("exceeds the maximum") || tail.contains("exceeds maximum")
         })

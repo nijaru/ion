@@ -94,7 +94,7 @@ async fn compaction_has_its_own_chunk_watchdog() {
         let resp = ::http::Response::new(reqwest::Body::wrap_stream(chunks));
         let result = client.compact_body(resp.into()).await;
         if compact_body.is_some() {
-            assert!(matches!(result, Err(WireError::Transport(_))));
+            assert!(matches!(result, Err(WireError::RequestTimeout(_))));
         } else {
             assert_eq!(result.unwrap(), b"{}");
         }
@@ -128,28 +128,42 @@ fn keyless_plain_http_and_custom_auth_follow_endpoint_policy() {
     }
 }
 
-#[test]
-fn stalled_response_headers_time_out() {
-    let sock = listener();
+#[tokio::test]
+async fn stalled_response_headers_send_exactly_one_post() {
+    let sock = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", sock.local_addr().unwrap());
-    let join = thread::spawn(move || {
-        let (mut conn, _) = sock.accept().unwrap();
-        read_request(&mut conn);
-        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: ")
-            .unwrap();
-        let _ = conn.read(&mut [0]);
-    });
-    let client = HttpClient::with_timeouts(endpoint(&url, WireFormat::Responses), timeouts())
+    let client = HttpClient::with_timeouts(
+        endpoint(&url, WireFormat::Responses),
+        HttpTimeouts {
+            headers: Duration::from_secs(60),
+            ..timeouts()
+        },
+    )
+    .unwrap();
+    let task =
+        tokio::spawn(async move { client.stream(request("openai").into()).await.err().unwrap() });
+    let (conn, _) = tokio::time::timeout(Duration::from_secs(5), sock.accept())
+        .await
         .unwrap()
-        .with_retry(HttpRetryConfig {
-            max_retries: 0,
-            ..HttpRetryConfig::default()
-        });
-    runtime().block_on(async {
-        let err = client.stream(request("openai").into()).await.err().unwrap();
-        assert!(matches!(err, WireError::Transport(s) if s.contains("headers timed out")));
-    });
-    join.join().unwrap();
+        .unwrap();
+    let _conn = tokio::task::spawn_blocking(move || {
+        let mut conn = conn.into_std().unwrap();
+        conn.set_nonblocking(false).unwrap();
+        assert!(read_request(&mut conn).0.starts_with("POST "));
+        conn
+    })
+    .await
+    .unwrap();
+    // Advance only after the server has received the complete request.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    let err = task.await.unwrap();
+    assert_eq!(
+        sock.into_std().unwrap().accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(!err.is_retryable());
+    assert!(matches!(err, WireError::RequestTimeout(s) if s.contains("headers timed out")));
 }
 
 #[test]
@@ -197,7 +211,7 @@ fn stalled_diagnostics_and_comment_only_streams_time_out() {
             .unwrap_err();
         // Tokio may round the deadline up to the next timer tick.
         assert!((40..=41).contains(&start.elapsed().as_millis()));
-        assert!(matches!(err, WireError::Transport(s) if s.contains("without progress")));
+        assert!(matches!(err, WireError::RequestTimeout(s) if s.contains("without progress")));
     });
 }
 
@@ -220,7 +234,7 @@ fn repeated_chat_tool_metadata_does_not_keep_a_stalled_stream_alive() {
         );
         assert!(matches!(rx.next().await.unwrap(), Some(StreamEvent::ToolCallDelta { .. })));
         let err = tokio::time::timeout(Duration::from_secs(1), rx.next()).await.unwrap().unwrap_err();
-        assert!(matches!(err, WireError::Transport(s) if s.contains("without progress")));
+        assert!(matches!(err, WireError::RequestTimeout(s) if s.contains("without progress")));
     });
 }
 
@@ -355,7 +369,7 @@ async fn only_nonempty_chat_details_refresh_idle_without_emitting_text() {
             timeouts().sse_idle,
         );
         if data.is_empty() {
-            assert!(matches!(rx.next().await, Err(WireError::Transport(_))));
+            assert!(matches!(rx.next().await, Err(WireError::RequestTimeout(_))));
         } else {
             assert!(matches!(rx.next().await, Ok(Some(StreamEvent::Done(_)))));
         }

@@ -37,7 +37,10 @@ enum Slot {
         phase: Option<String>,
         text: BTreeMap<u64, MessagePart>,
     },
-    Reasoning(String),
+    Reasoning {
+        id: Option<String>,
+        text: String,
+    },
     Call(Call),
     Other,
 }
@@ -46,7 +49,7 @@ impl Slot {
     fn matches(&self, kind: &str) -> bool {
         match kind {
             "message" => matches!(self, Self::Message { .. }),
-            "reasoning" => matches!(self, Self::Reasoning(_)),
+            "reasoning" => matches!(self, Self::Reasoning { .. }),
             "function_call" => matches!(self, Self::Call(_)),
             _ => matches!(self, Self::Other),
         }
@@ -60,17 +63,6 @@ struct Call {
     raw: String,
     item_id: Option<String>,
     args_done: bool,
-}
-
-impl Call {
-    fn check_item(&self, item: &Value) -> Result<(), WireError> {
-        if let (Some(id), Some(got)) = (&self.item_id, item.get("id"))
-            && got.as_str() != Some(id)
-        {
-            return Err(protocol("Responses item ID changed at completion"));
-        }
-        Ok(())
-    }
 }
 
 fn optional_index(val: &Value, key: &str) -> Result<u64, WireError> {
@@ -182,10 +174,11 @@ impl ResponsesDecoder {
                 self.ensure_open(i)?;
                 self.draft
                     .add(usize::from(!self.slots.contains_key(&i)), s.len())?;
-                let Slot::Reasoning(text) = self
-                    .slots
-                    .entry(i)
-                    .or_insert_with(|| Slot::Reasoning(String::new()))
+                let Slot::Reasoning { text, .. } =
+                    self.slots.entry(i).or_insert_with(|| Slot::Reasoning {
+                        id: None,
+                        text: String::new(),
+                    })
                 else {
                     return Err(protocol("reasoning delta for a different output kind"));
                 };
@@ -234,9 +227,6 @@ impl ResponsesDecoder {
                 complete::bound_item(&mut self.closed, item)?;
                 if item["type"] == "function_call" {
                     self.register(i, field(item, "call_id")?)?;
-                    if let Some(Slot::Call(call)) = self.slots.get(&i) {
-                        call.check_item(item)?;
-                    }
                 }
                 self.items.insert(i, item.clone());
                 return Ok(Frame::Progress(Vec::new()));
@@ -262,7 +252,7 @@ impl ResponsesDecoder {
         self.draft.add(1, 0)?;
         let slot = match field(item, "type")? {
             "message" => {
-                let id = item["id"].as_str();
+                let id = optional_str(item, "id")?;
                 let phase = item["phase"].as_str();
                 self.draft
                     .add(0, id.map_or(0, str::len) + phase.map_or(0, str::len))?;
@@ -292,7 +282,14 @@ impl ResponsesDecoder {
                     args_done: false,
                 })
             }
-            "reasoning" => Slot::Reasoning(String::new()),
+            "reasoning" => {
+                let id = optional_str(item, "id")?;
+                self.draft.metadata(id.map_or(0, str::len))?;
+                Slot::Reasoning {
+                    id: id.map(str::to_owned),
+                    text: String::new(),
+                }
+            }
             _ => Slot::Other,
         };
         let events = match &slot {
@@ -317,7 +314,22 @@ impl ResponsesDecoder {
         {
             return Err(protocol("Responses output changed kind"));
         }
+        if let Some(id) = self.known_id(i)
+            && let Some(got) = item.get("id")
+            && got.as_str() != Some(id)
+        {
+            return Err(protocol("Responses item ID changed at completion"));
+        }
         Ok(())
+    }
+
+    fn known_id(&self, i: u64) -> Option<&str> {
+        let added = match self.slots.get(&i) {
+            Some(Slot::Message { id, .. } | Slot::Reasoning { id, .. }) => id.as_deref(),
+            Some(Slot::Call(call)) => call.item_id.as_deref(),
+            _ => None,
+        };
+        added.or_else(|| self.items.get(&i)?["id"].as_str())
     }
 
     fn register(&mut self, i: u64, id: &str) -> Result<(), WireError> {

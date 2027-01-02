@@ -326,6 +326,19 @@ fn completed_items_round_trip_only_for_their_source_route() {
         assert_eq!(items[4]["status"], "completed");
     }
     {
+        let mut edited = req.clone();
+        let ContentPart::ToolCall { args, .. } = &mut edited.messages.last_mut().unwrap().parts[3]
+        else {
+            panic!()
+        };
+        *args = json!({"path":"edited"});
+        let body = encode_request(&edited).unwrap();
+        assert_eq!(
+            body["input"][3],
+            json!({"type":"function_call","call_id":"call_a","name":"read","arguments":r#"{"path":"edited"}"#})
+        );
+    }
+    {
         let mut changed = req.clone();
         changed.messages.push(Message {
             role: Role::Tool,
@@ -844,6 +857,83 @@ fn a_responses_slot_cannot_turn_into_a_tool_call() {
 }
 
 #[test]
+fn message_and_reasoning_ids_must_agree_across_snapshots() {
+    for kind in ["message", "reasoning"] {
+        for stage in ["added", "done"] {
+            let mut dec = ResponsesDecoder::default();
+            dec.feed(&fixture::event(
+                json!({"type":format!("response.output_item.{stage}"),
+                "output_index":0,"item":{"type":kind,"id":"first"}}),
+            ))
+            .unwrap();
+            let err = dec
+                .feed(&fixture::event(json!({"type":"response.completed",
+                "response":{"output":[{"type":kind,"id":"second"}]}})))
+                .unwrap_err();
+            assert!(matches!(err, WireError::Protocol(_)));
+        }
+    }
+}
+
+#[test]
+fn terminal_snapshot_cannot_move_a_closed_item_to_another_index() {
+    let mut dec = ResponsesDecoder::default();
+    let item = json!({"type":"reasoning","id":"rs_1"});
+    dec.feed(&fixture::event(
+        json!({"type":"response.output_item.done","output_index":1,"item":item}),
+    ))
+    .unwrap();
+    let result = dec.feed(&fixture::event(
+        json!({"type":"response.completed","response":{"output":[item]}}),
+    ));
+    assert!(matches!(result, Err(WireError::Protocol(_))));
+}
+
+#[test]
+fn terminal_reasoning_keeps_signed_content_from_the_same_closed_item() {
+    let mut dec = ResponsesDecoder::default();
+    dec.feed(&fixture::event(
+        json!({"type":"response.output_item.done","output_index":0,
+        "item":{"type":"reasoning","id":"rs_1","encrypted_content":"opaque"}}),
+    ))
+    .unwrap();
+    let out = dec
+        .feed(&fixture::event(
+            json!({"type":"response.completed","response":{"output":[
+                {"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"final"}]}
+            ]}}),
+        ))
+        .unwrap();
+    let resp = fixture::done(out);
+    let ContentPart::Reasoning {
+        text,
+        sig: Some(sig),
+        ..
+    } = &resp.parts[0]
+    else {
+        panic!()
+    };
+    assert_eq!(text, "final");
+    assert_eq!(sig.payload["encrypted_content"], "opaque");
+    assert_eq!(sig.payload["summary"][0]["text"], "final");
+}
+
+#[test]
+fn terminal_usage_rejects_malformed_counters() {
+    for usage in [
+        json!({"input_tokens":-1}),
+        json!({"output_tokens":"1"}),
+        json!({"input_tokens_details":{"cached_tokens":false}}),
+        json!({"input_tokens_details":{"cache_write_tokens":-1}}),
+    ] {
+        let result = ResponsesDecoder::default().feed(&fixture::event(json!({
+            "type":"response.completed","response":{"usage":usage}
+        })));
+        assert!(matches!(result, Err(WireError::Protocol(_))), "{usage}");
+    }
+}
+
+#[test]
 fn empty_terminal_snapshot_keeps_closed_messages_but_cannot_infer_calls() {
     for item in [
         json!({"type":"message","content":[{"type":"output_text","text":"answer"}]}),
@@ -869,19 +959,25 @@ fn empty_terminal_snapshot_keeps_closed_messages_but_cannot_infer_calls() {
 }
 
 #[test]
-fn malformed_terminal_output_cannot_authorize_a_closed_call() {
-    let mut dec = ResponsesDecoder::default();
-    dec.feed(&fixture::event(json!({
-        "type":"response.output_item.done","output_index":0,
-        "item":{"type":"function_call","call_id":"a","name":"run","arguments":"{}"}
-    })))
-    .unwrap();
-    assert!(matches!(
+fn malformed_or_missing_terminal_output_cannot_authorize_a_closed_call() {
+    for response in [json!({"output":{}}), json!({})] {
+        let mut dec = ResponsesDecoder::default();
         dec.feed(&fixture::event(json!({
-            "type":"response.completed","response":{"output":{}}
-        }))),
-        Err(WireError::Protocol(_))
-    ));
+            "type":"response.output_item.done","output_index":0,
+            "item":{"type":"function_call","call_id":"a","name":"run","arguments":"{}"}
+        })))
+        .unwrap();
+        let err = dec
+            .feed(&fixture::event(json!({
+                "type":"response.completed","response":response
+            })))
+            .unwrap_err();
+        if response.get("output").is_none() {
+            assert!(matches!(err, WireError::TruncatedStream(_)));
+        } else {
+            assert!(matches!(err, WireError::Protocol(_)));
+        }
+    }
 }
 
 #[test]

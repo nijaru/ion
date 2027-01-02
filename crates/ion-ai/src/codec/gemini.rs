@@ -342,6 +342,26 @@ impl GeminiDecoder {
 mod tests;
 
 fn validate_part(part: &Value) -> Result<(), WireError> {
+    // Part.data is a union. Thought flags and signatures are independent metadata.
+    let variants = [
+        "text",
+        "inlineData",
+        "fileData",
+        "functionCall",
+        "functionResponse",
+        "toolCall",
+        "toolResponse",
+        "executableCode",
+        "codeExecutionResult",
+    ];
+    if variants
+        .into_iter()
+        .filter(|key| !part[*key].is_null())
+        .count()
+        > 1
+    {
+        return Err(protocol("multiple Gemini Part data variants"));
+    }
     let call = optional_object(part, "functionCall")?;
     let image = optional_object(part, "inlineData")?;
     if !image.is_null() {

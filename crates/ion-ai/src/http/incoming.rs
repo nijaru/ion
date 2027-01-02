@@ -196,5 +196,5 @@ fn frame_limit() -> WireError {
 }
 
 fn idle_timeout() -> WireError {
-    WireError::Transport("provider SSE stream timed out without progress".into())
+    WireError::RequestTimeout("provider SSE stream timed out without progress".into())
 }

@@ -258,7 +258,7 @@ impl HttpClient {
 
         let resp = tokio::time::timeout(self.timeouts.headers, req.send())
             .await
-            .map_err(|_| WireError::Transport("provider response headers timed out".into()))?
+            .map_err(|_| WireError::RequestTimeout("provider response headers timed out".into()))?
             .map_err(|err| secrets.error(transport(err)))?;
         if let Some(source) = &self.quota
             && (resp.status().is_success() || resp.status().as_u16() == 429)
@@ -300,6 +300,8 @@ fn transport(err: reqwest::Error) -> WireError {
             }
             cause = e.source();
         }
+    } else if err.is_timeout() {
+        return WireError::RequestTimeout(format_transport_error(err));
     }
     WireError::Transport(format_transport_error(err))
 }

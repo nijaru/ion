@@ -147,6 +147,7 @@ impl Secrets {
             | WireError::TruncatedStream(msg)
             | WireError::Protocol(msg)
             | WireError::Codec(msg)
+            | WireError::RequestTimeout(msg)
             | WireError::Transport(msg) => msg,
         };
         *msg = self.diagnostic(msg);
@@ -236,7 +237,7 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
         .or_else(|| val["message"].as_str());
     let text = parsed.unwrap_or(&raw);
     let retry = retry_delay(&val, retry_delay(err, retry)).or_else(|| {
-        (status.as_u16() == 429 || status.as_u16() == 529)
+        (matches!(status.as_u16(), 429 | 529) || kind == Some(Kind::Rate))
             .then(|| crate::codec::failure::advice(text))
             .flatten()
     });
@@ -271,12 +272,10 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
     match status.as_u16() {
         401 => WireError::Unauthorized(msg),
         403 => WireError::Auth(msg),
-        _ if kind == Some(Kind::Auth) => WireError::Auth(msg),
-        _ if kind == Some(Kind::Quota) => {
-            WireError::InvalidRequest(format!("provider quota or plan limit: {msg}"))
-        }
-        _ if kind == Some(Kind::Stale) => WireError::PreviousResponseNotFound(msg),
-        _ if kind == Some(Kind::Overflow) => WireError::ContextOverflow(msg),
+        _ if let Some(kind) = kind => match (kind, hint) {
+            (Kind::Rate | Kind::Transient, Some(false)) => WireError::InvalidRequest(msg),
+            _ => kind.error(msg, retry),
+        },
         400 | 415 | 422 | 500 | 501 if unsupported => WireError::UnsupportedImage(msg),
         400 | 413 | 422 | 500
             if overflow
@@ -287,18 +286,17 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
             WireError::ContextOverflow(msg)
         }
         400 | 404 | 405 | 413 | 422 => WireError::InvalidRequest(msg),
-        429 if kind.is_none()
-            && [
-                "insufficient_quota",
-                "billing",
-                "quota exceeded",
-                "out of budget",
-                "usage_limit_reached",
-                "gousagelimiterror",
-                "freeusagelimiterror",
-            ]
-            .iter()
-            .any(|p| raw.contains(p)) =>
+        429 if [
+            "insufficient_quota",
+            "billing",
+            "quota exceeded",
+            "out of budget",
+            "usage_limit_reached",
+            "gousagelimiterror",
+            "freeusagelimiterror",
+        ]
+        .iter()
+        .any(|p| raw.contains(p)) =>
         {
             WireError::InvalidRequest(msg)
         }
@@ -322,20 +320,9 @@ pub(super) async fn status(mut resp: Response, secrets: &Secrets, wait: Duration
             }
         }
         code if crate::codec::failure::is_transient_status(u64::from(code)) => {
-            transient(msg, retry)
+            Kind::Transient.error(msg, retry)
         }
-        _ if hint == Some(true) => transient(msg, retry),
+        _ if hint == Some(true) => Kind::Transient.error(msg, retry),
         _ => WireError::InvalidRequest(msg),
-    }
-}
-
-fn transient(msg: String, retry_after_ms: Option<u64>) -> WireError {
-    if retry_after_ms.is_some() {
-        WireError::RateLimit {
-            retry_after_ms,
-            msg,
-        }
-    } else {
-        WireError::Transport(msg)
     }
 }

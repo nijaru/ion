@@ -223,10 +223,6 @@ fn optional_count(val: &Value, key: &str) -> Result<Option<u64>, WireError> {
     }
 }
 
-fn num(val: &Value) -> u64 {
-    val.as_u64().unwrap_or_default()
-}
-
 fn field<'a>(val: &'a Value, key: &str) -> Result<&'a str, WireError> {
     val[key]
         .as_str()

@@ -502,6 +502,9 @@ pub enum WireError {
     Codec(String),
     #[error("{0} refused the connection.")]
     ConnectionRefused(String),
+    /// The provider may already have accepted the POST. Do not resend it.
+    #[error("{0} (request may have been accepted)")]
+    RequestTimeout(String),
     #[error("transport error: {0}")]
     Transport(String),
 }
