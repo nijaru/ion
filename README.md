@@ -821,7 +821,10 @@ every invocation, including resumes. Use separate worktrees
 for concurrent edits. Stopping the parent stops its workers but won't undo
 changes. If a report is incomplete, check the files before retrying.
 
-Workers can only select configured routes. Resume can't transfer worker
+Workers can only select configured routes. Switching models refreshes the
+selected connection for workers that share it. Use `/reload` to apply edits
+to independent worker connections or add new worker routes.
+Resume can't transfer worker
 history to another recipient; use a fresh worker for a different destination.
 The main agent can list configured routes and thinking levels with
 `subagent(action: "models")`. It can change a live worker’s effort with

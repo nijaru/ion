@@ -95,12 +95,16 @@ impl ToolScope {
         Arc::make_mut(&mut self.current.cfg).set_acp_effort(id, effort);
     }
 
-    pub fn switch_model(&self, mut cfg: Config, models: SearchModels) -> Resources {
-        // Neither the tool selection nor the live summarizer changes on model selection.
-        cfg.default_tools
-            .clone_from(&self.current.cfg.default_tools);
-        self.observe(&cfg, None);
-        cfg.search.clone_from(&self.current.cfg.search);
+    pub fn switch_model(
+        &self,
+        disk: Config,
+        model: &ion_ai::ModelRef,
+        models: SearchModels,
+    ) -> Resources {
+        // Scrub every observed credential, even for routes we don't accept.
+        self.observe(&disk, None);
+        let mut cfg = (*self.current.cfg).clone();
+        cfg.select_connection(&disk, model);
         let mut next = self.prepare(cfg, models, None);
         next.summary = self.current.summary.clone();
         next
@@ -182,6 +186,45 @@ mod tests {
     use ion_agent::Tool;
 
     #[test]
+    fn selecting_a_connection_does_not_import_new_or_regrouped_worker_routes() {
+        let mut cfg = Config::default();
+        let lead = Route::new("local", "lead", "http://localhost:8000");
+        let worker = Route::new("local", "worker", "http://localhost:8001");
+        cfg.update_route(lead.clone());
+        cfg.update_route(worker.clone());
+        let mut disk = cfg.clone();
+        disk.update_route(lead.for_model("worker", None));
+        disk.update_route(lead.for_model("new", None));
+        cfg.select_connection(&disk, &crate::routes::model_ref(&lead));
+        assert_eq!(cfg.route("local", "worker"), Some(worker));
+        assert!(cfg.route("local", "new").is_none());
+    }
+
+    #[test]
+    fn switching_owner_never_keeps_both_peer_and_native_bindings() {
+        let mut native = Config::default();
+        let route = Route::new("lab", "model", "http://localhost:8000");
+        let model = crate::routes::model_ref(&route);
+        native.update_route(route);
+        let mut peer = Config::default();
+        peer.acp.push(crate::config::AcpProvider {
+            id: "lab".into(),
+            command: vec!["unused".into()],
+            models_command: None,
+            tool_bridge: false,
+        });
+        peer.set_acp_effort("lab/model", Some(ion_ai::Effort::High));
+        let mut accepted = native.clone();
+        accepted.select_connection(&peer, &model);
+        assert!(accepted.providers.is_empty());
+        assert_eq!(accepted.acp, peer.acp);
+        assert_eq!(accepted.acp_effort("lab/model"), Some(ion_ai::Effort::High));
+        accepted.select_connection(&native, &model);
+        assert_eq!(accepted.providers, native.providers);
+        assert!(accepted.acp.is_empty() && accepted.acp_preferences.is_empty());
+    }
+
+    #[test]
     fn exclusions_survive_rejected_changes_and_task_switches_without_rekeying_live_tools() {
         let env = ChildEnv::new(vec![], vec!["FIRST_CRED".into()]);
         let bash = BashTool::with_env(Default::default(), env.clone());
@@ -197,8 +240,9 @@ mod tests {
         let mut route = Route::new("local", "model", "http://127.0.0.1:1");
         route.api_key_env = Some("next_cred".into());
         let mut cfg = Config::default();
+        let model = crate::routes::model_ref(&route);
         cfg.update_route(route);
-        let next = b.switch_model(cfg, Default::default());
+        let next = b.switch_model(cfg, &model, Default::default());
         assert!(!next.env.same_binding(&a.current().env));
         assert!(b.finish(next, false).is_none());
 

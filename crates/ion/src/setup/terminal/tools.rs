@@ -275,7 +275,7 @@ impl Host<'_> {
         model: &ion_ai::ModelRef,
         search: ion_harness::SearchModels,
     ) -> Result<(ToolUpdate, Resources), RuntimeError> {
-        let next = self.scope.borrow().switch_model(cfg, search);
+        let next = self.scope.borrow().switch_model(cfg, model, search);
         let mut setup = self.setup.clone();
         setup.model = model.clone();
         let subagents = session.catalog().active().spec("subagent").is_some();

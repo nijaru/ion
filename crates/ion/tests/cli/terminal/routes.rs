@@ -2449,6 +2449,58 @@ async fn enabling_subagents_does_not_reload_routes_from_disk() {
 }
 
 #[tokio::test]
+async fn switching_models_keeps_independent_worker_connections_until_reload() {
+    let (lead, accepted, edited) = (listen().await, listen().await, listen().await);
+    let cli = Cli::new();
+    let addr = lead.local_addr().unwrap();
+    let save_worker = |worker| {
+        save(
+            &cli,
+            vec![
+                route("first", addr),
+                route("second", addr),
+                route("worker", worker),
+            ],
+        )
+    };
+    save_worker(accepted.local_addr().unwrap());
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--tools", "+subagent"]));
+    tty.ready().await;
+    save_worker(edited.local_addr().unwrap());
+    tty.send("/model local/second\r").await;
+    tty.until_visible("Model: local/second").await;
+    for (expected, unexpected, tag) in [
+        (&accepted, &edited, "before"),
+        (&edited, &accepted, "after"),
+    ] {
+        tty.send(&format!("delegate {tag}\r")).await;
+        let parent = extensions::call(
+            &lead,
+            "subagent",
+            json!({"prompt":tag,"model":"local/worker"}),
+        )
+        .await;
+        assert_eq!(parent["model"], "second");
+        let (mut conn, req) = tokio::select! {
+            req = request(expected) => req,
+            _ = request(unexpected) => panic!("wrong worker connection {tag} reload"),
+        };
+        assert_eq!(req["model"], "worker");
+        say(&mut conn, "worker done").await;
+        let (mut conn, _) = request(&lead).await;
+        let done = format!("completed {tag}");
+        say(&mut conn, &done).await;
+        tty.until_visible(&done).await;
+        if tag == "before" {
+            tty.send("/reload\r").await;
+            tty.until_visible("Reloaded configuration").await;
+        }
+    }
+    tty.send("/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn endpoint_only_reload_changes_the_explicit_subagent_route() {
     let old = listen().await;
     let new = listen().await;

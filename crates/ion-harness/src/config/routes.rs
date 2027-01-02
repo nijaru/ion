@@ -225,6 +225,50 @@ impl Config {
         self.update_route(route);
     }
 
+    /// Refresh only the selected connection. A worker follows a shared
+    /// endpoint move only if it belonged to this connection on both sides.
+    /// Merely moving an independent worker into the group isn't consent.
+    pub(crate) fn select_connection(&mut self, disk: &Config, model: &ion_ai::ModelRef) {
+        let (provider, name) = (&model.provider.0, &model.model.0);
+        // A provider ID cannot belong to both a peer and a native connection.
+        if let Some(old) = self
+            .acp
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(provider))
+        {
+            self.disable_acp(&old.id.clone());
+        }
+        if let Some(peer) = disk.acp.iter().find(|p| p.id == *provider) {
+            self.providers
+                .retain(|p| !p.id.eq_ignore_ascii_case(provider));
+            self.acp.push(peer.clone());
+            self.acp_preferences.extend(
+                disk.acp_preferences
+                    .iter()
+                    .filter(|p| {
+                        p.model
+                            .split_once('/')
+                            .is_some_and(|(id, _)| id == provider)
+                    })
+                    .cloned(),
+            );
+            return;
+        }
+        let Some((selected, _)) = disk.saved(provider, name) else {
+            return;
+        };
+        let siblings: HashSet<_> = self
+            .saved(provider, name)
+            .into_iter()
+            .flat_map(|(old, _)| old.models.iter().map(|m| m.id.clone()))
+            .collect();
+        for entry in &selected.models {
+            if entry.id == *name || siblings.contains(&entry.id) {
+                self.update_route(selected.resolve(entry));
+            }
+        }
+    }
+
     pub fn update_route(&mut self, route: Route) {
         let model = SavedModel {
             id: route.model.clone(),
