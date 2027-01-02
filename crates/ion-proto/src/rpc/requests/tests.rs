@@ -9,9 +9,44 @@ use tokio::io::BufReader;
 async fn drain_yields_before_exhausting_ready_input() {
     let input = b"{}\n".repeat(128);
     let mut reader = input.as_slice();
-    assert!(futures_util::poll!(Box::pin(eof(&mut reader))).is_pending());
+    let mut line = Line::default();
+    assert!(futures_util::poll!(Box::pin(eof(&mut reader, &mut line))).is_pending());
     assert!(!reader.is_empty() && reader.len() < input.len());
-    eof(&mut reader).await.unwrap();
+    eof(&mut reader, &mut line).await.unwrap();
+}
+
+#[tokio::test]
+async fn drain_preserves_partial_frame_while_waiting_for_reply_capacity() {
+    use tokio::io::{AsyncWriteExt, duplex};
+    let rt = Runtime::builder(
+        ScriptedProvider::default(),
+        ModelRef {
+            provider: ProviderId("test".into()),
+            model: ModelId("test".into()),
+        },
+    )
+    .build()
+    .unwrap();
+    let session = rt.open_memory().await.unwrap();
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(Vec::new()).unwrap();
+    let (mut input, peer) = duplex(256);
+    input
+        .write_all(b"{}\n{\"cmd\":\"close\",\"mode\":\"drain\"}\n{")
+        .await
+        .unwrap();
+    let mut reader = BufReader::new(peer);
+    let mut cmd = Box::pin(commands(&session, &mut reader, &tx));
+    assert!(futures_util::poll!(&mut cmd).is_pending());
+    rx.recv().await.unwrap();
+    let End::Close { mut line, .. } = cmd.await.unwrap() else {
+        panic!("expected drain")
+    };
+    input.shutdown().await.unwrap();
+    assert!(
+        matches!(eof(&mut reader, &mut line).await, Err(ProtoError::Io(err)) if err.kind() == io::ErrorKind::UnexpectedEof)
+    );
+    session.close().await.unwrap();
 }
 
 #[test]

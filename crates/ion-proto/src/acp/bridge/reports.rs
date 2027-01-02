@@ -93,13 +93,7 @@ impl Report<'_> {
         let input = self.input?;
         let args = input.get("arguments").unwrap_or(input);
         let fields = args.as_object()?;
-        // An explicit MCP name from another server rules out an Ion echo,
-        // even if the ACP kind and arguments happen to agree.
-        if matches!(self.identity, Identity::Foreign)
-            || ["server", "serverName", "server_name"]
-                .iter()
-                .any(|field| input.get(field).is_some_and(|server| server != "ion"))
-        {
+        if matches!(self.identity, Identity::Foreign) {
             return None;
         }
         let named = match (input.get("arguments"), input["name"].as_str()) {
@@ -182,7 +176,21 @@ impl Reports {
                     _ => {}
                 }
             }
-            report.input = ev.input.or(report.input);
+            if let Some(input) = ev.input {
+                // A later rawInput may contain only the arguments, dropping the
+                // original server or qualified name. Never forget that evidence.
+                if ["server", "serverName", "server_name"]
+                    .iter()
+                    .any(|field| input.get(field).is_some_and(|server| server != "ion"))
+                    || input["name"].as_str().is_some_and(|name| {
+                        matches!(title_identity(name), Identity::Foreign)
+                            || (input.get("arguments").is_some() && ion_name(name).is_none())
+                    })
+                {
+                    report.identity = Identity::Foreign;
+                }
+                report.input = Some(input);
+            }
             match ev.phase {
                 ToolPhase::Completed => report.success = Some(true),
                 ToolPhase::Failed => report.success = Some(false),

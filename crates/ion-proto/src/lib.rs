@@ -17,6 +17,8 @@ pub enum ProtoError {
     Runtime(#[from] ion_agent::RuntimeError),
     #[error("{0}")]
     InvalidRequest(&'static str),
+    #[error("session not found")]
+    SessionNotFound,
     #[error("frame exceeds the byte limit")]
     FrameTooLarge,
     #[error("ACP peer error {code}: {message}")]
@@ -39,6 +41,33 @@ pub enum ProtoError {
         primary: Box<Self>,
         cleanup: Box<Self>,
     },
+}
+
+fn validate_images<'a>(
+    images: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<(), &'static str> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ion_ai::ImageData;
+    let mut room = ImageData::PROMPT_BYTES;
+    for (mime, data) in images {
+        if !matches!(
+            mime,
+            ImageData::PNG | ImageData::JPEG | ImageData::GIF | ImageData::WEBP
+        ) {
+            return Err("unsupported image media type");
+        }
+        if data.len() > room.div_ceil(3) * 4 {
+            return Err("image exceeds 2 MiB total");
+        }
+        if data.is_empty() {
+            return Err("empty image data");
+        }
+        let bytes = STANDARD.decode(data).map_err(|_| "invalid image base64")?;
+        room = room
+            .checked_sub(bytes.len())
+            .ok_or("image exceeds 2 MiB total")?;
+    }
+    Ok(())
 }
 
 fn disconnected(out: Result<(), ProtoError>) -> Result<(), ProtoError> {

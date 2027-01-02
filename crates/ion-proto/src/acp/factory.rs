@@ -301,11 +301,14 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn pin(dir: &Path, cwd: &Path) -> io::Result<[Identity; 2]> {
-    let meta = fs::symlink_metadata(dir)?;
+fn pin(dir: &Path, cwd: &Path) -> Result<[Identity; 2], ProtoError> {
+    let meta = fs::symlink_metadata(dir).map_err(|err| match err.kind() {
+        io::ErrorKind::NotFound => ProtoError::SessionNotFound,
+        _ => err.into(),
+    })?;
     let before = identity(&meta);
     if !meta.is_dir() {
-        return Err(io::Error::other("invalid saved session directory"));
+        return Err(io::Error::other("invalid saved session directory").into());
     }
     let path = dir.join("cwd");
     let binding = identity(&fs::symlink_metadata(&path)?);
@@ -314,7 +317,7 @@ fn pin(dir: &Path, cwd: &Path) -> io::Result<[Identity; 2]> {
         || identity(&fs::symlink_metadata(dir)?) != before
         || identity(&fs::symlink_metadata(path)?) != binding
     {
-        return Err(io::Error::other("saved session binding changed"));
+        return Err(io::Error::other("saved session binding changed").into());
     }
     Ok([before, binding])
 }

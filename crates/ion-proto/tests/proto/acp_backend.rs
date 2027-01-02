@@ -137,6 +137,55 @@ async fn unfinished_peer_tool_keeps_its_outcome_inside_the_observation_limit() {
 }
 
 #[tokio::test]
+async fn progress_titles_preserve_full_facts_and_initial_terminal_content_is_recorded() {
+    let (backend, mut peers) = backend("a");
+    let session = RuntimeBuilder::new(backend, route("one"))
+        .build()
+        .unwrap()
+        .open_memory()
+        .await
+        .unwrap();
+    let run = session.submit(user("check")).await.unwrap();
+    let mut peer = peers.fresh().await;
+    let prompt = request(&mut peer, "session/prompt").await;
+    let command = "x".repeat(1500);
+    update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"run","kind":"execute","rawInput":{"command":command}})).await;
+    update(&mut peer, json!({"sessionUpdate":"tool_call_update","toolCallId":"t","title":"running","status":"in_progress"})).await;
+    update(&mut peer, json!({"sessionUpdate":"tool_call_update","toolCallId":"t","title":"done","kind":"execute","status":"completed"})).await;
+    update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"initial","title":"done","status":"completed","rawOutput":"fallback","content":[
+        {"type":"content","content":{"type":"text","text":"first"}},
+        {"type":"content","content":{"type":"text","text":"second"}}
+    ]})).await;
+    reply(&mut peer, &prompt["id"], json!({"stopReason":"end_turn"})).await;
+    wait(&run).await;
+    let mut replay = session.replay(Seq(0)).await.unwrap();
+    let mut ids = Vec::new();
+    while let Some(record) = replay.next().await.unwrap() {
+        if let Entry::AgentProgress {
+            update:
+                AgentUpdate::Tool {
+                    id,
+                    facts,
+                    output,
+                    status: Some(_),
+                    ..
+                },
+            ..
+        } = record.entry
+        {
+            if id == "t" {
+                assert_eq!(facts.as_deref(), Some(&ToolFacts::Command(command.clone())));
+            } else {
+                assert_eq!(output, "first\nsecond");
+            }
+            ids.push(id);
+        }
+    }
+    assert_eq!(ids, ["t", "initial"]);
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn oversized_terminal_output_preserves_failed_call_and_full_command() {
     let (backend, mut peers) = backend("a");
     let session = RuntimeBuilder::new(backend, route("one"))

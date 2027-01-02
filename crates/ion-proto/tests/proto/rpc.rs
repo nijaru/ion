@@ -7,6 +7,31 @@ use ion_session::{Entry, Journal, Seq, SessionId, SqliteJournal, TurnOutcome};
 use super::*;
 
 #[tokio::test]
+async fn invalid_images_are_rejected_before_admission() {
+    let rt = Runtime::builder(ScriptedProvider::default(), model())
+        .build()
+        .unwrap();
+    let (mut client, task) = rpc(rt.open_memory().await.unwrap(), 4096);
+    for (cmd, mime, data) in [
+        ("submit", "image/png", "!".into()),
+        ("steer", "image/svg+xml", "AA==".into()),
+        ("follow_up", "text/plain", "AA==".into()),
+        (
+            "submit",
+            "image/png",
+            "AAAA".repeat(ion_ai::ImageData::PROMPT_BYTES / 3 + 1),
+        ),
+    ] {
+        client.send(json!({"id":"bad", "cmd":cmd, "text":"x", "turn":1, "images":[{"media_type":mime,"data_b64":data}]})).await;
+        assert_eq!(client.reply("bad").await["code"], "invalid_request");
+    }
+    client.send(json!({"id":"status","cmd":"status"})).await;
+    assert_eq!(client.reply("status").await["rev"], 0);
+    client.eof().await;
+    joined(task).await;
+}
+
+#[tokio::test]
 async fn status_reports_session_metadata_and_name_changes_survive_reopen() {
     let dir = Dir::new();
     let path = dir.0.join("journal.db");

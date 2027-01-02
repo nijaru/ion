@@ -198,6 +198,21 @@ async fn image_capability_matches_the_factory_policy() {
             enabled
         );
         let id = create(&mut client, &dir).await;
+        if enabled {
+            for (mime, data) in [
+                ("image/png", "!".into()),
+                ("text/plain", "AA==".into()),
+                ("image/svg+xml", "AA==".into()),
+                (
+                    "image/png",
+                    "AAAA".repeat(ion_ai::ImageData::PROMPT_BYTES / 3 + 1),
+                ),
+            ] {
+                client.send(req("bad", "session/prompt", json!({"sessionId":id,"prompt":[{"type":"image","data":data,"mimeType":mime}]}))).await;
+                assert_eq!(client.reply("bad").await["error"]["code"], -32602);
+            }
+            assert!(script.requests().is_empty());
+        }
         client
             .send(req(
                 "img",

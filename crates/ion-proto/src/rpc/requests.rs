@@ -44,6 +44,17 @@ fn decode(buf: &[u8]) -> Result<Request, (Option<String>, ProtoError)> {
     if req.id.as_ref().is_some_and(|id| id.len() > MAX_ID_BYTES) {
         return Err((None, ProtoError::InvalidRequest("request id too long")));
     }
+    if let Command::Submit { images, .. }
+    | Command::Steer { images, .. }
+    | Command::FollowUp { images, .. } = &req.cmd
+        && let Err(msg) = crate::validate_images(
+            images
+                .iter()
+                .map(|img| (img.media_type.as_str(), img.data_b64.as_str())),
+        )
+    {
+        return Err((req.id, ProtoError::InvalidRequest(msg)));
+    }
     Ok(req)
 }
 
@@ -113,7 +124,7 @@ pub(super) async fn commands(
                     Command::Close { mode } => {
                         let mode = mode.unwrap_or_default();
                         if mode == CloseMode::Drain {
-                            let mut lost = std::pin::pin!(eof(reader));
+                            let mut lost = std::pin::pin!(eof(reader, &mut line));
                             while !in_flight.is_empty() {
                                 tokio::select! {
                                     biased;
@@ -131,7 +142,7 @@ pub(super) async fn commands(
                         }
                         // Stop-and-join must not wait for requests that need
                         // that stop to complete. Only reply waits are dropped.
-                        return Ok(End::Close { id, mode });
+                        return Ok(End::Close { id, mode, line });
                     }
                     cmd => {
                         let tx = tx.clone();

@@ -226,6 +226,7 @@ impl Server {
         }
         let (cwd, opened) = match self.factory.load(&id, cwd).await {
             Ok(session) => session,
+            Err(ProtoError::SessionNotFound) => return Ok(Err(Fault::session_not_found())),
             Err(ProtoError::InvalidRequest(msg)) => return Ok(Err(Fault::params(msg))),
             Err(err) => return Ok(Err(Fault::runtime(err))),
         };

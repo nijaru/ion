@@ -313,10 +313,59 @@ type Reviews = FuturesUnordered<BoxFuture<'static, Decision>>;
 
 async fn respond(tx: &mpsc::Sender<Vec<u8>>, reply: Value) -> Result<(), Failure> {
     let buf = encode(&reply, MAX_LINE_BYTES).map_err(|_| Failure::FrameTooLarge)?;
-    timeout(OUTPUT_TIMEOUT, tx.send(buf))
+    reserve(tx).await?.send(buf);
+    Ok(())
+}
+
+async fn reserve(tx: &mpsc::Sender<Vec<u8>>) -> Result<mpsc::Permit<'_, Vec<u8>>, Failure> {
+    timeout(OUTPUT_TIMEOUT, tx.reserve())
         .await
         .map_err(|_| Failure::Backpressure)?
         .map_err(|_| Failure::Disconnected("writer closed".into()))
+}
+
+impl Decision {
+    async fn send(self, tx: &mpsc::Sender<Vec<u8>>) -> Result<(), Failure> {
+        let outcome = self
+            .selected
+            .as_deref()
+            .map_or_else(wire::cancelled, wire::selected);
+        let frame = |result: Value| {
+            encode(
+                &json!({"jsonrpc":"2.0", "id":self.id, "result":result}),
+                MAX_LINE_BYTES,
+            )
+            .map_err(|_| Failure::FrameTooLarge)
+        };
+        let buf = frame(outcome)?;
+        let slot = reserve(tx).await?;
+        // Local cancellation need not wait for the send gate or writer capacity.
+        slot.send(if self.lifetime.is_cancelled() {
+            frame(wire::cancelled())?
+        } else {
+            buf
+        });
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn cancellation_while_waiting_for_writer_capacity_revokes_selection() {
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send(Vec::new()).unwrap();
+    let lifetime = CancellationToken::new();
+    let decision = Decision {
+        id: json!(1),
+        lifetime: lifetime.clone(),
+        selected: Some("ok".into()),
+    };
+    let mut send = Box::pin(decision.send(&tx));
+    assert!(futures_util::poll!(&mut send).is_pending());
+    lifetime.cancel();
+    rx.recv().await.unwrap();
+    assert!(send.await.is_ok());
+    let reply: Value = serde_json::from_slice(&rx.recv().await.unwrap()).unwrap();
+    assert_eq!(reply["result"], wire::cancelled());
 }
 
 async fn read(
@@ -338,11 +387,7 @@ async fn read(
                     line = &mut next => break line,
                     Some(decision) = reviews.next(), if !reviews.is_empty() => {
                         let _gate = shared.send_gate.lock().await;
-                        let outcome = decision.selected.as_deref()
-                            .filter(|_| !decision.lifetime.is_cancelled())
-                            .map_or_else(wire::cancelled, wire::selected);
-                        let reply = json!({"jsonrpc":"2.0", "id":decision.id, "result":outcome});
-                        if let Err(err) = respond(tx, reply).await {
+                        if let Err(err) = decision.send(tx).await {
                             return err;
                         }
                     }
@@ -358,7 +403,15 @@ async fn read(
             }
             Err(_) => return Failure::Disconnected("could not read from peer".into()),
         }
-        let Ok(msg) = serde_json::from_slice::<Value>(&buf) else {
+        let msg = serde_json::from_slice::<Value>(&buf);
+        if crate::acp::wire::invalid_request_id(&buf, &msg) {
+            let reply = json!({"jsonrpc":"2.0", "id":null, "error":{"code":-32600,"message":"invalid request ID"}});
+            if let Err(err) = respond(tx, reply).await {
+                return err;
+            }
+            continue;
+        }
+        let Ok(msg) = msg else {
             return Failure::Protocol("invalid JSON from peer");
         };
         if let Err(err) = dispatch(msg, tx, shared, &policy, &mut reviews).await {
@@ -367,19 +420,23 @@ async fn read(
     }
 }
 
-// Return an immediate JSON-RPC response unless the host accepted the review.
 // Never wait for host input on the reader or while holding the send gate.
-fn permission(
+async fn permission(
+    tx: &mpsc::Sender<Vec<u8>>,
     id: &Value,
     params: &Value,
     shared: &Shared,
     policy: &PermissionPolicy,
     reviews: &mut Reviews,
-) -> Option<Value> {
+) -> Result<(), Failure> {
     let (req, rx) = match wire::permission_request(params) {
         Ok(pair) => pair,
         Err(msg) => {
-            return Some(json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32602,"message":msg}}));
+            return respond(
+                tx,
+                json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32602,"message":msg}}),
+            )
+            .await;
         }
     };
     let active = {
@@ -389,11 +446,17 @@ fn permission(
             .and_then(|id| reg.calls.get(id))
             .and_then(|call| call.review.clone())
     };
-    let outcome = match (active, policy) {
-        (None, _) => wire::cancelled(),
-        (Some(lifetime), PermissionPolicy::Review(host)) => {
+    let Some(lifetime) = active.filter(|token| !token.is_cancelled()) else {
+        return respond(
+            tx,
+            json!({"jsonrpc":"2.0", "id":id, "result":wire::cancelled()}),
+        )
+        .await;
+    };
+    let id = id.clone();
+    let selected = match policy {
+        PermissionPolicy::Review(host) => {
             if reviews.len() < QUEUE && host.try_send(req).is_ok() {
-                let id = id.clone();
                 reviews.push(Box::pin(async move {
                     let selected = tokio::select! {
                         () = lifetime.cancelled() => None,
@@ -405,13 +468,19 @@ fn permission(
                         selected,
                     }
                 }));
-                return None;
+                return Ok(());
             }
-            wire::cancelled()
+            None
         }
-        (Some(_), _) => req.choose(policy),
+        _ => req.choose(policy),
     };
-    Some(json!({"jsonrpc":"2.0", "id":id, "result":outcome}))
+    Decision {
+        id,
+        lifetime,
+        selected,
+    }
+    .send(tx)
+    .await
 }
 
 async fn dispatch(
@@ -434,9 +503,7 @@ async fn dispatch(
             }
             if method == "session/request_permission" {
                 let _gate = shared.send_gate.lock().await;
-                if let Some(reply) = permission(id, &msg["params"], shared, policy, reviews) {
-                    respond(tx, reply).await?;
-                }
+                permission(tx, id, &msg["params"], shared, policy, reviews).await?;
             } else {
                 let reply = json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32601,"message":"Method not found"}});
                 respond(tx, reply).await?;

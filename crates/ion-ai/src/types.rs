@@ -199,6 +199,15 @@ pub struct ImageData {
     pub data_b64: String,
 }
 
+impl ImageData {
+    /// Total decoded image budget per user prompt, before base64 expansion.
+    pub const PROMPT_BYTES: usize = 2 * 1024 * 1024;
+    pub const PNG: &str = "image/png";
+    pub const JPEG: &str = "image/jpeg";
+    pub const GIF: &str = "image/gif";
+    pub const WEBP: &str = "image/webp";
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpaqueSig {
     pub provider: ProviderId,

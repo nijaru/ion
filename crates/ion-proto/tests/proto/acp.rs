@@ -161,7 +161,7 @@ async fn lifecycle_streams_tool_and_text_updates_cancels_and_loads_passively() {
     client
         .send(req("missing", "session/load", load.clone()))
         .await;
-    assert!(client.reply("missing").await.get("error").is_some());
+    assert_eq!(client.reply("missing").await["error"]["code"], -32603);
     #[cfg(unix)]
     {
         let file = path.with_file_name("elsewhere");
@@ -237,6 +237,17 @@ async fn json_rpc_errors_have_standard_codes_and_cancel_notification_has_no_repl
     let err = client.recv().await.0;
     assert_eq!(err["id"], Value::Null);
     assert_eq!(err["error"]["code"], -32600);
+    client
+        .send(req(
+            &"\n".repeat(2048),
+            "initialize",
+            json!({"protocolVersion":1}),
+        ))
+        .await;
+    let (err, bytes) = client.recv().await;
+    assert!(bytes < 256);
+    assert_eq!(err.get("id"), Some(&Value::Null));
+    assert_eq!(err["error"]["code"], -32600);
     client.send(req("x", "unknown", json!({}))).await;
     assert_eq!(client.reply("x").await["error"]["code"], -32601);
     client.send(req("x", "session/new", json!({}))).await;
@@ -258,7 +269,7 @@ async fn json_rpc_errors_have_standard_codes_and_cancel_notification_has_no_repl
             json!({"sessionId":"dead","cwd":dir.0}),
         ))
         .await;
-    assert_eq!(client.reply("missing").await["error"]["code"], -32603);
+    assert_eq!(client.reply("missing").await["error"]["code"], -32002);
     client.eof().await;
     joined(task).await;
 }

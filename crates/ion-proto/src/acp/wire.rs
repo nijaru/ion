@@ -18,6 +18,29 @@ pub(super) fn disconnected() -> io::Error {
 
 pub(super) type RpcId = Box<RawValue>;
 
+pub(super) const MAX_ID_BYTES: usize = 4096;
+
+// Value normalizes escapes and can reject a large numeric ID altogether.
+pub(super) fn invalid_request_id(buf: &[u8], msg: &serde_json::Result<Value>) -> bool {
+    #[derive(Deserialize)]
+    struct Header<'a> {
+        #[serde(borrow)]
+        id: &'a RawValue,
+        #[serde(rename = "method", borrow)]
+        _method: &'a RawValue,
+    }
+    if buf.len() <= MAX_ID_BYTES
+        || matches!(msg, Ok(v) if v.get("method").is_none() || v.get("id").is_none())
+    {
+        return false;
+    }
+    match serde_json::from_slice::<Header<'_>>(buf) {
+        Ok(h) => h.id.get().len() > MAX_ID_BYTES,
+        // A parsed request with an ambiguous (duplicate) header can't be echoed safely.
+        Err(_) => msg.is_ok(),
+    }
+}
+
 pub(super) enum Request {
     Call(RpcId, Result<Call, Fault>),
     Cancel(Target),
@@ -62,10 +85,11 @@ impl Request {
             return Self::Invalid(Fault::invalid("expected JSON-RPC 2.0"));
         }
         if let Some(id) = &req.id
-            && !matches!(
-                id.get().as_bytes().first(),
-                Some(b'"' | b'n' | b'-' | b'0'..=b'9')
-            )
+            && (id.get().len() > MAX_ID_BYTES
+                || !matches!(
+                    id.get().as_bytes().first(),
+                    Some(b'"' | b'n' | b'-' | b'0'..=b'9')
+                ))
         {
             return Self::Invalid(Fault::invalid("invalid request ID"));
         }
@@ -131,6 +155,10 @@ impl Fault {
         Self::new(-32602, err.to_string())
     }
 
+    pub fn session_not_found() -> Self {
+        Self::new(-32002, "session not found")
+    }
+
     pub fn capacity(max: usize) -> Self {
         // -32000 is reserved for ACP AuthRequired.
         Self::new(
@@ -194,6 +222,11 @@ impl Prompt {
                 "embedded resource must have a URI and text, not a blob",
             ));
         }
+        crate::validate_images(self.prompt.iter().filter_map(|block| match block {
+            Block::Image { data, mime_type } => Some((mime_type.as_str(), data.as_str())),
+            _ => None,
+        }))
+        .map_err(Fault::params)?;
         Ok(self)
     }
 

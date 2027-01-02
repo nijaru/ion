@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
 ion-ai.workspace = true
 ion-session.workspace = true
 ion-agent.workspace = true

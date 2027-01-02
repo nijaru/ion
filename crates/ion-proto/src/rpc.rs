@@ -65,23 +65,21 @@ async fn serve_until(
             end = commands(&session, &mut reader, &tx) => end,
         };
         match end {
-            Ok(End::Close { id, mode }) => {
+            Ok(End::Close { id, mode, mut line }) => {
                 let mut lost = None;
                 let report = {
                     let close = async {
                         match mode {
-                            CloseMode::Drain => {
-                                session
-                                    .drain_until(async {
-                                        lost = tokio::select! {
-                                            biased;
-                                            () = &mut shutdown => Some(Ok(())),
-                                            out = &mut out => Some(out),
-                                            input = eof(&mut reader) => input.err().map(Err),
-                                        };
-                                    })
-                                    .await
-                            }
+                            CloseMode::Drain => session
+                                .drain_until(async {
+                                    lost = tokio::select! {
+                                        biased;
+                                        () = &mut shutdown => Some(Ok(())),
+                                        out = &mut out => Some(out),
+                                        input = eof(&mut reader, &mut line) => input.err().map(Err),
+                                    };
+                                })
+                                .await,
                             CloseMode::StopAndJoin => session.close_with(mode).await,
                         }
                     };
@@ -130,11 +128,14 @@ async fn serve_until(
 enum End {
     Eof,
     ObserverClosed,
-    Close { id: Option<String>, mode: CloseMode },
+    Close {
+        id: Option<String>,
+        mode: CloseMode,
+        line: Line,
+    },
 }
 
-async fn eof(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<(), ProtoError> {
-    let mut line = Line::default();
+async fn eof(reader: &mut (impl AsyncBufRead + Unpin), line: &mut Line) -> Result<(), ProtoError> {
     loop {
         // An always-ready peer must not starve the outstanding replies we're draining.
         for _ in 0..32 {

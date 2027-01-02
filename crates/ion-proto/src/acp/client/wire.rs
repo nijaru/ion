@@ -117,6 +117,25 @@ pub struct ToolEvent<'a> {
     pub content: &'a [Value],
 }
 
+impl ToolEvent<'_> {
+    pub fn text(&self) -> Option<String> {
+        Self::content_text(self.content)
+    }
+
+    fn content_text(content: &[Value]) -> Option<String> {
+        let mut parts = content
+            .iter()
+            .filter(|v| v["type"] == "content")
+            .filter_map(|v| text_block(&v["content"]));
+        let mut text = parts.next()?.to_owned();
+        for part in parts {
+            text.push('\n');
+            text.push_str(part);
+        }
+        Some(text)
+    }
+}
+
 impl SessionUpdate {
     pub fn tool(&self) -> Option<ToolEvent<'_>> {
         let (id, raw, initial) = match self {
@@ -253,9 +272,9 @@ impl PermissionRequest {
         self.options.iter().any(|opt| opt.id == id) && self.reply.send(id.to_owned()).is_ok()
     }
 
-    pub(super) fn choose(&self, policy: &PermissionPolicy) -> Value {
+    pub(super) fn choose(&self, policy: &PermissionPolicy) -> Option<String> {
         let kind = match policy {
-            PermissionPolicy::Cancel | PermissionPolicy::Review(_) => return cancelled(),
+            PermissionPolicy::Cancel | PermissionPolicy::Review(_) => return None,
             PermissionPolicy::Reject => "reject_once",
             PermissionPolicy::AllowOnce => "allow_once",
             PermissionPolicy::AllowAlways => "allow_always",
@@ -263,7 +282,7 @@ impl PermissionRequest {
         self.options
             .iter()
             .find(|opt| opt.kind == kind)
-            .map_or_else(cancelled, |opt| selected(&opt.id))
+            .map(|opt| opt.id.clone())
     }
 }
 
@@ -389,18 +408,9 @@ pub(super) fn update(raw: Value) -> SessionUpdate {
         }
         "tool_call_update" => {
             if let Some(id) = id {
-                let text = content.as_array().and_then(|arr| {
-                    let mut parts = arr
-                        .iter()
-                        .filter(|v| v["type"] == "content")
-                        .filter_map(|v| text_block(&v["content"]));
-                    let mut text = parts.next()?.to_owned();
-                    for part in parts {
-                        text.push('\n');
-                        text.push_str(part);
-                    }
-                    Some(text)
-                });
+                let text = content
+                    .as_array()
+                    .and_then(|arr| ToolEvent::content_text(arr));
                 return SessionUpdate::ToolCallUpdate {
                     id,
                     title,

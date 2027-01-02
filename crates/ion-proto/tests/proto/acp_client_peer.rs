@@ -58,6 +58,52 @@ fn permission(id: u64) -> Value {
 }
 
 #[tokio::test]
+async fn local_cancel_revokes_permissions_before_prompt_sends_cancel() {
+    let (host, mut reviews) = tokio::sync::mpsc::channel(1);
+    for policy in [AllowOnce, Review(host)] {
+        let (client, mut peer) = connect(
+            TransportConfig {
+                permission_policy: policy,
+                ..Default::default()
+            },
+            4096,
+        );
+        let cancel = CancellationToken::new();
+        {
+            let mut prompt = Box::pin(client.prompt("s", text("go"), cancel.clone(), |_| {}));
+            assert!(futures_util::poll!(&mut prompt).is_pending());
+            let req = peer.recv().await.0;
+            // Leave the prompt future unpolled: begin_cancel hasn't run yet.
+            cancel.cancel();
+            peer.send(permission(1)).await;
+            assert_eq!(
+                peer.recv().await.0["result"]["outcome"]["outcome"],
+                "cancelled"
+            );
+            assert!(reviews.try_recv().is_err());
+            reply(&mut peer, &req["id"], json!({"stopReason":"cancelled"})).await;
+            prompt.await.unwrap();
+        }
+        client.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn oversized_permission_id_is_rejected_without_ending_the_connection() {
+    let (client, mut peer) = connect(TransportConfig::default(), 4096);
+    let mut req = permission(1);
+    req["id"] = json!("\n".repeat(2048));
+    peer.send(req).await;
+    let (err, bytes) = peer.recv().await;
+    assert!(bytes < 256);
+    assert_eq!(err.get("id"), Some(&Value::Null));
+    assert_eq!(err["error"]["code"], -32600);
+    peer.send(permission(2)).await;
+    assert_eq!(peer.recv().await.0["id"], 2);
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn review_does_not_block_stream_and_only_offered_options_are_selected() {
     let (host, mut reviews) = tokio::sync::mpsc::channel(1);
     let (client, mut peer) = connect(

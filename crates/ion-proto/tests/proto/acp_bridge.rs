@@ -387,6 +387,18 @@ async fn echoes_match_one_local_call_by_tool_arguments_and_outcome() {
     update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"foreign","title":"reader","kind":"read","rawInput":{"name":"mcp__other__read","arguments":{"path":"y"}},"status":"completed"})).await;
     update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"foreign_title","title":"mcp__other__read","kind":"read","rawInput":{"path":"y"},"status":"completed"})).await;
     update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":"different","title":"peer edit","kind":"edit","rawInput":{"path":"y"},"status":"completed"})).await;
+    for (id, title, input) in [
+        (
+            "sticky_name",
+            "reader",
+            json!({"name":"other/read","arguments":{"path":"y"}}),
+        ),
+        ("sticky_server", "reader", json!({"serverName":"other"})),
+        ("sticky_title", "other/read", json!({"path":"y"})),
+    ] {
+        update(&mut peer, json!({"sessionUpdate":"tool_call","toolCallId":id,"title":title,"kind":"read","rawInput":input})).await;
+        update(&mut peer, json!({"sessionUpdate":"tool_call_update","toolCallId":id,"title":"ion/read","rawInput":{"path":"y"},"status":"completed"})).await;
+    }
     // Generic MCP titles identify the operation, not the server. Require the
     // full arguments and a matching terminal result, even across split updates.
     let args = json!({"path":"y","offset":1});
@@ -463,6 +475,9 @@ async fn echoes_match_one_local_call_by_tool_arguments_and_outcome() {
             "foreign",
             "foreign_title",
             "different",
+            "sticky_name",
+            "sticky_server",
+            "sticky_title",
             "short",
             "foreign_mcp",
             "other_server",

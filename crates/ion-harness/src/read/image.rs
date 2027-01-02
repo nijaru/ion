@@ -54,10 +54,10 @@ pub(super) fn read(
 pub fn image_mime(buf: &[u8]) -> Option<&'static str> {
     let mime = signature(buf)?;
     let valid = match mime {
-        "image/png" => static_png(buf),
-        "image/jpeg" => jpeg(buf),
-        "image/gif" => gif(buf),
-        "image/webp" => webp(buf),
+        ImageData::PNG => static_png(buf),
+        ImageData::JPEG => jpeg(buf),
+        ImageData::GIF => gif(buf),
+        ImageData::WEBP => webp(buf),
         _ => false,
     };
     valid.then_some(mime)
@@ -135,13 +135,13 @@ fn webp(buf: &[u8]) -> bool {
 
 fn signature(buf: &[u8]) -> Option<&'static str> {
     if buf.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
+        Some(ImageData::PNG)
     } else if buf.starts_with(b"\xff\xd8\xff") {
-        Some("image/jpeg")
+        Some(ImageData::JPEG)
     } else if buf.starts_with(b"GIF87a") || buf.starts_with(b"GIF89a") {
-        Some("image/gif")
+        Some(ImageData::GIF)
     } else if buf.starts_with(b"RIFF") && buf.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
+        Some(ImageData::WEBP)
     } else {
         None
     }

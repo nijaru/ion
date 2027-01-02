@@ -5,9 +5,6 @@ use std::{
     path::Path,
 };
 
-// Leave room for stdin and JSON framing in ACP's 4 MiB line after base64 expansion.
-const IMAGE_BYTES: usize = 2 * 1024 * 1024;
-
 /// One byte budget for all explicitly named images in a prompt.
 #[derive(Default)]
 pub struct PromptImages {
@@ -16,7 +13,7 @@ pub struct PromptImages {
 
 impl PromptImages {
     pub fn read(&mut self, path: &Path) -> io::Result<ImageData> {
-        let room = IMAGE_BYTES - self.used;
+        let room = ImageData::PROMPT_BYTES - self.used;
         if !path.is_file() {
             return Err(io::Error::other(format!(
                 "image {}: expected a regular file",

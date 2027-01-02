@@ -513,6 +513,8 @@ fn event(
             let ev_cmd = raw_input.and_then(|a| a["command"].as_str());
             let ev_path = raw_input.and_then(|a| a["path"].as_str());
             let terminal = matches!(ev.phase, ToolPhase::Completed | ToolPhase::Failed);
+            let new_kind =
+                ev.kind.is_some() && ev.kind != state.get(ev.id).and_then(|c| c.kind.as_deref());
             let cached = if terminal {
                 state.remove(ev.id)
             } else if state.len() < 4096 || state.contains_key(ev.id) {
@@ -542,36 +544,27 @@ fn event(
             let effective_title = ev
                 .title
                 .or_else(|| entry_ref.and_then(|c| c.title.as_deref()));
-            // The actor already retains the full published facts. A status-only
-            // update must not replace them with our bounded split-field cache.
-            let facts = match effective_kind {
-                _ if ev.kind.is_none()
-                    && ev_cmd.is_none()
-                    && ev_path.is_none()
-                    && ev.title.is_none() =>
-                {
-                    None
+            // Only a newly supplied kind can complete split fields from the cache.
+            // Progress titles must not replace the actor's full command or path.
+            let facts = match (effective_kind, effective_cmd, effective_path) {
+                (Some("execute"), Some(cmd), _) => {
+                    (new_kind || ev_cmd.is_some()).then(|| ToolFacts::Command(cmd.into()))
                 }
-                Some("execute") if effective_cmd.is_some() => {
-                    Some(ToolFacts::Command(effective_cmd?.into()))
+                (Some("edit" | "write"), _, Some(path)) => {
+                    (new_kind || ev_path.is_some()).then(|| ToolFacts::Change(vec![path.into()]))
                 }
-                Some("edit" | "write") if effective_path.is_some() => {
-                    Some(ToolFacts::Change(vec![effective_path?.into()]))
+                (Some("read"), _, Some(path)) => {
+                    (new_kind || ev_path.is_some()).then(|| ToolFacts::Read {
+                        paths: vec![path.into()],
+                        label: effective_title.map(str::to_owned),
+                    })
                 }
-                Some("read") if effective_path.is_some() => Some(ToolFacts::Read {
-                    paths: vec![effective_path?.into()],
-                    label: effective_title.map(str::to_owned),
-                }),
-                _ => effective_title.map(|t| ToolFacts::Label(t.into())),
+                _ => ev.title.map(|t| ToolFacts::Label(t.into())),
             };
-            let output = match &update {
-                SessionUpdate::ToolCallUpdate {
-                    text: Some(text), ..
-                } => Some(text.clone()),
-                _ => ev
-                    .output
-                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)),
-            };
+            let output = ev.text().or_else(|| {
+                ev.output
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+            });
             Some(AgentEvent::Tool {
                 id: ev.id.into(),
                 tool: ev.kind.map(|k| format!("acp:{k}")),

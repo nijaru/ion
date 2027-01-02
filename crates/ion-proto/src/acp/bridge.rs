@@ -34,14 +34,39 @@ struct Turn {
     calls: Mutex<Calls>,
     events: mpsc::Sender<AgentEvent>,
     cancel: CancellationToken,
-    inflight: watch::Sender<usize>,
+    admission: watch::Sender<Admission>,
 }
 
-struct InflightGuard<'a>(&'a watch::Sender<usize>);
+#[derive(Default)]
+struct Admission {
+    closed: bool,
+    inflight: usize,
+}
+
+impl Turn {
+    fn admit(&self) -> Option<InflightGuard<'_>> {
+        self.admission
+            .send_if_modified(|state| {
+                if state.closed || self.cancel.is_cancelled() {
+                    return false;
+                }
+                state.inflight += 1;
+                true
+            })
+            .then(|| InflightGuard(&self.admission))
+    }
+
+    fn close(&self) {
+        self.admission.send_modify(|state| state.closed = true);
+        self.cancel.cancel();
+    }
+}
+
+struct InflightGuard<'a>(&'a watch::Sender<Admission>);
 
 impl Drop for InflightGuard<'_> {
     fn drop(&mut self) {
-        self.0.send_modify(|n| *n = n.saturating_sub(1));
+        self.0.send_modify(|state| state.inflight -= 1);
     }
 }
 
@@ -84,12 +109,11 @@ impl Bridge {
     }
 
     pub fn activate(&self, events: mpsc::Sender<AgentEvent>, cancel: CancellationToken) -> Guard {
-        let (inflight, _) = watch::channel(0usize);
         let turn = Arc::new(Turn {
             events,
             cancel,
             calls: Mutex::default(),
-            inflight,
+            admission: watch::channel(Admission::default()).0,
         });
         self.active.send_replace(Arc::downgrade(&turn));
         Guard {
@@ -115,6 +139,21 @@ async fn close_joins_the_listener_task() -> io::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn settlement_closes_admission_before_waiting_for_registered_calls() {
+    let (bridge, _) = Bridge::bind(CatalogHandle::default()).await.unwrap();
+    let guard = bridge.activate(mpsc::channel(1).0, CancellationToken::new());
+    let turn = guard.turn.clone();
+    let handler = turn.admit().unwrap();
+    let mut settle = Box::pin(guard.unmatched());
+    assert!(futures_util::poll!(&mut settle).is_pending());
+    assert!(turn.admit().is_none());
+    drop(handler);
+    assert!(futures_util::poll!(&mut settle).is_ready());
+    assert!(turn.admit().is_none());
+    bridge.close().await.unwrap();
+}
+
 pub(super) struct Guard {
     turn: Arc<Turn>,
     reports: Reports,
@@ -125,16 +164,16 @@ impl Guard {
     pub fn report(&mut self, update: SessionUpdate) {
         if !self.limited && !self.reports.push(update) {
             self.limited = true;
-            self.turn.cancel.cancel();
+            self.turn.close();
         }
     }
 
     pub async fn unmatched(mut self) -> (Vec<SessionUpdate>, bool) {
         // Cancel any still-running local calls and wait for admitted HTTP
         // handlers to record their outcomes before reconciling peer echoes.
-        self.turn.cancel.cancel();
-        let mut inflight = self.turn.inflight.subscribe();
-        let _ = inflight.wait_for(|&n| n == 0).await;
+        self.turn.close();
+        let mut admission = self.turn.admission.subscribe();
+        let _ = admission.wait_for(|state| state.inflight == 0).await;
         let calls = std::mem::take(&mut *self.turn.calls.lock().unwrap_or_else(|e| e.into_inner()));
         (self.reports.unmatched(&calls), self.limited)
     }
@@ -142,7 +181,7 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        self.turn.cancel.cancel();
+        self.turn.close();
     }
 }
 
@@ -208,12 +247,13 @@ impl Server {
                 if !workspace(name) || self.catalog.active().spec(name).is_none() {
                     return Some(fault(&id, -32602, "Unknown or disabled tool"));
                 }
-                let Some(turn) = turn.filter(|t| !t.cancel.is_cancelled()) else {
+                let Some(turn) = turn else {
+                    return Some(fault(&id, -32000, "No active turn"));
+                };
+                let Some(_inflight) = turn.admit() else {
                     return Some(fault(&id, -32000, "No active turn"));
                 };
                 let input = reports::key(&args);
-                turn.inflight.send_modify(|n| *n += 1);
-                let _inflight = InflightGuard(&turn.inflight);
                 let (reply, response) = oneshot::channel();
                 let call = AgentEvent::Invoke {
                     tool: name.into(),
