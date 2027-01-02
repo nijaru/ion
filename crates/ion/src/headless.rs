@@ -26,6 +26,10 @@ enum RunError {
     Passive { turn: u64, generation: u64 },
     #[error("turn failed: {0}")]
     Failed(String),
+    #[error(
+        "command outcome unknown; Ion did not rerun it or send further prompts. Check its effects before continuing"
+    )]
+    UnknownCommand,
     #[error("turn stopped")]
     Stopped,
     #[error("turn reached the output token limit")]
@@ -148,11 +152,14 @@ pub async fn run_to(
     closed?;
     let end = settled?;
     flushed??;
-    match end.map(|end| end.outcome) {
-        None | Some(TurnOutcome::Completed) => Ok(0),
-        Some(TurnOutcome::Failed(err)) => Err(RunError::Failed(err).into()),
-        Some(TurnOutcome::Stopped) => Err(RunError::Stopped.into()),
-        Some(TurnOutcome::MaxTokens) => Err(RunError::MaxTokens.into()),
+    let Some(end) = end else { return Ok(0) };
+    match end.outcome {
+        TurnOutcome::Completed if end.succeeded() => Ok(0),
+        // Print mode only sees operator turns when settling an interrupted command.
+        TurnOutcome::Completed => Err(RunError::UnknownCommand.into()),
+        TurnOutcome::Failed(err) => Err(RunError::Failed(err).into()),
+        TurnOutcome::Stopped => Err(RunError::Stopped.into()),
+        TurnOutcome::MaxTokens => Err(RunError::MaxTokens.into()),
     }
 }
 
@@ -235,10 +242,7 @@ async fn drive(
             }
             res = notices(session, &mut obs, &run, out) => res?,
         };
-        if interrupted.is_some()
-            || end.outcome != TurnOutcome::Completed
-            || prompts.peek().is_none()
-        {
+        if interrupted.is_some() || !end.succeeded() || prompts.peek().is_none() {
             return Ok(Some(end));
         }
         tokio::select! {
@@ -337,6 +341,8 @@ enum Event<'a> {
         usage: Usage,
         turn: TurnId,
         outcome: &'a TurnOutcome,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        operator_status: Option<ion_session::ToolStatus>,
         #[serde(skip_serializing_if = "Option::is_none")]
         final_text: Option<&'a str>,
     },
@@ -447,6 +453,7 @@ impl<W: AsyncWrite + Unpin> Output<W> {
             usage: end.usage,
             turn: end.turn,
             outcome: &end.outcome,
+            operator_status: end.operator_status,
         })
         .await
     }

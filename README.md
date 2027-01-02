@@ -577,6 +577,11 @@ Ion also asks before discarding a memory-only conversation.
 | `/compact` | Summarize older context without removing it from History. |
 | `/recover` | Recover an interrupted turn. In print mode use `ion -p --recover-turn --session PATH`. |
 
+If Ion lost the result of a shell command you started, `--recover-turn`
+records the outcome as unknown, exits nonzero and skips any supplied prompts.
+Check the command's effects before sending a fresh prompt. Ion doesn't rerun
+the command.
+
 **Reopening doesn't rerun work.** Supply a full ID or an unambiguous prefix or
 suffix of at least eight characters. Use `id:ID` to force ID lookup or `./filename`
 to create a path that resembles an ID. If an ID is duplicated or a journal
@@ -1011,7 +1016,7 @@ require at least 16 tokens. For Claude models with a fixed thinking budget,
 Ion raises the limit if needed to leave 1,024 tokens for the answer after
 thinking.
 
-- `ion -p --json` streams JSONL. Each turn ends with `turn_settled`: `session_id`, outcome, committed token usage, and `final_text` (the final answer, if present).
+- `ion -p --json` streams JSONL. Each turn ends with `turn_settled`: `session_id`, outcome, committed token usage, and `final_text` (the final answer, if present). For a recovered operator command, `operator_status` reports the command result. A `Completed` turn means that result was recorded, not that the command succeeded.
 - `ion rpc` serves JSONL over stdio. `status` returns `session_id`, `model`, `effort`, and `name`. `follow_up` queues a prompt, `compact` summarizes older context while idle, and `set_thinking` and `set_name` update session effort and name.
 - Configure an ACP editor to launch `ion acp`. Ion resolves the model on `session/new` or `session/load`, so an unavailable default does not block a saved session with a usable model. Each connection can create or load up to eight distinct sessions. Open another connection for a ninth. Ion rejects editor-provided MCP servers.
 - `ion acp connect --prompt "Describe the project" -- PROGRAM [ARGS...]` prompts another ACP agent.

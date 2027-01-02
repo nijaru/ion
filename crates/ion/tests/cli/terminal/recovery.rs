@@ -264,16 +264,25 @@ async fn operator_recovery_keeps_the_previous_model_even_without_credentials() {
             b.api_key_env = Some("ION_MISSING_DEFAULT_CRED".into());
         }
         save(&cli, vec![b.clone(), a.clone()]);
-        let mut cmd = cli.cmd(["--session", path.to_str().unwrap(), "--recover-turn", "-p"]);
-        if offline {
-            success(run(&mut cmd).await);
-        } else {
-            let (out, ()) = tokio::join!(run(cmd.arg("next prompt")), async {
-                let (mut conn, req) = request(&sock).await;
-                assert_eq!(req["model"], "a");
-                say(&mut conn, "still A").await;
-            });
-            assert!(success(out).contains("still A"));
+        let db = path.to_str().unwrap();
+        let mut cmd = cli.cmd(["--session", db, "--recover-turn", "-p"]);
+        if !offline {
+            cmd.args(["--json", "dependent prompt", "another prompt"]);
+        }
+        let out = tokio::select! {
+            out = run(&mut cmd) => out,
+            (_, req) = request(&sock) => panic!("unknown command released a prompt: {}", req["messages"]),
+        };
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("outcome unknown"), "{err}");
+        if !offline {
+            let text = String::from_utf8(out.stdout).unwrap();
+            let done = decode(text.lines().last().unwrap());
+            assert_eq!(done["event"], "turn_settled");
+            assert_eq!(done["outcome"], "Completed");
+            assert_eq!(done["operator_status"], "Unknown");
+            assert!(!text.contains("dependent prompt"));
         }
         let h = SqliteHistory::open(&path).unwrap();
         assert!(h.unfinished_turn().unwrap().is_none());
@@ -292,7 +301,7 @@ async fn operator_recovery_keeps_the_previous_model_even_without_credentials() {
                 .count(),
             1
         );
-        assert_eq!(fs::read_to_string(marker).unwrap(), "x");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "x");
         let rev = h.rev().unwrap();
         if offline {
             let out = cli
@@ -308,6 +317,16 @@ async fn operator_recovery_keeps_the_previous_model_even_without_credentials() {
                 .await,
         );
         assert_eq!(h.rev().unwrap(), rev);
+        // A deliberate fresh submission is independent of the lost command.
+        let args = ["--session", db, "-p", "next prompt"];
+        let (out, ()) = tokio::join!(cli.run(&args), async {
+            let (mut conn, req) = request(&sock).await;
+            assert_eq!(req["model"], "a");
+            assert!(!req["messages"].to_string().contains("dependent prompt"));
+            say(&mut conn, "still A").await;
+        });
+        assert!(success(out).contains("still A"));
+        assert_eq!(fs::read_to_string(marker).unwrap(), "x");
     }
 }
 

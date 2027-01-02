@@ -48,19 +48,6 @@ pub struct Output {
 }
 
 impl Output {
-    /// Seed only the unfinished turn from a committed history ending at the head.
-    pub fn recover(records: &[Record]) -> Self {
-        let mut output = Self::default();
-        let tail = records
-            .rsplit(|r| matches!(r.entry, Entry::TurnEnded { .. }))
-            .next()
-            .unwrap_or_default();
-        for record in tail {
-            output.push(record);
-        }
-        output
-    }
-
     pub fn push(&mut self, rec: &Record) -> Option<TurnSummary> {
         match &rec.entry {
             Entry::AssistantCommitted { msg, usage, .. } => {

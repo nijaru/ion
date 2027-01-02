@@ -85,7 +85,13 @@ impl Owner {
         workspace: Option<&str>,
     ) -> Result<(Self, Opened), RuntimeError> {
         let mut index = Index::default();
-        let visit = |rec| index.apply(Cow::Owned(rec));
+        // Fold the journal before projection: model context omits private
+        // operator turns, but their status still governs dependent input.
+        let mut output = Output::default();
+        let visit = |rec| {
+            output.push(&rec);
+            index.apply(Cow::Owned(rec));
+        };
         let db = match source {
             Source::Memory(records) => {
                 for rec in &records {
@@ -135,7 +141,6 @@ impl Owner {
             JournalStore::Mem(_) => None,
         };
         let head = db.journal().head()?;
-        let output = Output::recover(index.context.records());
         Ok((
             Self {
                 #[cfg(test)]

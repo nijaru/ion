@@ -30,8 +30,8 @@ pub(super) fn launch(
     opts: &super::Options,
 ) -> Result<Selection> {
     if mode == Mode::SettleOperator {
-        // No follow-up prompt: record the unknown outcome without activating
-        // any backend. The journal retains its private agent binding.
+        // An unknown command outcome blocks every dependent prompt. Settle
+        // without activating a backend or changing the saved agent binding.
         return Ok(Selection::native(
             ModelBinding::unavailable(saved.and_then(|s| s.model.clone())),
             None,

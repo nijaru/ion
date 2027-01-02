@@ -1057,7 +1057,17 @@ async fn offline_operator_settlement_preserves_peer_binding_without_starting_the
         let history = ion_session::SqliteHistory::open(&path).unwrap();
         let before = history.reopen_state().unwrap().identity();
         assert_eq!(before.agent.is_some(), bound);
-        success(run(&mut peer.cmd(&["--session", db, "--no-tools", "--recover-turn", "-p"])).await);
+        let out = run(&mut peer.cmd(&[
+            "--session",
+            db,
+            "--no-tools",
+            "--recover-turn",
+            "-p",
+            "dependent",
+        ]))
+        .await;
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("outcome unknown"));
         let after = history.reopen_state().unwrap().identity();
         assert_eq!(after.cut, ion_session::sqlite::ReopenCut::Idle);
         assert_eq!(after.agent, before.agent);

@@ -140,7 +140,10 @@ struct Activation<'a> {
 
 impl Local {
     fn activate(&mut self) -> Activation<'_> {
-        let output = lifecycle::Output::recover(&self.journal.all_records().unwrap());
+        let mut output = lifecycle::Output::default();
+        for record in self.journal.all_records().unwrap() {
+            output.push(&record);
+        }
         Activation {
             local: self,
             foreign: None,

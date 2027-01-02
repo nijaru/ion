@@ -42,6 +42,12 @@ impl ModelProvider for Offline {
 
 #[tokio::test]
 async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_authority() {
+    for include_in_context in [false, true] {
+        recover_lost_operator(include_in_context).await;
+    }
+}
+
+async fn recover_lost_operator(include_in_context: bool) {
     let script = Arc::new(ScriptedProvider::new([say("checked")]));
     let approved = Runtime::builder(script.clone(), model())
         .tools(vec![Arc::new(fn_tool(spec(), |_: Value, _| async {
@@ -58,7 +64,7 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
         None,
         Event::Operator {
             call: OperatorCall {
-                include_in_context: true,
+                include_in_context,
                 ..call()
             },
             authority: approved.profile().authority(),
@@ -115,7 +121,12 @@ async fn detached_history_and_reopen_recover_a_lost_operator_without_execution_a
     s.prompt("continue").await.unwrap();
     let requests = script.requests();
     let text = requests[0].messages[0].parts[0].text().unwrap();
-    assert!(text.contains("verify before retrying"), "{text}");
+    if include_in_context {
+        assert!(text.contains("verify before retrying"), "{text}");
+    } else {
+        assert_eq!(requests[0].messages.len(), 1);
+        assert_eq!(text, "continue");
+    }
     s.close().await.unwrap();
 }
 

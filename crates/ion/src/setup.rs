@@ -89,7 +89,7 @@ impl Launch {
             let operator = saved.is_some_and(|s| s.cut == ReopenCut::Operator);
             let mode = if interactive {
                 startup::Mode::Terminal
-            } else if cli.recover_turn && operator && cli.prompts.is_empty() {
+            } else if cli.recover_turn && operator {
                 startup::Mode::SettleOperator
             } else {
                 startup::Mode::Headless
