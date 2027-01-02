@@ -1,6 +1,6 @@
 use super::*;
 
-fn reply(call: &DispatchedCall) -> Event {
+pub(super) fn reply(call: &DispatchedCall) -> Event {
     let mut reply = observe(call, "accepted", None);
     let Event::ToolObserved { evidence, .. } = &mut reply else {
         unreachable!()
@@ -79,6 +79,38 @@ fn park(j: &mut impl Journal) {
     let attempt = model(&run(j, observe(&call, "accepted", None)));
     let waiting = run(j, done(attempt, StopReason::EndTurn, vec![]));
     assert!(waiting.effect.is_none() && waiting.settled.is_none());
+}
+
+#[test]
+fn retrying_a_keyed_parked_steer_returns_the_original_receipt() {
+    let mut j = MemJournal::new(sid());
+    park(&mut j);
+    let key = RequestKey("wake".into());
+    let mut wake = plan(
+        &j,
+        Event::Steer {
+            turn: TurnId(1),
+            key: Some(key.clone()),
+            input: msg("also review"),
+            wall_ms: WallMs(140),
+        },
+    )
+    .unwrap()
+    .into_plan()
+    .unwrap();
+    j.commit(wake.clone()).unwrap();
+    let head = j.head().unwrap();
+    let receipt = j.lookup_key(&key).unwrap().unwrap();
+    assert!(matches!(j.commit(wake.clone()), Ok(CommitOutcome::Existing(old)) if old == receipt));
+    let Entry::SteeringApplied { turn, .. } = &mut wake.entries[1] else {
+        panic!()
+    };
+    *turn = TurnId(2);
+    assert!(matches!(
+        j.commit(wake),
+        Err(JournalError::InvalidTransition(_))
+    ));
+    assert_eq!(j.head().unwrap(), head);
 }
 
 #[test]

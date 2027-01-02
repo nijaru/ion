@@ -841,6 +841,14 @@ impl Proposal {
     fn finish(&mut self, active: &ActiveTurnSummary, outcome: TurnOutcome, wall_ms: WallMs) {
         let turn = active.turn;
         if active.delegations.is_empty() {
+            if outcome == TurnOutcome::Completed
+                && let Some(crate::journal::Scheduled::AfterTurn(instructions)) = &active.compact
+            {
+                self.effect = Some(Effect::Compact {
+                    instructions: instructions.clone(),
+                    continuation: None,
+                });
+            }
             self.end(turn, outcome, wall_ms);
         } else if outcome != TurnOutcome::Completed {
             self.push(Entry::TurnJoining { turn, outcome });

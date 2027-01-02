@@ -159,15 +159,6 @@ pub(super) fn done(
         }
         StopReason::EndTurn => TurnOutcome::Completed,
     };
-    if outcome == TurnOutcome::Completed
-        && active.delegations.is_empty()
-        && let Some(crate::journal::Scheduled::AfterTurn(instructions)) = &active.compact
-    {
-        step.effect = Some(Effect::Compact {
-            instructions: instructions.clone(),
-            continuation: None,
-        });
-    }
     step.finish(active, outcome, wall_ms);
     Ok(step.build())
 }

@@ -808,6 +808,10 @@ pub fn prepare_commit(
                     ..
                 },
             ] => turn == resumed,
+            [
+                Entry::SteerAdmitted { turn, .. },
+                Entry::SteeringApplied { turn: applied, .. },
+            ] => turn == applied,
             _ => false,
         };
         return if retry {
@@ -831,6 +835,24 @@ pub fn prepare_commit(
     let mut head = head.clone();
     let mut records: Vec<Record> = Vec::with_capacity(plan.entries.len());
     for entry in plan.entries {
+        // Replay sees adjacency; live tasks link turns only within one commit.
+        if matches!(
+            entry,
+            Entry::TurnStarted {
+                origin: PromptOrigin::Continuation,
+                ..
+            }
+        ) && !matches!(
+            records.last().map(|r| &r.entry),
+            Some(Entry::TurnEnded {
+                outcome: TurnOutcome::Completed,
+                ..
+            })
+        ) {
+            return Err(transition(
+                "continuation must follow completion in the same commit",
+            ));
+        }
         let rec = Record {
             seq: next_seq(head.rev)?,
             entry,

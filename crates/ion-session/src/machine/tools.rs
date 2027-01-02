@@ -186,7 +186,6 @@ fn batch_exit(
     } else if active.is_operator() {
         step.end(turn, TurnOutcome::Completed, wall_ms);
     } else {
-        let recovered = matches!(batch, Batch::Recovered { .. });
         let (generation, mut calls, request) = match batch {
             Batch::Observed(request) => (active.generation, Vec::new(), request),
             Batch::Recovered {
@@ -208,11 +207,7 @@ fn batch_exit(
                 operator: false,
             });
         } else if let Some(outcome) = reply_outcome(active, &step) {
-            if recovered {
-                step.end(turn, outcome, wall_ms);
-            } else {
-                step.finish(active, outcome, wall_ms);
-            }
+            step.finish(active, outcome, wall_ms);
         } else if !active.steer_pending
             && active.delegations.is_empty()
             && let Some(req) = request.or_else(|| active.after_batch())

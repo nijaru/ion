@@ -66,6 +66,56 @@ fn checkpoint(
 }
 
 #[test]
+fn terminal_reply_runs_compaction_deferred_by_steering() {
+    let mut j = MemJournal::new(sid());
+    let (_, _, sibling) = checkpoint(&mut j, "finish work", true, true);
+    run(
+        &mut j,
+        Event::Steer {
+            turn: TurnId(1),
+            key: None,
+            input: msg("instead"),
+            wall_ms: WallMs(120),
+        },
+    );
+    let next = model(&run(&mut j, observe(&sibling.unwrap(), "done", None)));
+    let tools = run(&mut j, batch(next, 1));
+    let step = run(&mut j, delegation::reply(&calls(&tools)[0]));
+    assert_eq!(step.settled, Some(TurnOutcome::Completed));
+    assert_eq!(
+        step.effect,
+        Some(Effect::Compact {
+            instructions: Some("keep progress".into()),
+            continuation: None
+        })
+    );
+}
+
+#[test]
+fn continuation_cannot_be_split_from_its_completed_turn() {
+    let mut j = MemJournal::new(sid());
+    let (_, _, sibling) = checkpoint(&mut j, "finish work", true, true);
+    let mut atomic = plan(&j, observe(&sibling.unwrap(), "done", None))
+        .unwrap()
+        .into_plan()
+        .unwrap();
+    let mut split = j.reopen();
+    j.commit(atomic.clone()).unwrap();
+    assert_eq!(
+        j.head().unwrap().active.unwrap().prompt,
+        Some(PromptOrigin::Continuation)
+    );
+    let continuation = atomic.entries.split_off(atomic.entries.len() - 2);
+    split.commit(atomic).unwrap();
+    let head = split.head().unwrap();
+    assert!(matches!(
+        split.commit(CommitPlan::new(&head, continuation)),
+        Err(JournalError::InvalidTransition(_))
+    ));
+    assert_eq!(split.head().unwrap(), head);
+}
+
+#[test]
 fn live_and_recovered_batch_exits_agree_at_the_same_checkpoint() {
     let mut cut = MemJournal::new(sid());
     let (authority, _, sibling) = checkpoint(&mut cut, "finish work", true, true);
