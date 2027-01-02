@@ -1,9 +1,9 @@
 use std::io;
 
 use futures_util::StreamExt;
-use ion_agent::{Admission, CloseMode, RuntimeError, SessionClient};
+use ion_agent::{Admission, CloseMode, SessionClient};
 use ion_ai::{ContentPart, Message, Role};
-use ion_session::{ExecutionId, MachineError};
+use ion_session::ExecutionId;
 use tokio::{io::AsyncBufRead, sync::mpsc};
 
 use super::{
@@ -223,36 +223,18 @@ async fn run(session: &SessionClient, cmd: Command) -> Result<Response, ProtoErr
             cleanup_errors: session.interrupt().await?.cleanup_errors,
         },
         Command::Resume {
-            expected_generation: generation,
+            session_id,
             turn,
+            expected_generation: generation,
         } => {
-            let status = session.status_detail().await?;
-            let active = status.active_turn().filter(|_| status.passive());
-            if turn.is_some() && turn != active {
-                return Err(ProtoError::InvalidRequest(
-                    "turn must match the passive turn",
-                ));
-            }
-            if let Some(turn) = status.running_turn() {
-                return Err(RuntimeError::from(MachineError::TurnActive(turn)).into());
-            }
-            let turn = match active {
-                Some(turn) => {
-                    session
-                        .resume(
-                            ExecutionId {
-                                session_id: session.id().clone(),
-                                turn,
-                                generation,
-                            },
-                            Default::default(),
-                        )
-                        .await?
-                }
-                None => None,
+            let target = ExecutionId {
+                session_id,
+                turn,
+                generation,
             };
+            let run = session.resume(target, Default::default()).await?;
             Response::Resumed {
-                turn: turn.map(|run| run.turn()),
+                turn: run.map(|run| run.turn()),
             }
         }
         Command::SetThinking { effort } => {

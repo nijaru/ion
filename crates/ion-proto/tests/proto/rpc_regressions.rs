@@ -600,7 +600,10 @@ async fn shutdown_and_interrupt_join_blocked_tool_restoration() {
 
         let (mut client, task) = rpc(rt.open_existing(&path).await.unwrap(), 4096);
         client
-            .send(json!({"id":"r","cmd":"resume","turn":active.turn,"expected_generation":active.generation}))
+            .send(json!({
+                "id":"r", "cmd":"resume", "session_id":"recovery-lane",
+                "turn":active.turn, "expected_generation":active.generation
+            }))
             .await;
         // Wait until restoration is actually in flight, so the interrupt
         // deterministically races a registered recovery job, not the mailbox.

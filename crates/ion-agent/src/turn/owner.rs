@@ -157,6 +157,7 @@ impl Owner {
         if restoring {
             return Err(Refusal::Restoring);
         }
+        target.check_session(head)?;
         let Some(active) = &head.active else {
             return Ok(None);
         };

@@ -39,8 +39,9 @@ pub enum Command {
     },
     Interrupt,
     Resume {
+        session_id: ion_session::SessionId,
+        turn: TurnId,
         expected_generation: u64,
-        turn: Option<TurnId>,
     },
     Entries {
         after: Seq,

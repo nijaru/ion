@@ -33,10 +33,15 @@ impl ExecutionId {
         })
     }
 
-    pub fn check(&self, head: &JournalHead) -> Result<(), MachineError> {
+    pub fn check_session(&self, head: &JournalHead) -> Result<(), MachineError> {
         if self.session_id != head.session {
             return Err(invalid("execution belongs to another session"));
         }
+        Ok(())
+    }
+
+    pub fn check(&self, head: &JournalHead) -> Result<(), MachineError> {
+        self.check_session(head)?;
         if require_turn(head, self.turn)?.generation != self.generation {
             return Err(MachineError::StaleGeneration);
         }

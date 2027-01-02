@@ -635,7 +635,7 @@ async fn oversized_and_invalid_lines_are_rejected_and_reader_recovers() {
 }
 
 #[tokio::test]
-async fn resume_checks_generation_on_a_passive_journal() {
+async fn resume_requires_the_passive_execution_identity_and_is_idle_after_settlement() {
     let rt = Runtime::builder(ScriptedProvider::new([say("recovered")]), model())
         .build()
         .unwrap();
@@ -667,16 +667,55 @@ async fn resume_checks_generation_on_a_passive_journal() {
     assert_eq!(status["passive"], true);
     assert_eq!(status["generation"], generation);
     assert_eq!(status["active_turn"], json!(active.turn));
-    client.send(json!({"id":"other", "cmd":"resume", "turn":active.turn.0 + 1, "expected_generation":generation})).await;
-    assert_eq!(client.reply("other").await["code"], "invalid_request");
-    client
-        .send(json!({"id":"bad", "cmd":"resume", "expected_generation":generation + 1}))
-        .await;
-    assert_eq!(client.reply("bad").await["type"], "error");
-    client
-        .send(json!({"id":"ok", "cmd":"resume", "turn":active.turn, "expected_generation":generation}))
-        .await;
-    assert_eq!(client.reply("ok").await["turn"], json!(active.turn));
+    let resume = json!({
+        "id":"ok", "cmd":"resume", "session_id":status["session_id"],
+        "turn":active.turn, "expected_generation":generation
+    });
+    for field in ["session_id", "turn", "expected_generation"] {
+        let mut missing = resume.clone();
+        missing["id"] = json!(field);
+        missing.as_object_mut().unwrap().remove(field);
+        client.send(missing).await;
+        assert_eq!(client.reply(field).await["code"], "invalid_request");
+    }
+    for (field, wrong) in [
+        ("session_id", json!("foreign")),
+        ("turn", json!(active.turn.0 + 1)),
+        ("expected_generation", json!(generation + 1)),
+    ] {
+        let mut stale = resume.clone();
+        stale["id"] = json!(field);
+        stale[field] = wrong;
+        client.send(stale).await;
+        assert_eq!(client.reply(field).await["code"], "runtime");
+    }
+    client.send(json!({"id":"check", "cmd":"status"})).await;
+    let unchanged = client.reply("check").await;
+    assert_eq!(unchanged["passive"], true);
+    assert_eq!(unchanged["rev"], status["rev"]);
+
+    client.send(resume.clone()).await;
+    // Settlement can arrive before the resume reply.
+    let settled = |m: &Value| m["type"] == "turn_settled";
+    let first = client.find(|m| m["id"] == "ok" || settled(m)).await.0;
+    let (reply, end) = if settled(&first) {
+        (client.reply("ok").await, first)
+    } else {
+        (first, client.find(settled).await.0)
+    };
+    assert_eq!(reply["type"], "resumed");
+    assert_eq!(reply["turn"], json!(active.turn));
+    assert_eq!(end["turn"], json!(active.turn));
+    assert_eq!(end["outcome"], json!(TurnOutcome::Completed));
+    let mut foreign = resume.clone();
+    foreign["id"] = json!("foreign");
+    foreign["session_id"] = json!("foreign");
+    client.send(foreign).await;
+    assert_eq!(client.reply("foreign").await["code"], "runtime");
+    client.send(resume).await;
+    let idle = client.reply("ok").await;
+    assert_eq!(idle["type"], "resumed");
+    assert_eq!(idle.get("turn"), Some(&Value::Null));
     client
         .send(
             serde_json::to_value(Request {

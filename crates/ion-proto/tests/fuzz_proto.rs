@@ -21,7 +21,7 @@ async fn seeded_frames_reach_both_parsers() {
     let corpus: &[&[u8]] = &[
         br#"{"id":"h","cmd":"entries","after":0,"limit":1,"summarize_oversized":true}"#,
         br#"{"id":null,"cmd":"submit","text":"\ud800"}"#,
-        br#"{"cmd":"resume","expected_generation":18446744073709551616}"#,
+        br#"{"cmd":"resume","session_id":"s","turn":1,"expected_generation":18446744073709551616}"#,
         br#"{"jsonrpc":"2.0","id":null,"method":"initialize","params":{"protocolVersion":1}}"#,
         br#"{"jsonrpc":"2.0","id":[{}],"method":"session/prompt","params":{"sessionId":0}}"#,
         br#"{"jsonrpc":"2.0","method":"session/cancel","params":[]}"#,

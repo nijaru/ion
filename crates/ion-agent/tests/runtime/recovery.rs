@@ -58,6 +58,42 @@ fn interrupted(rt: &Runtime, path: &std::path::Path) -> SqliteJournal {
 }
 
 #[tokio::test]
+async fn resume_rejects_foreign_sessions_before_and_after_settlement() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("paused.db");
+    let rt = Runtime::builder(ScriptedProvider::new([say("recovered")]), model())
+        .build()
+        .unwrap();
+    drop(interrupted(&rt, &path));
+    let s = rt.open_existing(&path).await.unwrap();
+    let target = s.recovery().await.unwrap().unwrap();
+    let mut foreign = target.clone();
+    foreign.session_id = SessionId("foreign".into());
+    let reject_foreign = || async {
+        assert!(matches!(
+            s.resume(foreign.clone(), Default::default()).await,
+            Err(RuntimeError::Machine(MachineError::InvalidEvent(_)))
+        ));
+    };
+    reject_foreign().await;
+    assert_eq!(s.recovery().await.unwrap(), Some(target.clone()));
+    let run = s
+        .resume(target.clone(), Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    run.wait().await.unwrap();
+    reject_foreign().await;
+    assert!(
+        s.resume(target, Default::default())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn scheduled_recovery_can_stop_before_and_after_admission_without_polling_join() {
     use ion_agent::{EventStream, TurnOutcome};
     let dir = tempfile::tempdir().unwrap();
