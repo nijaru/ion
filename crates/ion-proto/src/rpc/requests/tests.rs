@@ -26,6 +26,22 @@ fn invalid_frames_cannot_claim_an_ambiguous_request_id() {
 }
 
 #[test]
+fn correlation_limit_counts_decoded_utf8_bytes_even_on_invalid_commands() {
+    let mut id = "é".repeat(MAX_ID_BYTES / 2);
+    let frame = |id: &str, cmd: &str| {
+        serde_json::to_vec(&serde_json::json!({"id": id, "cmd": cmd})).unwrap()
+    };
+    assert_eq!(
+        decode(&frame(&id, "status")).unwrap().id.as_ref(),
+        Some(&id)
+    );
+    id.push('x');
+    for cmd in ["status", "unknown"] {
+        assert!(matches!(decode(&frame(&id, cmd)), Err((None, _))));
+    }
+}
+
+#[test]
 fn oversized_reply_keeps_the_request_id() {
     let err = ProtoError::Io(io::Error::other("x".repeat(MAX_LINE_BYTES)));
     let buf = reply(Some("caller".into()), Err(err)).unwrap();

@@ -14,6 +14,8 @@ use crate::{
     framing::{Line, MAX_LINE_BYTES, encode},
 };
 
+// Leave room for a correlated receipt or error even after JSON escaping.
+const MAX_ID_BYTES: usize = 4096;
 const MAX_PENDING: usize = 128;
 const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 
@@ -27,15 +29,22 @@ fn decode(buf: &[u8]) -> Result<Request, (Option<String>, ProtoError)> {
         id: String,
     }
 
-    serde_json::from_slice(buf).map_err(|err| {
+    let req: Request = serde_json::from_slice(buf).map_err(|err| {
         // Recover correlation only from an intact object with one valid id.
         let id = if buf.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
             serde_json::from_slice::<Header>(buf).ok().map(|h| h.id)
         } else {
             None
         };
-        (id, err.into())
-    })
+        (
+            id.filter(|id| id.len() <= MAX_ID_BYTES),
+            ProtoError::from(err),
+        )
+    })?;
+    if req.id.as_ref().is_some_and(|id| id.len() > MAX_ID_BYTES) {
+        return Err((None, ProtoError::InvalidRequest("request id too long")));
+    }
+    Ok(req)
 }
 
 pub(super) async fn commands(
@@ -326,14 +335,7 @@ pub(super) fn reply(
         blocked_seq: None,
         min_bytes: None,
     };
-    match encode(&msg, MAX_LINE_BYTES) {
-        Err(ProtoError::FrameTooLarge) => {
-            // Only the identifier itself can still exceed the frame budget.
-            msg.id = None;
-            encode(&msg, MAX_LINE_BYTES)
-        }
-        out => out,
-    }
+    encode(&msg, MAX_LINE_BYTES)
 }
 
 #[cfg(test)]

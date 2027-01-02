@@ -66,6 +66,8 @@ const DISK_CAPTURE: usize = 32 * 1024 * 1024;
 pub(super) struct Owner {
     #[cfg(test)]
     lose_ack: Option<&'static str>,
+    #[cfg(test)]
+    before_ack: Option<Box<dyn FnOnce() + Send>>,
     db: JournalStore,
     index: Index,
     publication: Publication,
@@ -145,6 +147,8 @@ impl Owner {
             Self {
                 #[cfg(test)]
                 lose_ack: None,
+                #[cfg(test)]
+                before_ack: None,
                 db,
                 index,
                 publication: Publication {
@@ -241,6 +245,10 @@ impl Owner {
         let mut out = self.db.commit(plan)?;
         if let CommitOutcome::Applied(records) = &mut out {
             // SQLite committed, but neither the projection nor observers have seen it.
+            #[cfg(test)]
+            if let Some(hook) = self.before_ack.take() {
+                hook();
+            }
             #[cfg(test)]
             if let Some(kind) = self.lose_ack
                 && records.iter().any(|r| r.entry.kind() == kind)

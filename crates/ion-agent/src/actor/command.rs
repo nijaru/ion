@@ -45,6 +45,11 @@ pub(crate) enum Reconfigure {
     },
 }
 
+pub(crate) enum AdmissionGuard {
+    BeforeCommit(CancellationToken),
+    StopRacingCommit(CancellationToken),
+}
+
 pub(crate) enum InputTarget {
     Fresh,
     Turn(TurnId),
@@ -66,7 +71,7 @@ pub(crate) enum Command {
     },
     Input {
         target: InputTarget,
-        guard: Option<CancellationToken>,
+        guard: Option<AdmissionGuard>,
         key: Option<RequestKey>,
         input: Message,
         tx: Reply<Admission>,

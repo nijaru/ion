@@ -12,7 +12,7 @@ use super::{
 use crate::{
     Notice, Observer, RuntimeError,
     actor::{
-        command::{Command, InputTarget, Reply, Settlement, StopReply},
+        command::{AdmissionGuard, Command, InputTarget, Reply, Settlement, StopReply},
         join_error,
     },
 };
@@ -122,8 +122,13 @@ impl SessionClient {
         input: Message,
         cancel: CancellationToken,
     ) -> Result<Admission, RuntimeError> {
-        self.admit(InputTarget::Fresh, key, input, Some(cancel))
-            .await
+        self.admit(
+            InputTarget::Fresh,
+            key,
+            input,
+            Some(AdmissionGuard::StopRacingCommit(cancel)),
+        )
+        .await
     }
 
     /// Runs an explicitly selected tool in an idle session without starting a model turn.
@@ -148,7 +153,7 @@ impl SessionClient {
         target: InputTarget,
         key: Option<RequestKey>,
         input: Message,
-        guard: Option<CancellationToken>,
+        guard: Option<AdmissionGuard>,
     ) -> Result<Admission, RuntimeError> {
         if !input.is_user_input() {
             return Err(ion_session::MachineError::InvalidEvent(

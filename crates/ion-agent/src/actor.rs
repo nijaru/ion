@@ -27,7 +27,7 @@ mod execution;
 mod model;
 mod peer;
 use crate::{Admission, CloseMode, CloseReport, InterruptReport, ReceiptStatus, TurnSummary};
-use command::{Command, Reply, ResultSlot, Settlement, StopReply};
+use command::{AdmissionGuard, Command, Reply, ResultSlot, Settlement, StopReply};
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -346,7 +346,7 @@ impl SessionActor {
         &mut self,
         ev: Event,
         next: Option<Activation>,
-        guard: Option<CancellationToken>,
+        guard: Option<AdmissionGuard>,
     ) -> Result<Admission, RuntimeError> {
         let steering = matches!(ev, Event::Steer { .. });
         let key = match &ev {
@@ -360,11 +360,16 @@ impl SessionActor {
             }
             _ => None,
         };
+        let (cancelled, stop_on_commit) = match &guard {
+            None => (false, None),
+            Some(AdmissionGuard::BeforeCommit(token)) => (token.is_cancelled(), None),
+            Some(AdmissionGuard::StopRacingCommit(token)) => (token.is_cancelled(), Some(token)),
+        };
         let (turn, mut step) = self.owner.admit(
             &head,
             rec.as_ref(),
             ev,
-            guard.as_ref().is_some_and(CancellationToken::is_cancelled),
+            cancelled,
             self.work.compacting(),
             || self.profile.backend.available(),
         )?;
@@ -376,7 +381,7 @@ impl SessionActor {
             Disposition::Existing(rec)
         } else {
             let next = next.filter(|n| n.staged.is_some());
-            self.apply(step, guard.as_ref(), next).await?
+            self.apply(step, stop_on_commit, next).await?
         };
         match disposition {
             Disposition::Applied(()) if steering => Ok(Admission::Steered(turn)),

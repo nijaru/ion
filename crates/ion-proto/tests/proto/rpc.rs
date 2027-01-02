@@ -602,6 +602,13 @@ async fn oversized_and_invalid_lines_are_rejected_and_reader_recovers() {
         .unwrap();
     assert_eq!(client.recv().await.0["code"], "frame_too_large");
     assert_eq!(client.recv().await.0["code"], "invalid_request");
+    // The line fits, but echoing this ID in an admission receipt would not.
+    client
+        .send(json!({"id":"x".repeat(MAX_LINE_BYTES - 40), "cmd":"submit", "text":"x"}))
+        .await;
+    let err = client.recv().await.0;
+    assert_eq!(err["code"], "invalid_request");
+    assert!(err["id"].is_null());
     for req in [
         json!({"cmd":"unknown", "id":"unsupported"}),
         json!({"id":"invalid", "cmd":"submit", "text":42}),

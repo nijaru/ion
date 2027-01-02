@@ -1,4 +1,5 @@
 use super::{Admission, CancellationToken, RuntimeError, SessionClient};
+use crate::actor::command::{AdmissionGuard, InputTarget};
 use ion_ai::Message;
 use ion_session::{MachineError, RequestKey};
 use tokio::sync::{Mutex, watch};
@@ -124,7 +125,12 @@ impl FollowUp<'_> {
         loop {
             // Once handed off, await the actor even if cancellation races commit.
             match session
-                .submit_guarded(key.clone(), input.clone(), cancel.clone())
+                .admit(
+                    InputTarget::Fresh,
+                    key.clone(),
+                    input.clone(),
+                    Some(AdmissionGuard::BeforeCommit(cancel.clone())),
+                )
                 .await
             {
                 Err(RuntimeError::Machine(MachineError::TurnActive(_))) => {

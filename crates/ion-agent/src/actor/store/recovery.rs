@@ -43,6 +43,61 @@ async fn submit(session: &Session) -> Admission {
         .unwrap()
 }
 
+#[tokio::test]
+async fn withdrawing_follow_ups_during_ack_preserves_the_committed_run() {
+    let script = Arc::new(ScriptedProvider::new([answer("finished")]));
+    let rt = Runtime::builder(script.clone(), model()).build().unwrap();
+    let session = rt.open_memory().await.unwrap();
+    let input = Message {
+        role: Role::User,
+        parts: vec![ContentPart::Text("work".into())],
+    };
+    let key = RequestKey("accepted".into());
+    let client = session.client();
+    session
+        .port
+        .commit(move |store| {
+            store.before_ack = Some(Box::new(move || client.cancel_follow_ups()));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let ticket = session
+        .enqueue_follow_up(Some(key.clone()), input.clone())
+        .await;
+    let Admission::Started(run) = ticket.admit().await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(run.wait().await.unwrap().text, "finished");
+
+    // Cancel FIFO heads before handoff: the actor must still resolve known keys.
+    for (key, existing) in [(key, true), (RequestKey("fresh".into()), false)] {
+        let ticket = session.enqueue_follow_up(Some(key), input.clone()).await;
+        session.cancel_follow_ups();
+        let result = ticket.admit().await;
+        if existing {
+            assert!(matches!(result, Ok(Admission::Existing { .. })));
+        } else {
+            assert!(matches!(result, Err(RuntimeError::AdmissionCancelled)));
+        }
+    }
+    // A guarded fresh submission still owns a stop racing its commit.
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let signal = cancel.clone();
+    session
+        .port
+        .commit(move |store| {
+            store.before_ack = Some(Box::new(move || signal.cancel()));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let run = session.submit_fresh(input, cancel).await.unwrap();
+    assert_eq!(run.wait().await.unwrap().outcome, TurnOutcome::Stopped);
+    session.close().await.unwrap();
+    assert_eq!(script.requests().len(), 1);
+}
+
 async fn lose_end_ack(rt: &Runtime, path: &std::path::Path) -> (Session, crate::Run) {
     let session = rt.open_new(path).await.unwrap();
     session
