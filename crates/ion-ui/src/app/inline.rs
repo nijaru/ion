@@ -189,14 +189,14 @@ impl TuiApp {
                 }
                 if self.session.publication.is_none() {
                     if hold == Some(self.session.next_item) {
-                        break;
+                        return Ok(true);
                     }
                     if self.session.next_item < self.session.transcript.items().len() {
                         self.remember_cut(out.inline_mark());
                     }
                     let Some(item) = self.session.transcript.items().get(self.session.next_item)
                     else {
-                        break;
+                        return Ok(true);
                     };
                     let Some(group) = item_group(item) else {
                         self.session.next_item += 1;
@@ -204,7 +204,7 @@ impl TuiApp {
                         continue;
                     };
                     if !self.stage_publication(group) {
-                        break;
+                        return Ok(true);
                     }
                 }
                 if let Some(p) = &mut self.session.publication {
@@ -243,6 +243,9 @@ impl TuiApp {
                 return Ok(false);
             }
         }
+        // Draining a previous write can spend this tick's row or byte budget
+        // before we submit another unit. Paint the dock, then resume publication.
+        self.session.scheduler.immediate();
         Ok(true)
     }
 

@@ -453,6 +453,54 @@ fn short_rows_replay_in_bounded_bursts_and_repaint_the_draft() {
     assert_eq!(s.matches('\n').count(), 257);
 }
 
+fn add_split_reply(app: &mut TuiApp) {
+    app.notice(Notice::Committed(Record {
+        seq: Seq(1),
+        entry: Entry::AssistantCommitted {
+            turn: TurnId(1),
+            attempt: ion_session::AttemptId(1),
+            input_rev: Seq(0),
+            facts: vec![],
+            msg: Message {
+                role: Role::Assistant,
+                parts: vec![ContentPart::Text(format!(
+                    "BEGINNING {} ENDING\n\nNEXT",
+                    "a".repeat(17_000)
+                ))],
+            },
+            stop: ion_ai::StopReason::EndTurn,
+            usage: None,
+            response_id: None,
+        },
+    }))
+    .unwrap();
+}
+
+#[test]
+fn draining_a_tall_paragraph_keeps_the_following_answer_scheduled() {
+    for width in [80, 512] {
+        let mut app = TuiApp::new(width, 24);
+        let writer = Rc::new(RefCell::new(Out::default()));
+        let mut out = ShadowDiff::new(Writer(writer.clone()));
+        let now = Instant::now();
+        let mut events = VecDeque::from([TermEvent::Key(Key::Char('q'))]);
+        app.pump(&mut events, now, &mut out).unwrap();
+        add_split_reply(&mut app);
+        // Both widths split the first paragraph across byte budgets. Only the narrow layout
+        // exhausts the row budget when the first paragraph finishes.
+        for _ in 0..8 {
+            app.pump(&mut events, now, &mut out).unwrap();
+        }
+        let mut term = vt100::Parser::new(24, width, 0);
+        term.process(&writer.borrow().buf);
+        let frame = term.screen().contents();
+        assert!(
+            frame.contains("NEXT") && frame.contains('q'),
+            "{width}: {frame}"
+        );
+    }
+}
+
 #[test]
 fn resizing_a_budget_split_paragraph_retries_the_whole_unit_or_skips_it() {
     // A height-only resize keeps the known soft wraps. Without a cursor
@@ -464,26 +512,7 @@ fn resizing_a_budget_split_paragraph_retries_the_whole_unit_or_skips_it() {
         let now = Instant::now();
         let mut events = VecDeque::from([TermEvent::Key(Key::Char('q'))]);
         app.pump(&mut events, now, &mut out).unwrap();
-        app.notice(Notice::Committed(Record {
-            seq: Seq(1),
-            entry: Entry::AssistantCommitted {
-                turn: TurnId(1),
-                attempt: ion_session::AttemptId(1),
-                input_rev: Seq(0),
-                facts: vec![],
-                msg: Message {
-                    role: Role::Assistant,
-                    parts: vec![ContentPart::Text(format!(
-                        "BEGINNING {} ENDING\n\nNEXT",
-                        "a".repeat(17_000)
-                    ))],
-                },
-                stop: ion_ai::StopReason::EndTurn,
-                usage: None,
-                response_id: None,
-            },
-        }))
-        .unwrap();
+        add_split_reply(&mut app);
         assert_eq!(app.pump(&mut events, now, &mut out).unwrap(), None);
         let prefix = std::mem::take(&mut writer.borrow_mut().buf);
         assert!(prefix.ends_with(b"aaaaaaaaaa"));
