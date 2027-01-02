@@ -48,7 +48,7 @@ enum Pending {
     Prompt {
         start: prompt::Cursor,
         end: prompt::Cursor,
-        row: Option<Row>,
+        row: Option<prompt::Publication>,
     },
     Blocks {
         detail: Detail,
@@ -105,7 +105,7 @@ impl Compact {
         let pending = if let Some(start) = render(&mut out, items, layout.width, detail, &previews)
         {
             let mut end = start.clone();
-            let row = end.next(&items[0]).map(prompt::Line::render);
+            let row = end.publication(&items[0], layout.native);
             Pending::Prompt { start, end, row }
         } else {
             Pending::Blocks {
@@ -136,7 +136,7 @@ impl Compact {
             Pending::Prompt { start, end, row } => {
                 start.resize(w);
                 end.clone_from(start);
-                *row = end.next(&items[0]).map(prompt::Line::render);
+                *row = end.publication(&items[0], layout.native);
             }
             Pending::Blocks {
                 detail,
@@ -154,19 +154,31 @@ impl Compact {
     }
 
     pub(crate) fn unit(&self) -> Option<PublicationUnit<'_>> {
-        if self.blank.is_none()
-            && let Pending::Blocks { staged, .. } = &self.pending
-            && let Some((row, position)) = staged.front()
-            && position.prose
-        {
-            return Some(PublicationUnit::Prose(&row.spans));
+        if let Some(blank) = &self.blank {
+            return Some(PublicationUnit::Fixed(&blank.spans));
         }
-        self.row().map(|row| PublicationUnit::Fixed(&row.spans))
+        match &self.pending {
+            Pending::Prompt { row, .. } => match row.as_ref()? {
+                prompt::Publication::Native(lines) => Some(PublicationUnit::Prompt(lines)),
+                prompt::Publication::Fixed(row) => Some(PublicationUnit::Fixed(&row.spans)),
+            },
+            Pending::Blocks { staged, .. } => {
+                let (row, position) = staged.front()?;
+                Some(if position.prose {
+                    PublicationUnit::Prose(&row.spans)
+                } else {
+                    PublicationUnit::Fixed(&row.spans)
+                })
+            }
+        }
     }
 
     pub(crate) fn row(&self) -> Option<&Row> {
         self.blank.as_ref().or_else(|| match &self.pending {
-            Pending::Prompt { row, .. } => row.as_ref(),
+            Pending::Prompt { row, .. } => match row.as_ref()? {
+                prompt::Publication::Fixed(row) => Some(row),
+                prompt::Publication::Native(_) => None,
+            },
             Pending::Blocks { staged, .. } => staged.front().map(|(row, _)| row),
         })
     }
@@ -187,7 +199,7 @@ impl Compact {
         match &mut self.pending {
             Pending::Prompt { start, end, row } => {
                 start.clone_from(end);
-                *row = end.next(item).map(prompt::Line::render);
+                *row = end.publication(item, self.layout.native);
             }
             Pending::Blocks { staged, .. } => {
                 staged.pop_front();
@@ -196,7 +208,7 @@ impl Compact {
     }
 
     pub(crate) fn done(&self) -> bool {
-        self.row().is_none()
+        self.unit().is_none()
     }
 }
 

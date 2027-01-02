@@ -2304,19 +2304,16 @@ fn streaming_reply_keeps_its_separator_when_committed() {
         .unwrap();
         app.render(now, &mut out).unwrap();
         if mode == Mode::Inline {
-            let ansi = String::from_utf8(out.into_inner()).unwrap();
-            let rows: Vec<_> = ansi
-                .split("\x1b[?25l\x1b[?7l\x1b[0m")
-                .skip(1)
-                .map(|s| s.split_once("\x1b[?7h").unwrap().0)
-                .collect();
-            let [tool, blank] = &rows[rows.len() - 2..] else {
-                unreachable!()
-            };
-            assert!(tool.contains('•') && tool.contains("Bash"), "{rows:?}");
-            assert!(!blank.contains("Reply") && blank.is_ascii(), "{rows:?}");
-            let (_, reply) = ansi.rsplit_once("\x1b[?25l\x1b[?7l\x1b[0m").unwrap();
-            assert!(reply.contains("\x1b[?7h Reply\r\n"), "{reply:?}");
+            let mut term = vt100::Parser::new(12, 40, 0);
+            term.process(&out.into_inner());
+            let visible = term.screen().contents();
+            let rows: Vec<_> = visible.lines().collect();
+            let at = rows.iter().position(|s| s.trim() == "Reply").unwrap();
+            assert!(rows[at - 1].trim().is_empty(), "{visible:?}");
+            assert!(
+                rows[at - 2].contains('•') && rows[at - 2].contains("Bash"),
+                "{visible:?}"
+            );
         } else {
             let frame = out.shadow().unwrap();
             for y in reply - 2..=reply {

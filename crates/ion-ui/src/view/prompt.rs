@@ -1,9 +1,11 @@
 use std::{borrow::Cow, ops::Range};
 
+use ion_ai::ContentPart;
 use ion_session::{Item, ItemKind};
+use ion_tui::screen::PublicationUnit;
 
 use super::{Row, project::part_text, style::PROMPT};
-use crate::display::printable_ascii;
+use crate::{Span, display::printable_ascii};
 use ion_tui::layout::{BreakPolicy, line};
 
 // Offsets are local to a part. Keep the previous range so a seek can restore
@@ -15,6 +17,11 @@ pub(super) struct Cursor {
     start: usize,
     previous: Option<Range<usize>>,
     width: u16,
+}
+
+pub(super) enum Publication {
+    Fixed(Row),
+    Native(Vec<Span>),
 }
 
 pub(super) struct Line<'a> {
@@ -29,8 +36,8 @@ pub(super) struct Line<'a> {
 impl Line<'_> {
     pub fn render(self) -> Row {
         let mut row = if self.rail {
-            let mut row = Row::plain("┃ ", PROMPT);
-            row.prefix = "┃ ".len();
+            let mut row = Row::plain(PublicationUnit::PROMPT_MARKER, PROMPT);
+            row.prefix = PublicationUnit::PROMPT_MARKER.len();
             row.continuation.indent = 2;
             row
         } else {
@@ -64,6 +71,46 @@ impl Cursor {
         self.width = w;
     }
 
+    pub fn publication(&mut self, item: &Item, native: bool) -> Option<Publication> {
+        if native && self.width > 2
+            && let ItemKind::User(msg) = &item.kind
+            && let Some(ContentPart::Text(text)) = msg.parts.get(self.part)
+            // Don't turn an already published fixed prefix into a new prompt
+            // after a resize, or rescan its suffix on every physical row.
+            && (self.start == 0 || text.as_bytes()[self.start - 1] == b'\n')
+            && text.len() - self.start > usize::from(self.width - 2)
+        {
+            let mut tail = &text[self.start..];
+            let mut lines = Vec::new();
+            for _ in 0..PublicationUnit::MAX_PROMPT_LINES {
+                let pair = tail.split_once('\n');
+                let body = pair.map_or(tail, |(s, _)| s.strip_suffix('\r').unwrap_or(s));
+                if !printable_ascii(body) {
+                    break;
+                }
+                lines.push(Span::new(body, PROMPT));
+                let Some((_, rest)) = pair else {
+                    self.finish_part(text.len());
+                    break;
+                };
+                tail = rest;
+                self.start = text.len() - tail.len();
+            }
+            if !lines.is_empty() {
+                self.previous = None;
+                return Some(Publication::Native(lines));
+            }
+        }
+        self.next(item)
+            .map(|line| Publication::Fixed(line.render()))
+    }
+
+    fn finish_part(&mut self, len: usize) {
+        self.part += 1;
+        self.base += len + 1;
+        self.start = 0;
+    }
+
     pub fn next<'a>(&mut self, item: &'a Item) -> Option<Line<'a>> {
         let text = match &item.kind {
             ItemKind::Operator(s) if self.part == 0 => Cow::Borrowed(s.as_str()),
@@ -89,9 +136,7 @@ impl Cursor {
             self.start = row.consumed_to;
             self.previous = Some(range.clone());
         } else {
-            self.part += 1;
-            self.base += text.len() + 1;
-            self.start = 0;
+            self.finish_part(text.len());
         }
         Some(Line {
             text,

@@ -411,7 +411,7 @@ fn a_resize_can_cancel_the_untouched_park_without_switching_buffers() {
 }
 
 #[test]
-fn short_rows_replay_in_bounded_bursts_and_repaint_the_draft() {
+fn short_fixed_rows_replay_in_bounded_bursts_and_repaint_the_draft() {
     let mut app = TuiApp::new(40, 10);
     let writer = Rc::new(RefCell::new(Out::default()));
     app.admitted(TurnId(1));
@@ -421,7 +421,7 @@ fn short_rows_replay_in_bounded_bursts_and_repaint_the_draft() {
     app.pump(&mut events, now, &mut out).unwrap();
     let start = writer.borrow().buf.len();
     let text = (0..256)
-        .map(|i| format!("publish:{i:03}"))
+        .map(|i| format!("publish:{i:03}\t"))
         .collect::<Vec<_>>()
         .join("\n");
     add(&mut app, &text);

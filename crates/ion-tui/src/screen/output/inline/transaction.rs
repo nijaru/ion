@@ -34,7 +34,7 @@ impl Transaction {
         self.delimiter
             + match self.layout {
                 Layout::Fixed { slack: false, .. } => 1, // LF
-                _ => 2,                                  // IND or CRLF
+                _ => 2,                                  // IND or LF/CR
             }
     }
 
@@ -151,7 +151,7 @@ impl Pending {
         let phase = tx.phase(self.off);
         // Once the dock is erased and the first payload byte is accepted,
         // native prose is just text and SGR under autowrap. Finish through
-        // CRLF at the terminal's current width: stopping would drop the suffix,
+        // LF/CR at the terminal's current width: stopping would drop the suffix,
         // and replaying could duplicate a prefix already in scrollback.
         // The old dock reservation, unlike the text, depends on geometry.
         let finish = tx.writing_native_text(self.off)

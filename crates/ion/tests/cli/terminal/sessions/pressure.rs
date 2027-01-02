@@ -188,6 +188,40 @@ async fn repeated_cuts_keep_published_repairs_and_logs_on_responses() {
 }
 
 #[tokio::test]
+async fn resizing_during_a_submitted_paste_keeps_the_prompt_tail_and_next_draft() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
+    tty.ready().await;
+    let prompt = format!(
+        "{}CUT {}\nEND OF PASTE",
+        "a".repeat(4096),
+        "b".repeat(256 * 1024)
+    );
+    tty.send(&format!("\x1b[200~{prompt}\x1b[201~\r")).await;
+    let (mut conn, req) = request(&sock).await;
+    assert_eq!(
+        req["messages"].as_array().unwrap().last().unwrap()["content"],
+        prompt
+    );
+    // Stop reading mid-line so the terminal can't accept the entire paste
+    // before we shrink it and type the next draft.
+    tty.take_until("CUT ").await;
+    resize(&mut tty, 78, 26);
+    tty.send("next draft").await;
+    say(&mut conn, "REPLIED").await;
+    tty.until_frame("submitted paste and next draft", |frame| {
+        frame.contains("┃ END OF PASTE")
+            && frame.contains("REPLIED")
+            && frame.contains("next draft")
+    })
+    .await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn resizing_during_native_output_keeps_the_tail_and_following_paragraph() {
     let sock = listen().await;
     let cli = Cli::new();

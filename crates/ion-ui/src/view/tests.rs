@@ -490,6 +490,63 @@ fn pending_prompt_reflows_only_unpublished_text_on_each_resize() {
 }
 
 #[test]
+fn inline_prompt_wraps_whole_printable_lines_without_repeating_the_rail() {
+    use ion_tui::screen::PublicationUnit::Prompt;
+    let text = "  ab cd ef gh ij kl mn  ".repeat(20);
+    let user = item(
+        1,
+        ItemKind::User(Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text(format!("first\n{text}\r\nlast"))],
+        }),
+    );
+    let mut staged = super::Compact::new(&user, (22, 10), true, Detail::Inline(false), None);
+    assert_eq!(staged.row().unwrap().text(), "");
+    staged.advance(&user);
+    let Some(Prompt(lines)) = staged.unit() else {
+        panic!("expected native lines")
+    };
+    assert_eq!(
+        lines.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+        ["first", &text, "last"]
+    );
+    staged.advance(&user);
+    assert!(staged.done());
+}
+
+#[test]
+fn native_prompt_batch_resumes_at_the_first_unpublished_hard_line() {
+    use ion_tui::screen::PublicationUnit::{self, Fixed, Prompt};
+    let n = PublicationUnit::MAX_PROMPT_LINES;
+    let text = format!("{}界\n{}\n", "abc\n".repeat(n), "x".repeat(600));
+    let user = item(
+        1,
+        ItemKind::User(Message {
+            role: Role::User,
+            parts: vec![ContentPart::Text(text), ContentPart::Text("tail".into())],
+        }),
+    );
+    let items = std::slice::from_ref(&user);
+    let mut staged = super::Compact::new(&user, (80, 24), false, Detail::Inline(false), None);
+    assert!(matches!(staged.unit(), Some(Prompt(lines)) if lines.len() == n));
+    staged.advance(&user);
+    assert_eq!(staged.row().unwrap().text(), "┃ 界");
+    staged.advance(&user);
+    assert!(matches!(staged.unit(), Some(Prompt(_))));
+    staged.resize(items, (513, 24));
+    assert_eq!(staged.row().unwrap().content(), "x".repeat(508));
+    staged.advance(&user);
+    staged.resize(items, (80, 24));
+    // A partial fixed line must not be promoted or repeated.
+    assert!(matches!(staged.unit(), Some(Fixed(_))));
+    for expected in ["x".repeat(76), "x".repeat(16), String::new(), "tail".into()] {
+        assert_eq!(staged.row().unwrap().content(), expected);
+        staged.advance(&user);
+    }
+    assert!(staged.done());
+}
+
+#[test]
 fn native_units_come_from_unwrapped_assistant_paragraphs_only() {
     use ion_tui::screen::PublicationUnit::{Fixed, Prose};
     let reply = item(

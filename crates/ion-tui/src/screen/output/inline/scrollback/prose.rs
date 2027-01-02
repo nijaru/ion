@@ -63,7 +63,7 @@ fn pending_wrap_consumes_no_extra_row_or_scroll() {
                 let bytes = std::str::from_utf8(&out.out).unwrap();
                 assert!(bytes.starts_with("\x1b[?2026h") && bytes.ends_with("\x1b[?2026l"));
                 let (_, text) = bytes.split_once("\x1b[?7h").unwrap();
-                let (text, paint) = text.split_once("\r\n").unwrap();
+                let (text, paint) = text.split_once("\n\r").unwrap();
                 assert!(!text.contains(['H', '\r', '\n']));
                 assert!(paint.starts_with("\n\n\x1b[?25l\x1b[?7l"));
                 term.drain(&mut out);
@@ -216,38 +216,71 @@ fn resize_at_each_paragraph_byte_preserves_the_entire_native_line() {
     for (w, next) in [(100, 42), (42, 22), (22, 80), (80, 40), (40, 80)] {
         let spans = payload(w, usize::from(w) * 2 + 1);
         let text = spans.iter().map(|s| s.text.as_str()).collect::<String>();
-        for probe in [false, true] {
-            for cut in 0.. {
-                let (mut term, mut out) = writer(w, 10);
-                out.out.cut = Some((cut, ErrorKind::WouldBlock));
-                let unit = PublicationUnit::Prose(&spans);
-                if out.publish(unit, 0).unwrap() == Some(WriteStatus::Drained)
-                    && out.paint(frame(w, 10)).unwrap() == WriteStatus::Drained
-                {
-                    break;
-                }
-                let delimited = out.out.buf.windows(2).any(|s| s == b"\r\n");
-                feed_prefix(&mut term, &mut out.out.buf);
-                term.resize(next, 10);
-                out.set_geometry((next, 10));
-                assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
-                term.feed(&std::mem::take(&mut out.out.buf));
-                out.clear_resized_dock(|| probe.then(|| term.cursor()))
-                    .unwrap();
-                let status = out.take_publication().unwrap();
-                if status == PublicationStatus::Cancelled {
-                    assert!(!delimited);
-                    out.publish(unit, 0).unwrap();
-                    assert_eq!(out.take_publication(), Some(PublicationStatus::Published));
-                }
-                out.paint(frame(next, 10)).unwrap();
-                term.feed(&out.into_inner().buf);
-                assert_eq!(
-                    term.logical(),
-                    [SHELL, &[text.as_str()], DOCK].concat(),
-                    "{w}->{next} cut {cut} {status:?} probe {probe}"
-                );
+        check_resize(w, next, PublicationUnit::Prose(&spans), &[&text]);
+    }
+}
+
+#[test]
+fn native_prompt_rejects_untrusted_breaks_and_control_sequences() {
+    let (_, mut out) = start(42, 10);
+    for text in ["bad\nline", "bad\r", "tab\t", "bad\x1b[2J", "界"] {
+        let lines = [Span::new(text, crate::style::PROMPT)];
+        assert_eq!(
+            out.publish(PublicationUnit::Prompt(&lines), 1)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    assert!(out.out.is_empty());
+}
+
+#[test]
+fn resize_inside_prompt_markers_and_hard_breaks_keeps_each_line_once() {
+    for (w, next) in [(42, 22), (22, 42)] {
+        let body = "x".repeat(usize::from(w) - 2);
+        let wrapped = "z".repeat(95);
+        let lines = [body.as_str(), "", &wrapped].map(|s| Span::new(s, crate::style::PROMPT));
+        check_resize(
+            w,
+            next,
+            PublicationUnit::Prompt(&lines),
+            &[&format!("┃ {body}"), "┃ ", &format!("┃ {wrapped}")],
+        );
+    }
+}
+
+fn check_resize(w: u16, next: u16, unit: PublicationUnit<'_>, expected: &[&str]) {
+    for probe in [false, true] {
+        for cut in 0.. {
+            let (mut term, mut out) = writer(w, 10);
+            out.out.cut = Some((cut, ErrorKind::WouldBlock));
+            if out.publish(unit, 0).unwrap() == Some(WriteStatus::Drained)
+                && out.paint(frame(w, 10)).unwrap() == WriteStatus::Drained
+            {
+                break;
             }
+            let delimited = out.out.buf.windows(2).any(|s| s == b"\n\r");
+            feed_prefix(&mut term, &mut out.out.buf);
+            term.resize(next, 10);
+            out.set_geometry((next, 10));
+            assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
+            term.feed(&std::mem::take(&mut out.out.buf));
+            out.clear_resized_dock(|| probe.then(|| term.cursor()))
+                .unwrap();
+            let status = out.take_publication().unwrap();
+            if status == PublicationStatus::Cancelled {
+                assert!(!delimited);
+                out.publish(unit, 0).unwrap();
+                assert_eq!(out.take_publication(), Some(PublicationStatus::Published));
+            }
+            out.paint(frame(next, 10)).unwrap();
+            term.feed(&out.into_inner().buf);
+            assert_eq!(
+                term.logical(),
+                [SHELL, expected, DOCK].concat(),
+                "{w}->{next} cut {cut} {status:?} probe {probe}"
+            );
         }
     }
 }
@@ -319,7 +352,7 @@ fn a_paragraph_spanning_ticks_earns_one_receipt_and_one_delimiter() {
     assert_eq!(out.take_publication(), Some(PublicationStatus::Published));
     assert_eq!(out.remaining_rows(), 0);
     out.paint(frame(42, 8)).unwrap();
-    assert_eq!(out.out.windows(2).filter(|s| *s == b"\r\n").count(), 1);
+    assert_eq!(out.out.windows(2).filter(|s| *s == b"\n\r").count(), 1);
     term.drain(&mut out);
     assert_eq!(term.logical(), [SHELL, &[text.as_str()], DOCK].concat());
 }

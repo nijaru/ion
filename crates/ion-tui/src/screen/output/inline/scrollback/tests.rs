@@ -621,8 +621,11 @@ fn history_parks_relative_to_the_caret_before_height_growth_is_reported() {
         term.feed(format!("{}\r\n", shell.join("\r\n")).as_bytes());
         let mut out = start(&term, Some(term.cursor()));
         publish(&mut out, &["latest command"]);
-        out.paragraph(&[Span::new("latest answer", Style::default())], 0)
-            .unwrap();
+        out.publish(
+            super::PublicationUnit::Prose(&[Span::new("latest answer", Style::default())]),
+            0,
+        )
+        .unwrap();
         assert_eq!(out.take_publication(), Some(PublicationStatus::Published));
         if painted {
             repaint(&mut out, 4);

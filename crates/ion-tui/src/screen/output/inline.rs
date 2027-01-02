@@ -12,22 +12,30 @@ mod transaction;
 use transaction::Layout;
 pub(super) use transaction::Transaction;
 
-/// Only finalized, unrailed paragraphs may delegate line breaks to the tty.
+/// Native units have no positioning or repeated decoration at soft wraps.
 #[derive(Clone, Copy, Debug)]
 pub enum PublicationUnit<'a> {
     Prose(&'a [Span]),
+    /// Each span is one literal source line, with a single leading marker.
+    Prompt(&'a [Span]),
     Fixed(&'a [Span]),
 }
 
 impl PublicationUnit<'_> {
+    pub const PROMPT_MARKER: &str = "┃ ";
+    pub const MAX_PROMPT_LINES: usize = super::ROWS as usize;
+
     pub fn eligible(spans: &[Span]) -> bool {
-        spans.iter().any(|s| !s.text.is_empty())
-            && spans.iter().all(|s| {
-                crate::layout::printable_ascii(&s.text)
-                    && s.style.surface == crate::style::Surface::Plain
-                    && s.style.bg.is_none()
-                    && !s.style.reverse
-            })
+        spans.iter().any(|s| !s.text.is_empty()) && Self::printable(spans)
+    }
+
+    fn printable(spans: &[Span]) -> bool {
+        spans.iter().all(|s| {
+            crate::layout::printable_ascii(&s.text)
+                && s.style.surface == crate::style::Surface::Plain
+                && s.style.bg.is_none()
+                && !s.style.reverse
+        })
     }
 }
 
@@ -500,19 +508,23 @@ impl<W: Write> ShadowDiff<W> {
         unit: PublicationUnit<'_>,
         pad: u16,
     ) -> io::Result<Option<WriteStatus>> {
-        match unit {
-            PublicationUnit::Fixed(line) => self.commit_row(line, pad),
-            PublicationUnit::Prose(spans) => self.paragraph(spans, pad),
-        }
-    }
-
-    fn paragraph(&mut self, spans: &[Span], pad: u16) -> io::Result<Option<WriteStatus>> {
+        let (spans, prompt) = match unit {
+            PublicationUnit::Fixed(line) => return self.commit_row(line, pad),
+            PublicationUnit::Prose(spans) => (spans, false),
+            PublicationUnit::Prompt(lines) => (lines, true),
+        };
         self.require_idle()?;
         if self.rows_left == 0 || self.row_bytes == 0 {
             return Ok(None);
         }
         let (w, h) = self.geometry;
-        if geometry(w, h) != self.geometry || !PublicationUnit::eligible(spans) {
+        let eligible = if prompt {
+            (1..=PublicationUnit::MAX_PROMPT_LINES).contains(&spans.len())
+                && PublicationUnit::printable(spans)
+        } else {
+            PublicationUnit::eligible(spans)
+        };
+        if geometry(w, h) != self.geometry || !eligible {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "native wrapping requires printable prose and uncapped geometry",
@@ -537,13 +549,30 @@ impl<W: Write> ShadowDiff<W> {
         erase_tail(&mut buf, Some(top), h)?;
         buf.extend_from_slice(b"\x1b[?7h");
         let payload = buf.len();
-        let mut cells = usize::from(pad.min(w - 1));
-        buf.resize(payload + cells, b' ');
+        let inset = usize::from(pad.min(w - 1));
+        let mut cells = inset;
+        let mut rows = 0;
+        buf.resize(payload + inset, b' ');
         let mut style = self.reset_style();
-        for span in spans {
+        for (i, span) in spans.iter().enumerate() {
+            if prompt && i > 0 {
+                rows += cells.div_ceil(usize::from(w));
+                // Advance before returning to column zero. A resize between
+                // CR and LF can reflow the completed line under the cursor,
+                // so the next marker overwrites its continuation.
+                buf.extend_from_slice(b"\n\r");
+                buf.resize(buf.len() + inset, b' ');
+                cells = inset;
+            }
             if style != Some(span.style) {
                 attributes(&mut buf, span.style, self.palette.as_ref())?;
                 style = Some(span.style);
+            }
+            if prompt {
+                // Only the marker is non-ASCII. Never admit control bytes
+                // or unknown-width glyphs from the prompt itself.
+                buf.extend_from_slice(PublicationUnit::PROMPT_MARKER.as_bytes());
+                cells += 2;
             }
             buf.extend_from_slice(span.text.as_bytes());
             cells += span.text.len();
@@ -551,7 +580,7 @@ impl<W: Write> ShadowDiff<W> {
         if style != self.reset_style() {
             buf.extend_from_slice(b"\x1b[0m");
         }
-        let rows = cells.div_ceil(usize::from(w));
+        rows += cells.div_ceil(usize::from(w));
         let tx = Transaction {
             anchor,
             payload,
@@ -559,9 +588,9 @@ impl<W: Write> ShadowDiff<W> {
             layout: Layout::Prose { rows },
             interrupted: None,
         };
-        // CR cancels pending wrap at W, 2W, ... . LF enters the first
-        // dock row. Reserving n-1 more scrolls only max(0, top+rows+n-h).
-        buf.extend_from_slice(b"\r\n");
+        // LF cancels pending wrap and enters the first dock row. Reserving
+        // n-1 more scrolls only max(0, top+rows+n-h).
+        buf.extend_from_slice(b"\n\r");
         buf.extend(std::iter::repeat_n(b'\n', usize::from(n - 1)));
         let dock = Dock::at(self.geometry, n, top);
         self.start(buf, None, None, Some(dock), Vec::new(), Some(tx))
