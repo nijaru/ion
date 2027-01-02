@@ -436,8 +436,32 @@ async fn native_search_tracks_accepted_model_and_credentials_even_when_child_env
     host.credentials_changed(&session, "google", CredentialChange::Login, String::new())
         .await
         .unwrap();
-    assert_eq!(id(), Some(explicit_id));
+    assert_eq!(id(), Some(explicit_id.clone()));
     assert_eq!(status(), "On · Gemini");
+    // Neither switching unrelated models nor leaving a matching active
+    // connection should pick up a different saved search target from disk.
+    home.update_config::<_, ConfigError>(|cfg| {
+        cfg.update_route(route("google", "replacement"));
+        let google = cfg.providers.iter_mut().find(|p| p.id == "google").unwrap();
+        google.models.swap(0, 1);
+        Ok(())
+    })
+    .unwrap();
+    host.switch_model(&session, &native("openai/first"))
+        .await
+        .unwrap();
+    assert_eq!(id(), Some(explicit_id.clone()));
+    host.switch_model(&session, &native("google/replacement"))
+        .await
+        .unwrap();
+    let matching = id().unwrap();
+    assert_ne!(matching, explicit_id);
+    host.switch_model(&session, &native("proxy/gemini"))
+        .await
+        .unwrap();
+    assert_eq!(id(), Some(explicit_id));
+    host.reload(&session).await.unwrap();
+    assert_eq!(id(), Some(matching));
     host.set_search(&session, Default::default()).await.unwrap();
     assert!(id().is_none());
     host.switch_model(&session, &native("openrouter/google/gemini"))

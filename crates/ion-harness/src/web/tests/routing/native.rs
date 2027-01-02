@@ -430,6 +430,37 @@ async fn explicit_models_use_their_own_connection_and_only_attempt_each_grant_on
 }
 
 #[tokio::test]
+async fn explicit_search_keeps_its_saved_target_while_shadowed_by_the_active_model() {
+    let f = Fixture::new().await;
+    let chosen = route("google").for_model("selected", None);
+    let models = f.models(&chosen);
+    let settings = serde_json::from_value(json!({"providers":["gemini"]})).unwrap();
+    let bind = |models| Search::bind(&settings, Default::default(), models, |_| None);
+    let unavailable = models
+        .with_active(SearchTarget::unavailable(&chosen))
+        .unwrap();
+    assert!(!bind(unavailable).eligible());
+    let local = Route::new("local", "model", "http://localhost:8000/v1");
+    let switched = models
+        .with_active(SearchTarget::unavailable(&local))
+        .unwrap();
+    for (models, expected) in [(models, "selected"), (switched, "test-model")] {
+        let search = bind(models);
+        let (calls, _) = script(
+            &search,
+            json!({"query":"test"}),
+            vec![response(401, json!({}))],
+        )
+        .await;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].url().path(),
+            format!("/v1beta/models/{expected}:generateContent")
+        );
+    }
+}
+
+#[tokio::test]
 async fn native_never_uses_an_unrelated_saved_account_or_an_incompatible_wire() {
     let f = Fixture::new().await;
     let mut proxy = Route::new("local", "gemini-3.1-pro-preview", "http://localhost:1234");

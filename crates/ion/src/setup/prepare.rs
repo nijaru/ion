@@ -51,7 +51,7 @@ pub(super) struct Resolved {
     opts: Options,
     pub cfg: Config,
     pub backend: ExecutionBackend,
-    pub search: SearchModels,
+    search: Option<SearchTarget>,
     pub model: ModelRef,
     pub meta: ModelMeta,
     pub effort: Option<Effort>,
@@ -160,10 +160,7 @@ impl Selection {
             return Err(input("Current model is unavailable; run /login or choose /model").into());
         }
         Ok(Resolved {
-            search: match self.source {
-                Source::Agent(_) => SearchModels::Peer,
-                Source::Native(..) => SearchModels::new(&home, &cfg, self.search.clone()),
-            },
+            search: self.search.clone(),
             request,
             home,
             opts,
@@ -218,6 +215,15 @@ impl Setup {
 }
 
 impl Resolved {
+    pub(super) fn search_models(&self, current: Option<&SearchModels>) -> SearchModels {
+        match self.backend {
+            ExecutionBackend::Agent(_) => SearchModels::Peer,
+            ExecutionBackend::Model(_) => current
+                .and_then(|models| models.with_active(self.search.clone()))
+                .unwrap_or_else(|| SearchModels::new(&self.home, &self.cfg, self.search.clone())),
+        }
+    }
+
     pub(super) fn owner(&self) -> Option<&str> {
         match &self.backend {
             ExecutionBackend::Agent(peer) => Some(peer.peer_id()),
@@ -238,6 +244,7 @@ impl Resolved {
         }
         self.opts.effort = self.effort;
         let mut setup = Setup {
+            search: self.search_models(None),
             home: self.home,
             opts: self.opts,
             mcp_cfg,
@@ -245,7 +252,6 @@ impl Resolved {
             cfg: Arc::new(self.cfg),
             env: self.env,
             backend: self.backend,
-            search: self.search,
             model: self.model,
             temporary_model: false,
         };

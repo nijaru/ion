@@ -688,7 +688,9 @@ distinguish **Off** from **Unavailable** and show the first eligible route.
 To search from a local model, select a provider explicitly. `openai-codex`,
 `openai`, `anthropic`, `gemini` (Google) and `openrouter` use the matching
 active connection, otherwise the first compatible saved model or the provider's
-default model. For example, `["openai"]` uses your OpenAI API key. `["deepseek"]`
+default model. Switching models changes which connection is active. Run
+`/reload` to pick up edits to the saved search connections.
+For example, `["openai"]` uses your OpenAI API key. `["deepseek"]`
 reads its key from the environment, independently of the active model's login.
 
 Codex and OpenAI accept allowed and blocked domains together. Anthropic

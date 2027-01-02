@@ -160,21 +160,18 @@ impl SearchModels {
         let active = active.map(Arc::new);
         let mut explicit = HashMap::new();
         for adapter in Adapter::MODELS {
-            if active
-                .as_ref()
-                .is_some_and(|t| Adapter::resolve(&t.route) == Some(adapter))
-            {
-                continue;
-            }
+            // Keep the fallback even while the active connection shadows it.
+            // Leaving that model must not require consulting disk again.
             let provider = adapter.provider();
             let route = cfg
                 .routes()
                 .find(|r| Adapter::resolve(r) == Some(adapter))
                 .or_else(|| cfg.bound_route(provider, default_model(provider)?))
                 .filter(|r| Adapter::resolve(r) == Some(adapter));
-            if let Some(target) =
-                route.and_then(|r| SearchTarget::resolve(home, &r, Credentials::Current))
-            {
+            let Some(route) = route else { continue };
+            if let Some(target) = active.as_ref().filter(|t| t.route == route) {
+                explicit.insert(adapter.product(), target.clone());
+            } else if let Some(target) = SearchTarget::resolve(home, &route, Credentials::Current) {
                 explicit.insert(adapter.product(), Arc::new(target));
             }
         }
@@ -184,6 +181,19 @@ impl SearchModels {
             explicit,
         }
     }
+    /// An in-place model change updates native search, not the session's
+    /// independently accepted provider bindings. Peers have no local catalog.
+    pub fn with_active(&self, target: Option<SearchTarget>) -> Option<Self> {
+        let Self::Local { home, explicit, .. } = self else {
+            return None;
+        };
+        Some(Self::Local {
+            home: home.clone(),
+            active: target.map(Arc::new),
+            explicit: explicit.clone(),
+        })
+    }
+
     pub(crate) fn configured(home: &IonHome, cfg: &Config) -> Self {
         let id = cfg
             .default_model
@@ -251,8 +261,13 @@ impl SearchModels {
             return Some((Adapter::resolve(&target.route)?, target, home));
         }
         let adapter = Adapter::model(id)?;
-        let target = explicit.get(&id).or(active.as_ref())?;
-        (Adapter::resolve(&target.route) == Some(adapter)).then_some((adapter, target, home))
+        // A matching active connection takes precedence even if its
+        // credentials are unavailable. Never silently try a sibling account.
+        let target = active
+            .iter()
+            .chain(explicit.get(&id))
+            .find(|t| Adapter::resolve(&t.route) == Some(adapter))?;
+        Some((adapter, target, home))
     }
     pub(super) fn describe(&self, route: &SearchRoute, ready: bool) -> RouteStatus {
         let p = route.provider();

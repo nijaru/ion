@@ -323,8 +323,9 @@ impl Host<'_> {
         {
             return Err("Execution owner changed; choose a model explicitly".into());
         }
+        let search = resolved.search_models(Some(self.scope.borrow().current().web.models()));
         let (tools, next) = self
-            .prepare_tools(session, resolved.cfg, &resolved.model, resolved.search)
+            .prepare_tools(session, resolved.cfg, &resolved.model, search)
             .map_err(|e| e.to_string())?;
         let meta = resolved.meta;
         let selected = ProfileChange::apply_resolved(
