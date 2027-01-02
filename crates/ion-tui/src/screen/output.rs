@@ -104,13 +104,6 @@ struct DockRow {
     entered: usize,
 }
 
-#[derive(Clone, Copy)]
-enum Rollback {
-    // Logical caret in a native line before terminal reflow.
-    Prose(usize),
-    Fixed,
-}
-
 #[derive(Clone)]
 struct Dock {
     size: (u16, u16),
@@ -122,7 +115,7 @@ struct Dock {
     cursor_at: usize,
     parked: bool,
     position_lost: bool,
-    rollback: Option<Rollback>,
+    rollback: bool,
 }
 
 impl Dock {
@@ -137,7 +130,7 @@ impl Dock {
             cursor_at: 0,
             parked: false,
             position_lost: false,
-            rollback: None,
+            rollback: false,
         }
     }
 
@@ -363,6 +356,13 @@ impl<W: Write> ShadowDiff<W> {
         self.pending.is_some()
     }
 
+    /// A started native paragraph can keep draining across geometry changes.
+    pub fn can_stream_native_text(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(Pending::writing_native_text)
+    }
+
     pub fn writing_frame(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.frame.is_some())
     }
@@ -447,10 +447,7 @@ impl<W: Write> ShadowDiff<W> {
     /// A resized tentative line needs a cursor report before replay is safe.
     pub fn needs_rollback(&self) -> bool {
         self.receipt == Some(PublicationStatus::Cancelled)
-            && self
-                .dock
-                .as_ref()
-                .is_some_and(|dock| dock.rollback.is_some())
+            && self.dock.as_ref().is_some_and(|dock| dock.rollback)
     }
 
     pub fn take_publication(&mut self) -> Option<PublicationStatus> {

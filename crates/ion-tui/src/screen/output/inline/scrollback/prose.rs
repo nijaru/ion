@@ -212,7 +212,7 @@ fn every_byte_fault_resumes_the_exact_transaction_including_paint() {
 }
 
 #[test]
-fn resize_at_each_paragraph_byte_erases_only_recoverable_prefixes() {
+fn resize_at_each_paragraph_byte_preserves_the_entire_native_line() {
     for (w, next) in [(100, 42), (42, 22), (22, 80), (80, 40), (40, 80)] {
         let spans = payload(w, usize::from(w) * 2 + 1);
         let text = spans.iter().map(|s| s.text.as_str()).collect::<String>();
@@ -232,7 +232,6 @@ fn resize_at_each_paragraph_byte_erases_only_recoverable_prefixes() {
                 out.set_geometry((next, 10));
                 assert_eq!(out.drain().unwrap(), WriteStatus::Drained);
                 term.feed(&std::mem::take(&mut out.out.buf));
-                let before = term.logical();
                 out.clear_resized_dock(|| probe.then(|| term.cursor()))
                     .unwrap();
                 let status = out.take_publication().unwrap();
@@ -243,22 +242,9 @@ fn resize_at_each_paragraph_byte_erases_only_recoverable_prefixes() {
                 }
                 out.paint(frame(next, 10)).unwrap();
                 term.feed(&out.into_inner().buf);
-                // A prefix requiring unconfirmed upward movement must stay
-                // untouched. All other cuts still deliver the whole paragraph.
-                let expected = if !probe && !delimited && status == PublicationStatus::Uncertain {
-                    let prefix = &before[SHELL.len()];
-                    assert!(
-                        prefix == &text
-                            || text.starts_with(prefix) && prefix.len() >= usize::from(next),
-                        "{w} -> {next} cut {cut}: {prefix:?}"
-                    );
-                    prefix
-                } else {
-                    &text
-                };
                 assert_eq!(
                     term.logical(),
-                    [SHELL, &[expected.as_str()], DOCK].concat(),
+                    [SHELL, &[text.as_str()], DOCK].concat(),
                     "{w}->{next} cut {cut} {status:?} probe {probe}"
                 );
             }
@@ -267,11 +253,14 @@ fn resize_at_each_paragraph_byte_erases_only_recoverable_prefixes() {
 }
 
 #[test]
-fn rollback_needs_evidence_of_reflow_before_erasing_upward() {
+fn native_suffix_survives_reflow_or_a_clamped_cursor() {
     for reflow in [false, true] {
         for probe in [false, true] {
             let (mut term, mut out) = writer(80, 10);
-            let spans = [Span::new("X".repeat(70), Style::default())];
+            let spans = [Span::new(
+                format!("{}THE-SUFFIX", "X".repeat(60)),
+                Style::default(),
+            )];
             let unit = PublicationUnit::Prose(&spans);
             let (_, mut reference) = start(80, 10);
             reference.publish(unit, 0).unwrap();
@@ -293,25 +282,15 @@ fn rollback_needs_evidence_of_reflow_before_erasing_upward() {
             term.feed(&std::mem::take(&mut out.out.buf));
             out.clear_resized_dock(|| probe.then(|| term.cursor()))
                 .unwrap();
-            if reflow && probe {
-                assert_eq!(out.take_publication(), Some(PublicationStatus::Cancelled));
-                out.publish(unit, 0).unwrap();
-            } else {
-                assert_eq!(out.take_publication(), Some(PublicationStatus::Uncertain));
-                assert!(!out.out.buf.windows(3).any(|b| b == b"\x1b[J"));
-            }
+            assert_eq!(out.take_publication(), Some(PublicationStatus::Uncertain));
             out.paint(frame(40, 10)).unwrap();
             term.feed(&out.into_inner().buf);
-            let n = if !reflow {
-                40
-            } else if probe {
-                70
-            } else {
-                60
-            };
+            // A cropping terminal discards columns 40..60 and clamps to
+            // column 39. Ion must not guess an anchor above the cursor.
+            let prefix = "X".repeat(if reflow { 60 } else { 39 });
             assert_eq!(
                 term.logical(),
-                [SHELL, &["X".repeat(n).as_str()], DOCK].concat()
+                [SHELL, &[format!("{prefix}THE-SUFFIX").as_str()], DOCK].concat()
             );
         }
     }
@@ -327,6 +306,11 @@ fn a_paragraph_spanning_ticks_earns_one_receipt_and_one_delimiter() {
         .unwrap()
         .unwrap();
     assert_eq!(status, WriteStatus::Accepted);
+    assert!(out.can_stream_native_text());
+    out.begin_tick();
+    status = out.drain().unwrap();
+    assert_eq!(status, WriteStatus::Accepted);
+    assert!(out.can_stream_native_text());
     while status == WriteStatus::Accepted {
         assert_eq!(out.take_publication(), None);
         out.begin_tick();
@@ -341,11 +325,11 @@ fn a_paragraph_spanning_ticks_earns_one_receipt_and_one_delimiter() {
 }
 
 #[test]
-fn escaped_prefix_is_never_replayed_or_completed_after_resize() {
+fn escaped_prefix_finishes_without_replaying_after_resize() {
     for (w, h, next, height, accepted) in [(22, 5, 80, 10, 120), (100, 12, 22, 5, 120)] {
         let (mut term, mut out) = writer(w, h);
         let spans = [Span::new(
-            format!("{}NEVER-APPEND", "X".repeat(accepted)),
+            format!("{}FINAL-SUFFIX", "X".repeat(accepted)),
             Style::default(),
         )];
         let unit = PublicationUnit::Prose(&spans);
@@ -359,14 +343,14 @@ fn escaped_prefix_is_never_replayed_or_completed_after_resize() {
         out.set_geometry((next, height));
         out.drain().unwrap();
         assert_eq!(out.take_publication(), Some(PublicationStatus::Uncertain));
+        term.feed(&std::mem::take(&mut out.out.buf));
         out.clear_resized_dock(|| Some(term.cursor())).unwrap();
         out.paint(frame(next, height)).unwrap();
         let bytes = out.into_inner().buf;
-        assert!(!bytes.contains(&b'X') && !bytes.windows(5).any(|s| s == b"NEVER"));
         term.feed(&bytes);
         assert_eq!(
             term.logical(),
-            [SHELL, &["X".repeat(accepted).as_str()], DOCK].concat()
+            [SHELL, &[spans[0].text.as_str()], DOCK].concat()
         );
     }
 }

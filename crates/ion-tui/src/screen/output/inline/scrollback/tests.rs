@@ -454,6 +454,45 @@ fn width_shrink_clears_live_reasoning_above_the_draft() {
 }
 
 #[test]
+fn resize_before_or_after_a_queued_dock_paint_preserves_the_answer() {
+    for resize_first in [true, false] {
+        let mut term = Terminal::new(80, 12);
+        let mut out = start(&term, Some((0, 0))).with_reflow(40);
+        publish(&mut out, &["a", "b", "c", "d", "e", "f", "g", "FINAL"]);
+        term.drain(&mut out);
+        let mut draft = Frame::new(80, 12);
+        for y in [8, 10] {
+            draft.put_str(0, y, &"─".repeat(80), Style::default());
+        }
+        draft.put_str(1, 9, "private", Style::default());
+        draft.put_str(1, 11, "status", Style::default());
+        draft.set_cursor(Some((8, 9)));
+        out.paint(draft).unwrap();
+        // The tty may have accepted the paint without displaying it yet.
+        // DECAWM is off during dock paint, so a queued rule can be clipped
+        // at the new width even on a terminal that reflows existing rows.
+        if resize_first {
+            term.resize(40, 12);
+            term.drain(&mut out);
+        } else {
+            term.drain(&mut out);
+            term.resize(40, 12);
+        }
+        out.set_geometry((40, 12));
+        out.clear_resized_dock(|| Some(term.cursor())).unwrap();
+        repaint(&mut out, 4);
+        term.drain(&mut out);
+        assert_eq!(
+            term.logical(),
+            [
+                "a", "b", "c", "d", "e", "f", "g", "FINAL", "dock", "dock", "dock", "dock"
+            ],
+            "resize first: {resize_first}"
+        );
+    }
+}
+
+#[test]
 fn full_width_dock_reflows_on_shrink_without_leaving_hairlines() {
     fn draft(w: u16, h: u16, x: u16) -> Frame {
         let style = Style::default();

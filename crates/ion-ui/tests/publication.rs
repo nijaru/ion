@@ -502,10 +502,8 @@ fn draining_a_tall_paragraph_keeps_the_following_answer_scheduled() {
 }
 
 #[test]
-fn resizing_a_budget_split_paragraph_retries_the_whole_unit_or_skips_it() {
-    // A height-only resize keeps the known soft wraps. Without a cursor
-    // report, even a contained width shrink cannot prove the new offset.
-    for (width, height, recoverable) in [(512, 60, true), (420, 60, false), (80, 12, false)] {
+fn resizing_a_budget_split_paragraph_finishes_the_suffix_before_the_next_block() {
+    for (width, height) in [(512, 60), (420, 60), (80, 12)] {
         let mut app = TuiApp::new(512, 64);
         let writer = Rc::new(RefCell::new(Out::default()));
         let mut out = ShadowDiff::new(Writer(writer.clone()));
@@ -522,10 +520,10 @@ fn resizing_a_budget_split_paragraph_retries_the_whole_unit_or_skips_it() {
         }
         let output = writer.borrow();
         let rest = std::str::from_utf8(&output.buf).unwrap();
-        for marker in ["BEGINNING", "ENDING"] {
-            assert_eq!(rest.matches(marker).count(), usize::from(recoverable));
-        }
+        assert!(!rest.contains("BEGINNING"));
+        assert_eq!(rest.matches("ENDING").count(), 1);
         assert_eq!(rest.matches("NEXT").count(), 1);
+        assert!(rest.find("ENDING").unwrap() < rest.find("NEXT").unwrap());
         assert_eq!(app.composer().text(), "q");
         assert!(out.shadow().unwrap().cells().iter().any(|c| c.ch == 'q'));
     }

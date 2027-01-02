@@ -368,14 +368,17 @@ async fn interact<W: Write, H: TuiHost>(
         } else {
             Duration::from_millis(8)
         };
+        // A full input batch can leave the descriptor readable during
+        // admission. Gate only that wakeup, not resize or native output.
         #[cfg(unix)]
-        let input = tty.ready();
+        let input = tty.ready(
+            (!sending && !app.holds_draft()) || events.is_empty(),
+            out.can_stream_native_text(),
+        );
         #[cfg(windows)]
         let input = std::future::pending::<io::Result<()>>();
         tokio::select! {
-            // Buffered edits wait for the admission receipt. A full input batch
-            // leaves the descriptor readable, so don't spin on readiness.
-            ready = input, if (!sending && !app.holds_draft()) || events.is_empty() => ready?,
+            ready = input => ready?,
             res = signal.recv(false) => return Err(TuiError::Signal(res?)),
             command = optional(registration.as_mut()) => {
                 registration = None;

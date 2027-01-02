@@ -187,6 +187,34 @@ async fn repeated_cuts_keep_published_repairs_and_logs_on_responses() {
     assert_eq!(fs::read(cli.path().join("effects")).unwrap(), b"x");
 }
 
+#[tokio::test]
+async fn resizing_during_native_output_keeps_the_tail_and_following_paragraph() {
+    let sock = listen().await;
+    let cli = Cli::new();
+    save(&cli, vec![route("local", sock.local_addr().unwrap())]);
+    let mut tty = Pty::open(&mut cli.cmd(["--no-session", "--inline"]));
+    tty.ready().await;
+    tty.send("explain\r").await;
+    let (mut conn, _) = request(&sock).await;
+    let reply = format!(
+        "{}CUT {}TAIL\n\nFINAL",
+        "a".repeat(4096),
+        "b".repeat(256 * 1024)
+    );
+    say(&mut conn, &reply).await;
+    // Synchronize inside the unwrapped paragraph, after its prefix has
+    // scrolled offscreen. Check the result on the rendered frame below.
+    tty.take_until("CUT ").await;
+    resize(&mut tty, 78, 26);
+    tty.send("next draft").await;
+    tty.until_frame("complete reply and next draft", |frame| {
+        frame.contains("TAIL") && frame.contains("FINAL") && frame.contains("next draft")
+    })
+    .await;
+    tty.send("\x15/quit\r").await;
+    tty.done().await;
+}
+
 fn resize(tty: &mut Pty, cols: u16, rows: u16) {
     tcsetwinsize(
         &tty.slave,
