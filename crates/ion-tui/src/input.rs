@@ -416,13 +416,22 @@ fn sequence(params: &[u8], end: u8) -> Option<TermEvent> {
         Some("2") => TermEvent::Repeat,
         _ => return None, // Releases and unknown event kinds are not presses.
     };
-    if mods.next().is_some() || flags & !7 != 0 {
+    if mods.next().is_some() || flags & !15 != 0 {
         return None;
     }
     key_sequence(first, parts.next(), end, flags).map(event)
 }
 
 fn key_sequence(first: &str, extra: Option<&str>, end: u8, flags: u32) -> Option<Key> {
+    // Only horizontal arrows (including Kitty keypad arrows) bind Super.
+    // Reject everything else before dispatching text or modifier-blind shortcuts.
+    if flags & 8 != 0 {
+        return match (flags, end, first.split(':').next()?) {
+            (8, b'D', _) | (8, b'u', "57350" | "57417") => Some(Key::Home),
+            (8, b'C', _) | (8, b'u', "57351" | "57418") => Some(Key::End),
+            _ => None,
+        };
+    }
     if flags & 6 == 6 {
         let bracket = match end {
             b'u' => first.split(':').next() == Some("93"),
@@ -637,6 +646,51 @@ mod tests {
             dec.feed(b"200~x\r\x1b[201~"),
             [TermEvent::Paste("x\r".into())]
         );
+    }
+
+    #[test]
+    fn super_arrows_use_visual_line_edges() {
+        let mut dec = Decoder::default();
+        for (seq, event) in [
+            ("1;9D", TermEvent::Key(Key::Home)),
+            ("1;9C", TermEvent::Key(Key::End)),
+            ("1;9:2D", TermEvent::Repeat(Key::Home)),
+            ("1;9:2C", TermEvent::Repeat(Key::End)),
+            ("1;73D", TermEvent::Key(Key::Home)),
+            ("1;137D", TermEvent::Key(Key::Home)),
+            ("57350;9u", TermEvent::Key(Key::Home)),
+            ("57351;9u", TermEvent::Key(Key::End)),
+            ("57417;201u", TermEvent::Key(Key::Home)),
+            ("57418;9u", TermEvent::Key(Key::End)),
+        ] {
+            assert_eq!(dec.feed(format!("\x1b[{seq}").as_bytes()), [event], "{seq}");
+        }
+    }
+
+    #[test]
+    fn other_super_keys_never_dispatch_text_or_shortcuts() {
+        let mut dec = Decoder::default();
+        for seq in [
+            "97;9u",
+            "99;9u",
+            "1;10D",
+            "57351;13u",
+            "1;9A",
+            "13;9u",
+            "127;9u",
+            "1;9Z",
+            "5;9~",
+            "6;9~",
+            "21;9~",
+            "1;9:3D",
+            "1;25C",
+        ] {
+            assert_eq!(
+                dec.feed(format!("\x1b[{seq}x").as_bytes()),
+                [TermEvent::Key(Key::Char('x'))],
+                "{seq}"
+            );
+        }
     }
 
     #[test]

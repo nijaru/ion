@@ -35,6 +35,28 @@ async fn gone(pid: Pid) {
 }
 
 #[tokio::test]
+async fn super_arrows_edit_the_edges_of_the_middle_wrapped_row() {
+    let cli = Cli::new();
+    save(&cli, vec![route("first", "127.0.0.1:1")]);
+    let mut tty = Pty::sized(&mut cli.cmd(["--no-session"]), None, 42, 20);
+    tty.ready().await;
+    // The margin and caret leave 40 columns. Inserting X pushes one b onto the last row.
+    tty.send(&format!("{}{}tail", "a".repeat(40), "b".repeat(40)))
+        .await;
+    tty.until_visible("tail").await;
+    tty.send("\x1b[A\x1b[1;9DX\x1b[1;9CY").await;
+    tty.until_visible("Ybtail").await;
+    assert!(
+        tty.parser
+            .screen()
+            .contents()
+            .contains(&format!("X{}", "b".repeat(39)))
+    );
+    tty.send("\x05\x15/quit\r").await;
+    tty.done().await;
+}
+
+#[tokio::test]
 async fn suspend_with_buffered_shell_input_keeps_only_the_original_draft() {
     let cli = Cli::new();
     save(&cli, vec![route("first", "127.0.0.1:1")]);
